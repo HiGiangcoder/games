@@ -17,6 +17,43 @@ create table if not exists public.profiles (
 alter table public.profiles add column if not exists display_name text;
 alter table public.profiles add column if not exists avatar_url text;
 
+-- Admin/moderation fields. `role` is the ONLY admin signal (see is_admin());
+-- browser metadata/localStorage must never be trusted for privilege.
+alter table public.profiles add column if not exists role text not null default 'user';
+alter table public.profiles add column if not exists is_disabled boolean not null default false;
+alter table public.profiles add column if not exists disabled_at timestamptz;
+alter table public.profiles add column if not exists disabled_reason text;
+alter table public.profiles add column if not exists updated_at timestamptz not null default now();
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'profiles_role_check'
+  ) then
+    alter table public.profiles
+      add constraint profiles_role_check check (role in ('user', 'admin'));
+  end if;
+end $$;
+
+-- Usernames are login ids: store/compare them case-insensitively.
+create unique index if not exists profiles_username_lower_idx
+  on public.profiles (lower(username));
+create index if not exists profiles_role_idx on public.profiles (role, is_disabled);
+
+-- Privilege helper used by RLS. Reads the caller's profile row only.
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role = 'admin' and is_disabled is false
+  );
+$$;
+
 -- ----------------------------------------------------------------- matches
 create table if not exists public.matches (
   id uuid primary key default gen_random_uuid(),
@@ -70,6 +107,11 @@ create trigger matches_touch
   before update on public.matches
   for each row execute function public.touch_updated_at();
 
+drop trigger if exists profiles_touch on public.profiles;
+create trigger profiles_touch
+  before update on public.profiles
+  for each row execute function public.touch_updated_at();
+
 -- --------------------------------------------------------------------- RLS
 alter table public.profiles enable row level security;
 alter table public.matches enable row level security;
@@ -78,17 +120,41 @@ alter table public.invites enable row level security;
 -- Demo-grade policies: link guests (possibly signed out, shown as "unknown")
 -- must be able to read/join a match, and invitees must read their inbox.
 -- Tighten these (participant-only checks via auth.uid()) before any real launch.
+-- Profiles: signed-in users can read non-disabled profiles (needed for user
+-- search/chat); admins can read everything. Users insert/update only their
+-- own row and cannot change role/is_disabled themselves; admins manage
+-- other users through the Admin page.
 drop policy if exists profiles_select_all on public.profiles;
-create policy profiles_select_all on public.profiles
-  for select to anon, authenticated using (true);
+drop policy if exists profiles_select_readable on public.profiles;
+create policy profiles_select_readable on public.profiles
+  for select to authenticated
+  using (is_disabled is false or id = auth.uid() or public.is_admin());
 
 drop policy if exists profiles_insert_own on public.profiles;
 create policy profiles_insert_own on public.profiles
-  for insert to authenticated with check (id = auth.uid());
+  for insert to authenticated
+  with check (id = auth.uid() and role = 'user' and is_disabled is false);
 
 drop policy if exists profiles_update_own on public.profiles;
 create policy profiles_update_own on public.profiles
-  for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+  for update to authenticated
+  using (id = auth.uid())
+  with check (
+    id = auth.uid()
+    and role = (select role from public.profiles p where p.id = auth.uid())
+    and is_disabled = (select is_disabled from public.profiles p where p.id = auth.uid())
+  );
+
+drop policy if exists profiles_update_admin on public.profiles;
+create policy profiles_update_admin on public.profiles
+  for update to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+drop policy if exists profiles_delete_admin on public.profiles;
+create policy profiles_delete_admin on public.profiles
+  for delete to authenticated
+  using (public.is_admin() and id <> auth.uid());
 
 drop policy if exists matches_select_all on public.matches;
 create policy matches_select_all on public.matches
@@ -133,8 +199,24 @@ exception
 end $$;
 
 -- ------------------------------------------------------------------- chat
--- 1v1 chat between signed-in players. Every row carries an expires_at so the
--- content is permanently removed 24 hours after it was sent (see cleanup job).
+-- Retained 1-1/group-envelope chat between signed-in players.
+--
+-- Retention model (Vietnam SaaS baseline, Luật An ninh mạng 116/2025 +
+-- Nghị định 333/2026; Luật Bảo vệ dữ liệu cá nhân 91/2025 + Nghị định
+-- 356/2025):
+--   * Chat content and account data are NOT auto-deleted by age. There is no
+--     24-hour TTL, purge trigger or scheduled hard-delete for chat rows.
+--   * Data subject to in-country storage duties is kept at least 24 months
+--     from when a lawful preservation/storage request is received, where such
+--     a request applies. Deletion happens only under an approved legal/user
+--     process (valid erasure request, violation handling, or end of a lawful
+--     retention duty), never merely because a message turned 24 hours old.
+--   * System/access logs kept for investigation are retained at least
+--     12 months (see access_logs.retention_until below).
+--   * `expires_at` is legacy-compatible only: existing projects may already
+--     have the column (formerly NOT NULL with a 24h default). It is made
+--     nullable and ignored by the app; a future migration may drop it after
+--     all clients have upgraded.
 create table if not exists public.chat_messages (
   id uuid primary key default gen_random_uuid(),
   sender_id uuid not null,
@@ -143,36 +225,24 @@ create table if not exists public.chat_messages (
   recipient_username text not null,
   body text not null check (char_length(body) between 1 and 1000),
   created_at timestamptz not null default now(),
-  expires_at timestamptz not null default (now() + interval '24 hours')
+  expires_at timestamptz
 );
+
+-- Compatibility for projects created with the old 24h-expiry schema.
+alter table public.chat_messages alter column expires_at drop not null;
+alter table public.chat_messages alter column expires_at drop default;
+comment on column public.chat_messages.expires_at is
+  'Legacy only. Retained chat has no time-based expiry; ignore this column.';
 
 create index if not exists chat_messages_sender_idx on public.chat_messages (sender_id, created_at desc);
 create index if not exists chat_messages_recipient_idx on public.chat_messages (recipient_id, created_at desc);
-create index if not exists chat_messages_expires_idx on public.chat_messages (expires_at);
-
--- Fallback retention sweep: every new message first removes anything past 24h,
--- so the table stays clean even when pg_cron is unavailable.
-create or replace function public.purge_expired_chat_messages()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-begin
-  delete from public.chat_messages where expires_at < now();
-  return new;
-end;
-$$;
-
-drop trigger if exists chat_messages_purge_expired on public.chat_messages;
-create trigger chat_messages_purge_expired
-  before insert on public.chat_messages
-  for each row execute function public.purge_expired_chat_messages();
 
 alter table public.chat_messages enable row level security;
 
--- Only the two participants can read or delete a message; only the sender can
--- write it, and it can never live longer than 24 hours.
+-- Only the two participants can read a message; only the sender can write it.
+-- There is intentionally no participant DELETE policy for content: erasure is
+-- an operator/legal process (export/delete request workflow), not a client
+-- self-service hard delete that could destroy the other party's record.
 drop policy if exists chat_messages_select_participant on public.chat_messages;
 create policy chat_messages_select_participant on public.chat_messages
   for select to authenticated
@@ -181,15 +251,22 @@ create policy chat_messages_select_participant on public.chat_messages
 drop policy if exists chat_messages_insert_own on public.chat_messages;
 create policy chat_messages_insert_own on public.chat_messages
   for insert to authenticated
-  with check (
-    auth.uid() = sender_id
-    and expires_at <= now() + interval '24 hours' + interval '1 minute'
-  );
+  with check (auth.uid() = sender_id);
 
 drop policy if exists chat_messages_delete_participant on public.chat_messages;
-create policy chat_messages_delete_participant on public.chat_messages
+
+-- Admin moderation: admins may read/search all retained messages and delete
+-- violating rows from the Admin page. Regular users keep participant-only
+-- access above and still cannot hard-delete content themselves.
+drop policy if exists chat_messages_select_admin on public.chat_messages;
+create policy chat_messages_select_admin on public.chat_messages
+  for select to authenticated
+  using (public.is_admin());
+
+drop policy if exists chat_messages_delete_admin on public.chat_messages;
+create policy chat_messages_delete_admin on public.chat_messages
   for delete to authenticated
-  using (auth.uid() = sender_id or auth.uid() = recipient_id);
+  using (public.is_admin());
 
 alter table public.chat_messages replica identity full;
 
@@ -200,41 +277,69 @@ exception
   when duplicate_object then null;
 end $$;
 
--- Hard-delete everything past its 24h window.
-create or replace function public.delete_expired_chat_messages()
-returns integer
-language plpgsql
+-- ------------------------------------------------------------- access logs
+-- Append-only security/audit log for account and data-rights events.
+-- Retention: at least 12 months (Nghị định 333/2026 Điều 20). Rows are
+-- readable only by service_role (operator/maintenance access), never by anon
+-- or ordinary authenticated clients. Writes from the browser use the
+-- authenticated user context and are constrained to the caller's own id.
+create table if not exists public.access_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid,
+  username text,
+  event_type text not null check (char_length(event_type) between 1 and 80),
+  ip_address text,
+  user_agent text,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  retention_until timestamptz not null default (now() + interval '12 months')
+);
+
+create index if not exists access_logs_user_idx on public.access_logs (user_id, created_at desc);
+create index if not exists access_logs_retention_idx on public.access_logs (retention_until);
+
+alter table public.access_logs enable row level security;
+
+drop policy if exists access_logs_insert_own on public.access_logs;
+create policy access_logs_insert_own on public.access_logs
+  for insert to authenticated
+  with check (user_id is null or user_id = auth.uid());
+
+drop policy if exists access_logs_select_service_role on public.access_logs;
+create policy access_logs_select_service_role on public.access_logs
+  for select to service_role
+  using (true);
+
+-- Operator helper: export one data subject's own retained direct messages.
+-- Run with service_role credentials only; never expose as a public RPC.
+create or replace function public.export_user_chat_messages(target_user_id uuid)
+returns table (
+  id uuid,
+  sender_id uuid,
+  sender_username text,
+  recipient_id uuid,
+  recipient_username text,
+  body text,
+  created_at timestamptz
+)
+language sql
+stable
 security definer
 set search_path = public
 as $$
-declare
-  removed integer;
-begin
-  delete from public.chat_messages where expires_at < now();
-  get diagnostics removed = row_count;
-  return removed;
-end;
+  select
+    m.id,
+    m.sender_id,
+    m.sender_username,
+    m.recipient_id,
+    m.recipient_username,
+    m.body,
+    m.created_at
+  from public.chat_messages m
+  where m.sender_id = target_user_id or m.recipient_id = target_user_id
+  order by m.created_at asc;
 $$;
 
--- Best-effort scheduled cleanup (every 10 minutes). If pg_cron is not enabled
--- on this project the block is skipped; rows are still hidden from the app
--- after 24h and the client also prunes its local fallback store.
-do $$
-begin
-  create extension if not exists pg_cron;
-  if exists (select 1 from pg_extension where extname = 'pg_cron') then
-    begin
-      perform cron.unschedule('orz-chat-24h-cleanup');
-    exception
-      when others then null;
-    end;
-    perform cron.schedule(
-      'orz-chat-24h-cleanup',
-      '*/10 * * * *',
-      'select public.delete_expired_chat_messages();'
-    );
-  end if;
-exception
-  when others then
-    raise notice 'pg_cron unavailable; chat rows expire logically after 24h.';
-end $$;
+-- Retained-data cleanup is deliberately NOT scheduled here. Removing chat
+-- content must follow a documented legal/user-request process and be logged;
+-- only access_logs become eligible for disposal after retention_until.

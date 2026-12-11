@@ -3,9 +3,14 @@ import { findLocalProfile, listLocalProfiles, resolveUserId } from '@/lib/auth';
 import { createGameStorage } from '@/lib/storage';
 import { createBroadcastTransport } from '@/lib/voice';
 
-/** Every chat message is removed 24 hours after it was sent. */
-export const CHAT_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * Chat messages are retained long-term: there is no TTL and no automatic
+ * time-based deletion. Deletion only happens through a lawful/user-approved
+ * process (see supabase/schema.sql retention notes).
+ */
 export const CHAT_MAX_LENGTH = 1000;
+/** Soft local-cache cap for the offline fallback store (not a retention rule). */
+const LOCAL_MESSAGE_CACHE_LIMIT = 2000;
 
 export interface ChatPeer {
   username: string;
@@ -31,7 +36,6 @@ export interface ChatMessage {
   toUsername: string;
   body: string;
   createdAt: string;
-  expiresAt: string;
 }
 
 export interface GroupMember {
@@ -55,7 +59,6 @@ export interface GroupMessage {
   fromUsername: string;
   body: string;
   createdAt: string;
-  expiresAt: string;
 }
 
 export type GroupInboxEvent =
@@ -98,10 +101,6 @@ function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
-function isExpired(message: ChatMessage): boolean {
-  return new Date(message.expiresAt).getTime() <= Date.now();
-}
-
 /** Normalize user input for a chat target (trims spaces and leading "@" symbols). */
 export function normalizeChatUsername(raw: string): string {
   return raw.trim().replace(/^@+/, '').trim();
@@ -130,10 +129,19 @@ function writeLocal(messages: ChatMessage[]): void {
   window.dispatchEvent(new Event('orz:chat-changed'));
 }
 
-function pruneLocal(messages: ChatMessage[]): ChatMessage[] {
-  const fresh = messages.filter((message) => !isExpired(message));
-  if (fresh.length !== messages.length) chatStorage.set(LOCAL_MESSAGES_KEY, fresh);
-  return fresh;
+function readLocalMessages(): ChatMessage[] {
+  return readLocalRaw();
+}
+
+/**
+ * Keep the offline cache bounded without applying a retention/TTL rule.
+ * Online history is authoritative; this only trims the browser-local mirror.
+ */
+function trimLocalCache(messages: ChatMessage[]): ChatMessage[] {
+  if (messages.length <= LOCAL_MESSAGE_CACHE_LIMIT) return messages;
+  const trimmed = messages.slice(messages.length - LOCAL_MESSAGE_CACHE_LIMIT);
+  chatStorage.set(LOCAL_MESSAGES_KEY, trimmed);
+  return trimmed;
 }
 
 function mapMessage(row: Record<string, unknown>): ChatMessage {
@@ -145,21 +153,9 @@ function mapMessage(row: Record<string, unknown>): ChatMessage {
     toUsername: String(row.recipient_username ?? 'unknown'),
     body: String(row.body ?? ''),
     createdAt: String(row.created_at),
-    expiresAt: String(row.expires_at),
+    // Legacy `expires_at` is intentionally ignored: it no longer drives
+    // visibility or deletion, so pre-change rows remain readable.
   };
-}
-
-/** Hard-delete expired rows this user is allowed to see (best-effort). */
-function purgeExpiredOnline(): void {
-  if (!supabase) return;
-  void supabase
-    .from('chat_messages')
-    .delete()
-    .lt('expires_at', new Date().toISOString())
-    .then(
-      () => undefined,
-      () => undefined,
-    );
 }
 
 /**
@@ -186,7 +182,7 @@ export async function verifyExistingUser(rawUsername: string): Promise<ChatPeer 
   let rows: Array<Record<string, unknown>> | null = null;
   const withAvatar = await supabase
     .from('profiles')
-    .select('id, username, display_name, avatar_url')
+    .select('id, username, display_name, avatar_url, is_disabled')
     .ilike('username', pattern)
     .limit(5);
 
@@ -206,7 +202,8 @@ export async function verifyExistingUser(rawUsername: string): Promise<ChatPeer 
   const exact = rows?.find(
     (row) =>
       typeof row.username === 'string' &&
-      row.username.toLowerCase() === username.toLowerCase(),
+      row.username.toLowerCase() === username.toLowerCase() &&
+      row.is_disabled !== true,
   );
   if (!exact || typeof exact.id !== 'string') return null;
 
@@ -292,7 +289,7 @@ export async function searchChatPeers(
   let rows: Array<Record<string, unknown>> | null = null;
   const withAvatar = await supabase
     .from('profiles')
-    .select('id, username, display_name, avatar_url')
+    .select('id, username, display_name, avatar_url, is_disabled')
     .ilike('username', `%${escaped}%`)
     .order('username', { ascending: true })
     .limit(limit + 3);
@@ -318,6 +315,7 @@ export async function searchChatPeers(
       if (typeof row.id !== 'string' || typeof row.username !== 'string') return false;
       const lower = row.username.toLowerCase();
       if (!isChattableName(row.username)) return false;
+      if (row.is_disabled === true) return false;
       if (excluded && lower === excluded) return false;
       return true;
     })
@@ -345,27 +343,61 @@ export async function searchChatPeers(
 }
 
 /**
- * Load the current user's recent messages. Online this is scoped by RLS to
- * participant rows; offline it reads the 24h local fallback store.
+ * Load the current user's retained messages. Online this is scoped by RLS to
+ * participant rows with no time-based filtering; offline it reads the local
+ * fallback store as-is.
  */
 export async function listMyMessages(
   meUsername: string,
   meUserId: string | null,
 ): Promise<ChatMessage[]> {
   if (!supabase) {
-    return pruneLocal(readLocalRaw()).filter((message) => isParticipant(message, meUsername));
+    return readLocalMessages().filter((message) => isParticipant(message, meUsername));
   }
   if (!meUserId) return [];
-  purgeExpiredOnline();
   const { data, error } = await supabase
     .from('chat_messages')
     .select('*')
     .or(`sender_id.eq.${meUserId},recipient_id.eq.${meUserId}`)
-    .gt('expires_at', new Date().toISOString())
-    .order('created_at', { ascending: true })
+    .order('created_at', { ascending: false })
     .limit(500);
   if (error || !data) return [];
-  return data.map((row) => mapMessage(row as Record<string, unknown>));
+  return data
+    .map((row) => mapMessage(row as Record<string, unknown>))
+    .reverse();
+}
+
+export function dmInboxTopic(userIdOrUsername: string): string {
+  return `chat-dm:${userIdOrUsername.trim().toLowerCase()}`;
+}
+
+const dmBroadcastSenders = new Map<string, { transport: ReturnType<typeof createBroadcastTransport<ChatMessage>>; timer: number }>();
+
+/**
+ * Best-effort instant DM wake-up over Realtime Broadcast. The DB row remains
+ * the source of truth; this only makes the recipient popup immediately
+ * instead of waiting for postgres_changes delivery.
+ */
+export function broadcastDirectMessage(message: ChatMessage): void {
+  const recipientKey = message.toUserId ?? message.toUsername.trim().toLowerCase();
+  if (!recipientKey) return;
+  const topic = dmInboxTopic(recipientKey);
+  let entry = dmBroadcastSenders.get(topic);
+  if (!entry) {
+    const transport = createBroadcastTransport<ChatMessage>(topic, 'dm', () => undefined);
+    entry = { transport, timer: 0 };
+    dmBroadcastSenders.set(topic, entry);
+  } else {
+    window.clearTimeout(entry.timer);
+  }
+  entry.transport.send(message);
+  const current = entry;
+  entry.timer = window.setTimeout(() => {
+    if (dmBroadcastSenders.get(topic) === current) {
+      current.transport.close();
+      dmBroadcastSenders.delete(topic);
+    }
+  }, 15_000);
 }
 
 /** Send a message; returns the row to render, or a user-facing error. */
@@ -386,10 +418,20 @@ export async function sendChatMessage(
   if (supabase) {
     const senderId = meUserId ?? (await resolveUserId());
     if (!senderId) return { error: 'Sign in to send chat messages.' };
-    purgeExpiredOnline();
     const resolved = await resolveChatPeer({ username, userId: peer.userId });
     if (!resolved?.userId) {
       return { error: 'This player is not signed in yet, so online chat is unavailable.' };
+    }
+    const { data: recipientProfile } = await supabase
+      .from('profiles')
+      .select('is_disabled')
+      .eq('id', resolved.userId)
+      .maybeSingle();
+    if (!recipientProfile) {
+      return { error: 'This player no longer exists, so online chat is unavailable.' };
+    }
+    if (recipientProfile.is_disabled === true) {
+      return { error: 'This player account is disabled, so online chat is unavailable.' };
     }
     const { data, error } = await supabase
       .from('chat_messages')
@@ -403,7 +445,9 @@ export async function sendChatMessage(
       .select()
       .single();
     if (error || !data) return { error: 'Could not send the message. Please try again.' };
-    return { message: mapMessage(data as Record<string, unknown>) };
+    const saved = mapMessage(data as Record<string, unknown>);
+    broadcastDirectMessage(saved);
+    return { message: saved };
   }
 
   const createdAt = new Date();
@@ -415,9 +459,8 @@ export async function sendChatMessage(
     toUsername: username,
     body: text,
     createdAt: createdAt.toISOString(),
-    expiresAt: new Date(createdAt.getTime() + CHAT_TTL_MS).toISOString(),
   };
-  writeLocal([...pruneLocal(readLocalRaw()), message]);
+  writeLocal(trimLocalCache([...readLocalMessages(), message]));
   return { message };
 }
 
@@ -431,12 +474,13 @@ export function subscribeToChat(
 ): () => void {
   let disposed = false;
   let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+  let dmTransport: ReturnType<typeof createBroadcastTransport<ChatMessage>> | null = null;
   const meLower = meUsername.toLowerCase();
-  let known = new Set(pruneLocal(readLocalRaw()).map((message) => message.id));
+  let known = new Set(readLocalMessages().map((message) => message.id));
 
   const handleLocal = () => {
     if (disposed) return;
-    const all = pruneLocal(readLocalRaw());
+    const all = readLocalMessages();
     for (const message of all) {
       if (!known.has(message.id) && message.toUsername.toLowerCase() === meLower) {
         onMessage(message);
@@ -451,8 +495,11 @@ export function subscribeToChat(
       const handleInsert = (payload: { new: Record<string, unknown> }) => {
         if (disposed) return;
         const message = mapMessage(payload.new);
-        if (!isExpired(message)) onMessage(message);
+        onMessage(message);
       };
+      dmTransport = createBroadcastTransport<ChatMessage>(dmInboxTopic(userId), 'dm', (message) => {
+        if (!disposed) onMessage(message);
+      });
       channel = supabase
         .channel(`chat:${userId}`)
         .on(
@@ -475,7 +522,13 @@ export function subscribeToChat(
           },
           handleInsert,
         )
-        .subscribe();
+        .subscribe((status) => {
+          // When the channel (re)connects, anything inserted while it was
+          // warming up can be missed by postgres_changes. Signal a catch-up
+          // by re-delivering nothing here; ChatProvider polls/refreshes on
+          // visibility and interval to fill the gap without duplicates.
+          void status;
+        });
     });
   } else {
     window.addEventListener('orz:chat-changed', handleLocal);
@@ -484,10 +537,70 @@ export function subscribeToChat(
 
   return () => {
     disposed = true;
+    dmTransport?.close();
+    dmTransport = null;
     window.removeEventListener('orz:chat-changed', handleLocal);
     window.removeEventListener('storage', handleLocal);
     if (channel && supabase) void supabase.removeChannel(channel);
   };
+}
+
+export interface PersonalDataExport {
+  exportedAt: string;
+  username: string;
+  userId: string | null;
+  directMessages: ChatMessage[];
+  groupMessages: GroupMessage[];
+}
+
+/**
+ * Export the signed-in user's own retained chat history for the data-rights
+ * flow in Settings. Subject-access is scoped to the caller by RLS online and
+ * by participant filtering in the offline fallback.
+ */
+export async function exportMyChatData(
+  meUsername: string,
+  meUserId: string | null,
+): Promise<PersonalDataExport> {
+  const [directMessages, groupMessages] = await Promise.all([
+    listMyMessages(meUsername, meUserId),
+    Promise.resolve(readGroupMessages()),
+  ]);
+  return {
+    exportedAt: new Date().toISOString(),
+    username: meUsername,
+    userId: meUserId,
+    directMessages,
+    groupMessages: groupMessages.filter((message) =>
+      message.fromUsername.toLowerCase() === meUsername.trim().toLowerCase(),
+    ),
+  };
+}
+
+/**
+ * Best-effort audit write for data-rights and account events. The table is
+ * append-only for authenticated writers and readable only by service_role
+ * (see supabase/schema.sql); failures never block the user-facing flow.
+ */
+export async function recordAccessLogSafely(input: {
+  userId: string | null;
+  username: string | null;
+  eventType: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase.from('access_logs').insert({
+      user_id: input.userId,
+      username: input.username,
+      event_type: input.eventType,
+      user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
+      metadata: input.metadata ?? {},
+    });
+  } catch {
+    // Audit logging is best-effort from the browser client; the authoritative
+    // infrastructure logs live with the hosting/Supabase providers.
+  }
 }
 
 /** Last-read timestamps per peer (lowercase username), persisted locally. */
@@ -574,7 +687,7 @@ export function unhideChatPeer(meUsername: string, peerKey: string): Record<stri
 }
 
 // ---------------------------------------------------------------------------
-// Group chat storage & realtime inbox delivery (24h ephemeral messages)
+// Group chat storage & realtime inbox delivery (retained messages)
 // ---------------------------------------------------------------------------
 
 function groupUid(prefix: string): string {
@@ -625,17 +738,13 @@ export function removeSavedGroup(meUsername: string, groupId: string): ChatGroup
   return next;
 }
 
-function isGroupMsgExpired(msg: GroupMessage): boolean {
-  return new Date(msg.expiresAt).getTime() <= Date.now();
-}
-
 export function readGroupMessages(allowedGroupIds?: Set<string>): GroupMessage[] {
   const raw = chatStorage.get<GroupMessage[]>(LOCAL_GROUP_MESSAGES_KEY, []);
-  const arr = Array.isArray(raw) ? raw : [];
-  const fresh = arr.filter((msg) => msg && typeof msg.id === 'string' && !isGroupMsgExpired(msg));
-  if (fresh.length !== arr.length) chatStorage.set(LOCAL_GROUP_MESSAGES_KEY, fresh);
-  if (!allowedGroupIds) return fresh;
-  return fresh.filter((msg) => allowedGroupIds.has(msg.groupId));
+  const arr = (Array.isArray(raw) ? raw : []).filter(
+    (msg): msg is GroupMessage => Boolean(msg && typeof msg.id === 'string'),
+  );
+  if (!allowedGroupIds) return arr;
+  return arr.filter((msg) => allowedGroupIds.has(msg.groupId));
 }
 
 export function saveGroupMessageLocal(message: GroupMessage): GroupMessage[] {
@@ -684,7 +793,6 @@ export function createGroupMessageRecord(
     fromUsername,
     body: body.trim(),
     createdAt: createdAt.toISOString(),
-    expiresAt: new Date(createdAt.getTime() + CHAT_TTL_MS).toISOString(),
   };
 }
 
@@ -781,7 +889,6 @@ export function parseGroupEnvelope(rawMessage: ChatMessage): ParsedGroupEnvelope
           fromUsername: rawMessage.fromUsername,
           body,
           createdAt: rawMessage.createdAt,
-          expiresAt: rawMessage.expiresAt,
         },
       };
     }
@@ -843,7 +950,7 @@ function encodeGroupMessageEnvelope(group: ChatGroup, message: GroupMessage): st
 
 /**
  * Persist and deliver a group sync (creation or member addition) to every other member
- * via BOTH `chat_messages` (persistent for 24h + realtime postgres_changes, works even
+ * via BOTH `chat_messages` (retained + realtime postgres_changes, works even
  * when the added user logs in later!) AND live Broadcast fallback.
  */
 export async function deliverGroupSync(
@@ -872,7 +979,7 @@ export async function deliverGroupSync(
 
 /**
  * Persist and deliver a group message to every other member via BOTH `chat_messages`
- * (24h persistence + realtime) AND live Broadcast.
+ * (retained + realtime) AND live Broadcast.
  */
 export async function deliverGroupMessage(
   group: ChatGroup,

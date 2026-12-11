@@ -26,6 +26,7 @@ export function Header() {
   const [user, setUser] = useState<string | null>(() => getAuthUsername());
   const [displayName, setDisplayName] = useState<string | null>(() => getProfile().displayName);
   const [avatar, setAvatar] = useState<string | null>(() => getProfile().avatar);
+  const [isAdmin, setIsAdmin] = useState<boolean>(() => getProfile().role === 'admin');
   const [authOpen, setAuthOpen] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -41,6 +42,7 @@ export function Header() {
       subscribeProfile((profile) => {
         setDisplayName(profile.displayName);
         setAvatar(profile.avatar);
+        setIsAdmin(profile.role === 'admin');
       }),
     [],
   );
@@ -149,6 +151,16 @@ export function Header() {
             >
               ⚙ Settings
             </NavLink>
+            {isAdmin && (
+              <NavLink
+                to="/admin"
+                className={({ isActive }) => `btn btn-ghost header-settings-btn ${isActive ? 'header-settings-active' : ''}`}
+                aria-label="Admin"
+                draggable={false}
+              >
+                🛡 Admin
+              </NavLink>
+            )}
             <button
               type="button"
               className="header-online-pill"

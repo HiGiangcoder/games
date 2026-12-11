@@ -85,7 +85,6 @@ export interface DisplayMessage {
   fromUsername: string;
   body: string;
   createdAt: string;
-  expiresAt: string;
 }
 
 export interface ChatConversation {
@@ -797,20 +796,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (panelOpen) void refresh();
   }, [panelOpen, refresh]);
 
+  // Safety net for realtime gaps (channel warm-up, tab sleep, transient
+  // drops): periodically reconcile from the DB while visible. Dedupe by
+  // message id in ingest keeps this from duplicating visible messages.
   useEffect(() => {
+    if (!me || !isOnlineEnabled) return;
     const timer = window.setInterval(() => {
-      const now = Date.now();
-      setMessages((prev) => {
-        const fresh = prev.filter((message) => new Date(message.expiresAt).getTime() > now);
-        return fresh.length === prev.length ? prev : fresh;
-      });
-      setGroupMessages((prev) => {
-        const fresh = prev.filter((message) => new Date(message.expiresAt).getTime() > now);
-        return fresh.length === prev.length ? prev : fresh;
-      });
-    }, 60_000);
+      if (document.visibilityState === 'visible') void refresh();
+    }, 10_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [me, refresh]);
+
 
   const openChat = useCallback(
     async (peer: ChatPeer) => {
@@ -1108,7 +1104,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             fromUsername: msg.fromUsername,
             body: msg.body,
             createdAt: msg.createdAt,
-            expiresAt: msg.expiresAt,
           }));
       }
       const meLower = me.toLowerCase();
@@ -1123,7 +1118,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           fromUsername: message.fromUsername,
           body: message.body,
           createdAt: message.createdAt,
-          expiresAt: message.expiresAt,
         }));
     },
     [groupMessages, me, messages],

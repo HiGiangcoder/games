@@ -10,6 +10,8 @@ interface AuthUser {
   username: string;
   displayName: string | null;
   avatar: string | null;
+  role: 'user' | 'admin';
+  isDisabled: boolean;
 }
 
 let cachedUser: AuthUser | null = null;
@@ -21,6 +23,8 @@ export interface AuthProfile {
   username: string | null;
   displayName: string | null;
   avatar: string | null;
+  role: 'user' | 'admin';
+  isDisabled: boolean;
 }
 
 export interface LocalProfileRecord {
@@ -109,6 +113,8 @@ function getProfileSnapshot(): AuthProfile {
     username: cachedUser?.username ?? getAuthUsername(),
     displayName: cachedUser?.displayName ?? getStoredDisplayName(),
     avatar: cachedUser?.avatar ?? getStoredAvatar(),
+    role: cachedUser?.role ?? 'user',
+    isDisabled: cachedUser?.isDisabled ?? false,
   };
 }
 
@@ -167,6 +173,22 @@ export function validateUsername(username: string): string | null {
   return null;
 }
 
+export function normalizeUsername(username: string): string {
+  return username.trim().toLowerCase();
+}
+
+export function isAdminProfile(profile: AuthProfile | null | undefined): boolean {
+  return Boolean(profile && profile.role === 'admin');
+}
+
+export function getIsAdmin(): boolean {
+  return cachedUser?.role === 'admin';
+}
+
+export function getIsDisabled(): boolean {
+  return Boolean(cachedUser?.isDisabled);
+}
+
 export function validateDisplayName(displayName: string): string | null {
   const name = displayName.trim();
   if (name.length === 0) return 'Display name cannot be empty.';
@@ -176,7 +198,7 @@ export function validateDisplayName(displayName: string): string | null {
 
 /** Supabase needs an email; derive a stable internal one from the username. */
 function deriveEmail(username: string): string {
-  return `${username.trim().toLowerCase()}@orz.games`;
+  return `${normalizeUsername(username)}@orz.games`;
 }
 
 function setLocalUser(username: string): void {
@@ -194,21 +216,116 @@ async function upsertProfile(
   username: string,
   displayName?: string | null,
   avatar?: string | null,
-): Promise<void> {
-  if (!supabase) return;
-  const baseRow: { id: string; username: string; display_name?: string | null } = {
+): Promise<boolean> {
+  if (!supabase) return false;
+  const row: Record<string, unknown> = {
     id: userId,
-    username: username.trim(),
+    username: normalizeUsername(username),
+    updated_at: new Date().toISOString(),
   };
   if (displayName !== undefined) {
-    baseRow.display_name = displayName?.trim() ? displayName.trim() : null;
+    row.display_name = displayName?.trim() ? displayName.trim() : null;
   }
   if (avatar !== undefined) {
-    const withAvatar = { ...baseRow, avatar_url: avatar?.trim() ? avatar.trim() : null };
-    const { error } = await supabase.from('profiles').upsert(withAvatar);
-    if (!error) return;
+    row.avatar_url = avatar?.trim() ? avatar.trim() : null;
   }
-  await supabase.from('profiles').upsert(baseRow);
+  const { error } = await supabase.from('profiles').upsert(row);
+  return !error;
+}
+
+interface SessionProfileInfo {
+  username: string;
+  displayName: string | null;
+  avatar: string | null;
+  role: 'user' | 'admin';
+  isDisabled: boolean;
+}
+
+function userMetaString(user: { user_metadata?: Record<string, unknown> }, key: string): string | null {
+  const value = user.user_metadata?.[key];
+  return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+function usernameFromSessionUser(
+  user: { email?: string; user_metadata?: Record<string, unknown> },
+): string | null {
+  const fromMeta = userMetaString(user, 'username');
+  if (fromMeta) return normalizeUsername(fromMeta);
+  const fromEmail = user.email?.split('@')[0];
+  if (fromEmail) return normalizeUsername(fromEmail);
+  const stored = getAuthUsername();
+  return stored ? normalizeUsername(stored) : null;
+}
+
+/**
+ * Single source of truth for online identity: a Supabase session is only
+ * usable once its matching `profiles` row exists. This runs on sign-in,
+ * sign-up completion and session restore, so accounts created by older buggy
+ * flows heal themselves instead of staying invisible to other users.
+ */
+async function ensureProfileForSession(user: {
+  id: string;
+  email?: string;
+  user_metadata?: Record<string, unknown>;
+}): Promise<SessionProfileInfo | null> {
+  if (!supabase) return null;
+  const username = usernameFromSessionUser(user);
+  if (!username) return null;
+
+  const displayName =
+    userMetaString(user, 'displayName') ??
+    userMetaString(user, 'display_name') ??
+    getStoredDisplayName();
+  const avatar =
+    userMetaString(user, 'avatar') ??
+    userMetaString(user, 'avatar_url') ??
+    getStoredAvatar();
+
+  const { data: existing } = await supabase
+    .from('profiles')
+    .select('id, username, display_name, avatar_url, role, is_disabled')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (existing) {
+    const existingUsername = normalizeUsername(String(existing.username ?? username));
+    if (existingUsername !== username) {
+      await upsertProfile(user.id, existingUsername, displayName, avatar);
+    }
+    return {
+      username: existingUsername,
+      displayName:
+        typeof existing.display_name === 'string' && existing.display_name.trim()
+          ? existing.display_name.trim()
+          : displayName,
+      avatar:
+        typeof existing.avatar_url === 'string' && existing.avatar_url.trim()
+          ? existing.avatar_url.trim()
+          : avatar,
+      role: existing.role === 'admin' ? 'admin' : 'user',
+      isDisabled: existing.is_disabled === true,
+    };
+  }
+
+  const created = await upsertProfile(user.id, username, displayName, avatar);
+  if (!created) return null;
+  return { username, displayName, avatar, role: 'user', isDisabled: false };
+}
+
+function applyOnlineSession(userId: string, info: SessionProfileInfo): void {
+  cachedUser = {
+    id: userId,
+    username: info.username,
+    displayName: info.displayName,
+    avatar: info.avatar,
+    role: info.role,
+    isDisabled: info.isDisabled,
+  };
+  setLocalUser(info.username);
+  setStoredDisplayName(info.displayName);
+  setStoredAvatar(info.avatar);
+  recordLocalProfile(info.username, info.displayName, info.avatar);
+  notify();
 }
 
 /** Wire Supabase auth state into the cached user + localStorage mirror. */
@@ -216,61 +333,35 @@ export function initAuth(): void {
   if (initialized || !supabase) return;
   initialized = true;
 
-  const applySession = (
-    userId: string | null,
-    username: string | null,
-    displayName: string | null = null,
-    avatar: string | null = null,
-  ) => {
-    if (userId && username) {
-      cachedUser = {
-        id: userId,
-        username,
-        displayName: displayName ?? getStoredDisplayName(),
-        avatar: avatar ?? getStoredAvatar(),
-      };
-      setLocalUser(username);
-      setStoredDisplayName(cachedUser.displayName);
-      setStoredAvatar(cachedUser.avatar);
-    } else {
+  const applySession = (user: {
+    id: string;
+    email?: string;
+    user_metadata?: Record<string, unknown>;
+  } | null) => {
+    if (!user) {
       cachedUser = null;
       clearLocalUser();
+      notify();
+      return;
     }
-    notify();
-  };
-
-  const resolveDisplayName = (user: { user_metadata?: Record<string, unknown> }): string | null => {
-    const meta = user.user_metadata?.displayName ?? user.user_metadata?.display_name;
-    return typeof meta === 'string' && meta.trim().length > 0 ? meta : getStoredDisplayName();
-  };
-
-  const resolveAvatar = (user: { user_metadata?: Record<string, unknown> }): string | null => {
-    const meta = user.user_metadata?.avatar ?? user.user_metadata?.avatar_url;
-    return typeof meta === 'string' && meta.trim().length > 0 ? meta : getStoredAvatar();
+    void ensureProfileForSession(user).then((info) => {
+      if (!info) {
+        // Session exists but username/profile could not be resolved yet.
+        // Keep the local mirror untouched and retry on the next auth event
+        // instead of pretending to be a fully synced online user.
+        notify();
+        return;
+      }
+      applyOnlineSession(user.id, info);
+    });
   };
 
   supabase.auth.getSession().then(({ data }) => {
-    const user = data.session?.user;
-    if (user) {
-      const username =
-        (user.user_metadata?.username as string | undefined) ??
-        user.email?.split('@')[0] ??
-        getAuthUsername();
-      applySession(user.id, username ?? null, resolveDisplayName(user), resolveAvatar(user));
-    }
+    if (data.session?.user) applySession(data.session.user);
   });
 
   supabase.auth.onAuthStateChange((_event, session) => {
-    const user = session?.user;
-    if (!user) {
-      applySession(null, null);
-      return;
-    }
-    const username =
-      (user.user_metadata?.username as string | undefined) ??
-      user.email?.split('@')[0] ??
-      getAuthUsername();
-    applySession(user.id, username ?? null, resolveDisplayName(user), resolveAvatar(user));
+    applySession(session?.user ?? null);
   });
 }
 
@@ -295,10 +386,12 @@ export async function signIn(username: string, password: string): Promise<string
     recordLocalProfile(name, displayName, avatar);
     await setLocalPasswordHash(password);
     cachedUser = {
-      id: `local:${name.toLowerCase()}`,
-      username: name,
+      id: `local:${normalizeUsername(name)}`,
+      username: normalizeUsername(name),
       displayName,
       avatar,
+      role: 'user',
+      isDisabled: false,
     };
     notify();
     return null;
@@ -308,40 +401,48 @@ export async function signIn(username: string, password: string): Promise<string
   const savedDisplayName = getStoredDisplayName();
   const savedAvatar = getStoredAvatar();
   const signedIn = await supabase.auth.signInWithPassword({ email, password });
-  if (!signedIn.error && signedIn.data.user) {
-    const metaName = signedIn.data.user.user_metadata?.displayName;
-    const metaAvatar = signedIn.data.user.user_metadata?.avatar;
-    const displayName = typeof metaName === 'string' && metaName.trim().length > 0 ? metaName : savedDisplayName;
-    const avatar = typeof metaAvatar === 'string' && metaAvatar.trim().length > 0 ? metaAvatar : savedAvatar;
-    cachedUser = { id: signedIn.data.user.id, username: name, displayName, avatar };
-    setLocalUser(name);
-    setStoredDisplayName(displayName);
-    setStoredAvatar(avatar);
-    await upsertProfile(signedIn.data.user.id, name, displayName, avatar);
-    notify();
+  if (!signedIn.error && signedIn.data.session && signedIn.data.user) {
+    const info = await ensureProfileForSession(signedIn.data.user);
+    if (!info) {
+      return 'Signed in, but your profile could not be synced. Please try again.';
+    }
+    applyOnlineSession(signedIn.data.user.id, info);
     return null;
   }
 
-  // Account does not exist yet (or wrong password): try registering once.
-  const signedUp = await supabase.auth.signUp({
-    email,
-    password,
-    options: { data: { username: name } },
-  });
-  if (signedUp.error) {
-    return signedUp.data.user
-      ? 'Could not sign in. Please check your password.'
-      : 'Could not create this account. Try another username.';
+  if (signedIn.error && signedIn.error.message === 'Invalid login credentials') {
+    // Either the account does not exist yet, or the password is wrong. Try to
+    // create the account once; if creation succeeds but returns no session
+    // (email confirmation enabled), do NOT fake a logged-in state.
+    const signedUp = await supabase.auth.signUp({
+      email,
+      password,
+      options: { data: { username: normalizeUsername(name), displayName: savedDisplayName, avatar: savedAvatar } },
+    });
+    if (signedUp.error) {
+      return signedUp.data.user
+        ? 'Could not sign in. Please check your password.'
+        : 'Could not create this account. Try another username.';
+    }
+    if (signedUp.data.session && signedUp.data.user) {
+      const info = await ensureProfileForSession(signedUp.data.user);
+      if (!info) return 'Created your account, but your profile could not be synced. Please sign in again.';
+      applyOnlineSession(signedUp.data.user.id, info);
+      return null;
+    }
+    const retry = await supabase.auth.signInWithPassword({ email, password });
+    if (!retry.error && retry.data.session && retry.data.user) {
+      const info = await ensureProfileForSession(retry.data.user);
+      if (!info) return 'Signed in, but your profile could not be synced. Please try again.';
+      applyOnlineSession(retry.data.user.id, info);
+      return null;
+    }
+    return 'Account created, but this project requires email confirmation before sign-in. Disable email confirmation for @orz.games accounts in Supabase Auth, then try again.';
   }
-  if (signedUp.data.user) {
-    cachedUser = { id: signedUp.data.user.id, username: name, displayName: savedDisplayName, avatar: savedAvatar };
-    setLocalUser(name);
-    setStoredDisplayName(savedDisplayName);
-    setStoredAvatar(savedAvatar);
-    await upsertProfile(signedUp.data.user.id, name, savedDisplayName, savedAvatar);
-  }
-  notify();
-  return null;
+
+  return signedIn.error
+    ? `Could not sign in: ${signedIn.error.message}`
+    : 'Could not sign in. Please try again.';
 }
 
 /** Sign out and clear the stored username. */
@@ -363,12 +464,15 @@ export async function resolveUserId(): Promise<string | null> {
     const username =
       (data.user.user_metadata?.username as string | undefined) ?? getAuthUsername();
     if (username) {
-      const metaAvatar = data.user.user_metadata?.avatar;
+      const info = await ensureProfileForSession(data.user);
+      if (!info) return null;
       cachedUser = {
         id: data.user.id,
-        username,
-        displayName: getStoredDisplayName(),
-        avatar: typeof metaAvatar === 'string' && metaAvatar.trim() ? metaAvatar : getStoredAvatar(),
+        username: info.username,
+        displayName: info.displayName,
+        avatar: info.avatar,
+        role: info.role,
+        isDisabled: info.isDisabled,
       };
       return cachedUser.id;
     }
@@ -454,7 +558,7 @@ export async function updateUsername(newUsername: string): Promise<string | null
     if (findLocalProfile(name)) return 'That username is already taken.';
     setLocalUser(name);
     recordLocalProfile(name, displayName, avatar, current);
-    cachedUser = { id: `local:${name.toLowerCase()}`, username: name, displayName, avatar };
+    cachedUser = { id: `local:${normalizeUsername(name)}`, username: normalizeUsername(name), displayName, avatar, role: cachedUser?.role ?? 'user', isDisabled: cachedUser?.isDisabled ?? false };
     notify();
     return null;
   }
@@ -473,8 +577,9 @@ export async function updateUsername(newUsername: string): Promise<string | null
     data: { username: name, displayName, avatar },
   });
   if (error) return `Could not change username: ${error.message}`;
-  await upsertProfile(userId, name, displayName, avatar);
-  cachedUser = { id: userId, username: name, displayName, avatar };
+  const ok = await upsertProfile(userId, name, displayName, avatar);
+  if (!ok) return 'Username changed in auth, but your public profile could not be updated.';
+  cachedUser = { id: userId, username: normalizeUsername(name), displayName, avatar, role: cachedUser?.role ?? 'user', isDisabled: cachedUser?.isDisabled ?? false };
   setLocalUser(name);
   notify();
   return null;

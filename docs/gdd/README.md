@@ -156,7 +156,7 @@ Chat 1-1 hoạt động xuyên suốt mọi trang (từ trang chủ Hub cho tớ
 2. **Hiển thị Danh sách các User bạn đang chat (Active & Recent Chat List):**
    - Bảng Chat trượt từ cạnh phải hiển thị **danh sách toàn bộ user mà bạn đang có đoạn chat 1-1**, tổng hợp từ:
      - **Các cuộc chat đang mở hiện tại (`openChats`)** — kể cả cuộc chat vừa nhập username bắt đầu và chưa gửi tin nào.
-     - **Các cuộc chat có tin nhắn trong 24 giờ qua (`conversations`)** — tự động đồng bộ realtime khi có tin nhắn mới đến.
+     - **Các cuộc chat đã lưu trữ (`conversations`)** — tự động đồng bộ realtime khi có tin nhắn mới đến.
    - **Sắp xếp thông minh:** Ưu tiên theo thời điểm hoạt động gần nhất (`lastAt` mới nhất lên đầu; cuộc chat vừa khởi tạo đứng đầu cho tới khi có hoạt động mới).
    - **Thông tin tối giản trên mỗi dòng user:**
      - **Avatar chữ cái đầu** (hình tròn gradient gọn `30px`) + chấm xanh nhỏ nếu cửa sổ chat của user đó đang mở.
@@ -171,7 +171,7 @@ Chat 1-1 hoạt động xuyên suốt mọi trang (từ trang chủ Hub cho tớ
 DESKTOP (Nổi gọn phía phải, không che sân game)
                                       +------------------------+  +----+
                                       | Chats               [✕]|  | 💬 | <- Rail nút nổi
-                                      | Tin nhắn tự xóa sau 24h|  | (3)|    (Tổng unread)
+                                      | Tin nhắn được lưu trữ theo chính sách lưu trữ|  | (3)|    (Tổng unread)
                                       |------------------------|  +----+
                                       | [ @username... ] [Chat]|  <- Nhập username bắt đầu 1-1
                                       |------------------------|
@@ -184,7 +184,7 @@ DESKTOP (Nổi gọn phía phải, không che sân game)
   |         Ok tạo phòng!  |          |       "Bắt đầu chat..."|
   |                19:41   |          |                        |
   |------------------------|          |------------------------|
-  | [ Nhắn tin... ] [ Gửi ]|          | Tự hủy sau 24h (RLS)   |
+  | [ Nhắn tin... ] [ Gửi ]|          | Lưu trữ có kiểm soát (RLS) |
   +------------------------+          +------------------------+
   ^ Cửa sổ chat 1-1 (tối đa 3 cửa sổ song song, thu gọn thành thanh mảnh khi đang tập trung chơi)
 ```
@@ -197,7 +197,7 @@ DESKTOP (Nổi gọn phía phải, không che sân game)
 | --- | --- |
 | **Cô lập phím tắt (Input Focus Guard)** | Toàn bộ listener bàn phím trong **Neon Snake** (`Arrow*`, `WASD`, `Space`, `P`, `Enter`), **Battleship** (`R`), và **Othello** PHẢI bỏ qua sự kiện khi `document.activeElement` nằm trong `input`, `textarea`, hoặc `[contenteditable]` → người chơi gõ chat trong trận tuyệt đối không làm rắn rẽ hay xoay tàu ngoài ý muốn! |
 | **Thu gọn nhanh khi đang đấu** | Cửa sổ chat hỗ trợ bấm `▾` thu gọn xuống chỉ còn thanh tiêu đề mảnh ở mép dưới phải (vẫn hiện badge tin chưa đọc) để vừa theo dõi tin nhắn từ bạn bè vừa giữ thoáng 100% bàn cờ. |
-| **Chính sách tạm thời 24h & Bảo mật** | Giữ nguyên kiến trúc hiện có: mọi tin nhắn chỉ 2 bên tham gia đọc được (RLS `sender_id` / `recipient_id`) và tự động xóa vĩnh viễn sau `24 giờ`. |
+| **Chính sách lưu trữ & Bảo mật** | Mọi tin nhắn chỉ 2 bên tham gia đọc được (RLS `sender_id` / `recipient_id`) và được lưu trữ lâu dài có kiểm soát: không tự xóa theo thời gian; chỉ xóa khi hết căn cứ lưu trữ, theo yêu cầu hợp lệ của người dùng hoặc yêu cầu của cơ quan có thẩm quyền. |
 | **Trạng thái chưa đăng nhập** | Khi chưa đăng nhập, vẫn hiển thị nút `💬` kèm thông báo gọn `"Đăng nhập để nhắn tin 1-1 với người chơi khác"` (hoặc mở nhanh `AuthModal`) thay vì ẩn hoàn toàn gây khó hiểu. |
 
 ### 5.4. Các điểm nâng cấp cần bổ sung vào `ChatDock.tsx` / `ChatProvider.tsx` hiện tại

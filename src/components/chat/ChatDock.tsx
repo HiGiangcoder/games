@@ -1111,7 +1111,7 @@ function ChatWindow({
                 {status}
               </p>
             )}
-            <p className="chat-window-note">Messages are permanently deleted 24 hours after sending.</p>
+            <p className="chat-window-note">Messages are retained under the service retention policy (see Privacy).</p>
           </>
         )}
       </section>
@@ -1519,7 +1519,7 @@ export function ChatDock() {
           <div>
             <h2 className="chat-panel-title">Chats</h2>
             <p className="chat-panel-sub">
-              {presence.totalOnline} online · messages clear after 24h.
+              {presence.totalOnline} online · messages are retained securely.
             </p>
           </div>
           <div className="chat-panel-head-actions">
@@ -2040,8 +2040,7 @@ export function ChatDock() {
         )}
 
         <p className="chat-panel-foot">
-          For safety, chats are temporary: messages are removed automatically 24 hours after they
-          are sent.
+          Messages are retained to provide the service and may be kept or deleted under the retention policy, a lawful request, or a valid user request.
         </p>
       </aside>
 

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
 import { Header } from '@/components/Header';
 import { SkyBackdrop } from '@/components/SkyBackdrop';
 import { ChatDock } from '@/components/chat/ChatDock';
@@ -7,6 +7,8 @@ import { ChatProvider } from '@/components/chat/ChatProvider';
 import { GamePage } from '@/pages/GamePage';
 import { HomePage } from '@/pages/HomePage';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { PrivacyPage } from '@/pages/PrivacyPage';
+import { AdminPage } from '@/pages/AdminPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
 import { setMusicTrack, startMusic } from '@/lib/audioAssets';
 import { getCurrentUserId, getProfile, initAuth, resolveUserId, subscribeProfile } from '@/lib/auth';
@@ -106,6 +108,8 @@ function AppShell() {
         <Route path="/" element={<HomePage />} />
         <Route path="/play/:gameId" element={<GamePage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/admin" element={<AdminPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
       <ChatDock />
@@ -120,6 +124,7 @@ function AppShell() {
             >
               GitHub Repository
             </a>
+            <Link to="/privacy">Privacy & Data Retention</Link>
           </div>
         </footer>
       )}

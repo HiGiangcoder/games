@@ -14,6 +14,8 @@ import {
 } from '@/lib/auth';
 import { AVATAR_PRESETS, presetValue, processAvatarUpload } from '@/lib/avatar';
 import { isOnlineEnabled } from '@/lib/supabase';
+import { exportMyChatData, recordAccessLogSafely } from '@/lib/chat';
+import { getCurrentUserId } from '@/lib/auth';
 import {
   getAudioSettings,
   getCurrentPlayingTrackId,
@@ -101,6 +103,12 @@ export function SettingsPage() {
   const [confirmPw, setConfirmPw] = useState('');
   const [pwMsg, setPwMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
+
+  const [dataBusy, setDataBusy] = useState(false);
+  const [dataMsg, setDataMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [erasePassword, setErasePassword] = useState('');
+  const [eraseBusy, setEraseBusy] = useState(false);
+  const [eraseMsg, setEraseMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     document.title = 'Settings — ORZ Games';
@@ -257,6 +265,68 @@ export function SettingsPage() {
     setConfirmPw('');
     setPwMsg({ kind: 'success', text: 'Password changed. Use it the next time you sign in.' });
     playSfx('confirmation');
+  };
+
+  const handleExportMyData = async () => {
+    if (dataBusy || !profile.username) return;
+    setDataBusy(true);
+    setDataMsg(null);
+    try {
+      const userId = getCurrentUserId();
+      const data = await exportMyChatData(profile.username, userId);
+      await recordAccessLogSafely({
+        userId,
+        username: profile.username,
+        eventType: 'data_export',
+        metadata: { directMessages: data.directMessages.length, groupMessages: data.groupMessages.length },
+      });
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `orz-games-my-data-${profile.username}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setDataMsg({ kind: 'success', text: 'Your chat data export has been downloaded.' });
+      playSfx('confirmation');
+    } catch {
+      setDataMsg({ kind: 'error', text: 'Could not export your data. Please try again.' });
+    } finally {
+      setDataBusy(false);
+    }
+  };
+
+  const handleRequestErasure = async (event: FormEvent) => {
+    event.preventDefault();
+    if (eraseBusy || !profile.username) return;
+    if (!erasePassword) {
+      setEraseMsg({ kind: 'error', text: 'Enter your current password to confirm this request.' });
+      return;
+    }
+    setEraseBusy(true);
+    setEraseMsg(null);
+    try {
+      const verify = await updatePassword(erasePassword, erasePassword);
+      if (verify) {
+        setEraseMsg({ kind: 'error', text: verify });
+        return;
+      }
+      const userId = getCurrentUserId();
+      await recordAccessLogSafely({
+        userId,
+        username: profile.username,
+        eventType: 'data_erasure_requested',
+        metadata: { channel: 'settings' },
+      });
+      setErasePassword('');
+      setEraseMsg({
+        kind: 'success',
+        text: 'Erasure request recorded. Retained records that must be kept by law may still be held for the required period; other data will be removed through the approved deletion process.',
+      });
+      playSfx('confirmation');
+    } finally {
+      setEraseBusy(false);
+    }
   };
 
   const handleMusicChange = (value: number) => {
@@ -549,6 +619,59 @@ export function SettingsPage() {
                     kept only in this browser for now.
                   </p>
                 )}
+              </section>
+
+              {profile.role === 'admin' && (
+                <section className="settings-card" aria-labelledby="settings-admin-title">
+                  <h2 id="settings-admin-title">Admin</h2>
+                  <p className="settings-card-sub">
+                    Manage accounts, lock or remove junk profiles, and moderate messages from the admin console.
+                  </p>
+                  <div className="settings-actions">
+                    <Link to="/admin" className="btn btn-primary">Open Admin Console</Link>
+                  </div>
+                </section>
+              )}
+
+              <section className="settings-card" aria-labelledby="settings-data-title">
+                <h2 id="settings-data-title">Your data &amp; privacy rights</h2>
+                <p className="settings-card-sub">
+                  Chat messages are retained long-term and are not auto-deleted after 24 hours. You can
+                  export your own retained messages, or request erasure after confirming your password.
+                  Records that must be kept under a legal retention duty may be held for that required
+                  period. See the <Link to="/privacy">Privacy &amp; Data Retention</Link> page.
+                </p>
+
+                <div className="settings-actions">
+                  <button type="button" className="btn btn-primary" disabled={dataBusy} onClick={() => void handleExportMyData()}>
+                    {dataBusy ? 'Preparing export…' : 'Download my chat data (JSON)'}
+                  </button>
+                </div>
+                {dataMsg && <Message kind={dataMsg.kind} text={dataMsg.text} />}
+
+                <div className="settings-divider" aria-hidden="true" />
+
+                <form className="settings-form" onSubmit={(e) => void handleRequestErasure(e)}>
+                  <label className="settings-field">
+                    <span>Confirm password to request data erasure</span>
+                    <input
+                      type="password"
+                      value={erasePassword}
+                      onChange={(e) => { setErasePassword(e.target.value); setEraseMsg(null); }}
+                      autoComplete="current-password"
+                    />
+                  </label>
+                  <p className="settings-hint">
+                    This records a verified erasure request in the security log. It does not instantly
+                    delete records that are under a lawful retention duty.
+                  </p>
+                  {eraseMsg && <Message kind={eraseMsg.kind} text={eraseMsg.text} />}
+                  <div className="settings-actions">
+                    <button type="submit" className="btn" disabled={eraseBusy}>
+                      {eraseBusy ? 'Recording request…' : 'Request data erasure'}
+                    </button>
+                  </div>
+                </form>
               </section>
             </>
           )}
