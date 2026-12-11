@@ -12,6 +12,7 @@ import {
   type MatchRow,
 } from '@/lib/multiplayer';
 import { InvitePanel } from '@/components/InvitePanel';
+import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './BlockStack.css';
 
 type Phase = 'ready' | 'playing' | 'gameover';
@@ -643,13 +644,14 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
     playSfx('switch');
   }, [startGame]);
 
-  // Gravity loop: sprint40 uses a fixed tick (no speed-up), marathon scales with score.
+  // Gravity loop: sprint40 uses a fixed tick (no speed-up), marathon speeds up
+  // gently with score (slower ramp: start 800ms, -12ms per 100 points, floor 150ms).
   useEffect(() => {
     if (phase !== 'playing') return;
     const tickMs =
       rulesRef.current === 'sprint40'
         ? SPRINT_TICK_MS
-        : Math.max(60, 800 - Math.floor(score / 50) * 20);
+        : Math.max(150, 800 - Math.floor(score / 100) * 12);
     const timer = window.setInterval(() => {
       stepDown();
     }, tickMs);
@@ -911,6 +913,8 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
         ? matchRow.guestUsername ?? null
         : matchRow.hostUsername
       : null;
+  const opponentUserId =
+    matchRow && role ? (role === 'host' ? matchRow.guestUserId : matchRow.hostUserId) : null;
   const showSprint = uiMode === 'sprint40' || (uiMode === '1v1' && lobby?.rules === 'sprint40');
   const versusDone = uiMode === '1v1' && lobby?.phase === 'done' && lobby.result !== null;
   const versusWon = versusDone && lobby?.result?.winner === role;
@@ -1003,7 +1007,11 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
                     <span className={myReady ? 'block-stack-ready-yes' : ''}>{myReady ? '✓ Ready' : '…'}</span>
                   </div>
                   <div className="block-stack-player-row">
-                    <span>{opponentName ?? 'Opponent (waiting…)'}</span>
+                    <span>
+                      <ChatTrigger username={opponentName} userId={opponentUserId}>
+                        {opponentName ?? 'Opponent (waiting…)'}
+                      </ChatTrigger>
+                    </span>
                     <span className={opponentReady ? 'block-stack-ready-yes' : ''}>
                       {opponentReady ? '✓ Ready' : '…'}
                     </span>
@@ -1128,7 +1136,11 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
 
         {uiMode === '1v1' && matchId && (
           <div className="block-stack-opponent">
-            <span className="block-stack-side-label">{opponentName ?? 'OPPONENT'}</span>
+            <span className="block-stack-side-label">
+              <ChatTrigger username={opponentName} userId={opponentUserId}>
+                {opponentName ?? 'OPPONENT'}
+              </ChatTrigger>
+            </span>
             <canvas ref={opponentCanvasRef} className="block-stack-opponent-canvas" aria-label="Opponent board" />
             <div className="block-stack-opponent-stats">
               {opponent ? (

@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { GameShell } from '@/components/GameShell';
 import { getGameById } from '@/games/registry';
+import type { GameExtraStat } from '@/games/types';
 import { getGameHighScore } from '@/lib/storage';
 import { NotFoundPage } from './NotFoundPage';
 
@@ -13,12 +14,14 @@ export function GamePage() {
   const [sessionKey, setSessionKey] = useState(0);
   const [score, setScore] = useState<number | null>(null);
   const [highScore, setHighScore] = useState<number>(() => (game ? getGameHighScore(game.id) : 0));
+  const [extraStats, setExtraStats] = useState<GameExtraStat[]>([]);
 
   useEffect(() => {
     if (!game) return;
     document.title = `${game.title} — ORZ Games`;
     setScore(null);
     setHighScore(getGameHighScore(game.id));
+    setExtraStats([]);
     setSessionKey(0);
   }, [game]);
 
@@ -37,7 +40,7 @@ export function GamePage() {
   }
 
   return (
-    <GameShell game={game} score={score} highScore={highScore} onRestart={handleRestart}>
+    <GameShell game={game} score={score} highScore={highScore} extraStats={extraStats} onRestart={handleRestart}>
       <ErrorBoundary key={`${game.id}-${sessionKey}`} onReset={handleRestart}>
         <Suspense
           fallback={
@@ -50,6 +53,7 @@ export function GamePage() {
             key={sessionKey}
             onScoreChange={setScore}
             onHighScoreChange={setHighScore}
+            onExtraStatsChange={setExtraStats}
           />
         </Suspense>
       </ErrorBoundary>

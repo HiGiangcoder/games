@@ -15,6 +15,33 @@
   height: 64px;
 }
 
+.site-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.header-game-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header-hub-btn,
+.header-game-btn {
+  padding: 7px 11px;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
 .brand-link {
   display: inline-flex;
   align-items: center;
@@ -90,5 +117,15 @@
   .header-settings-btn {
     padding: 6px 9px;
     font-size: 0.8rem;
+  }
+
+  .header-game-title {
+    font-size: 0.9rem;
+  }
+
+  .header-hub-btn,
+  .header-game-btn {
+    padding: 6px 8px;
+    font-size: 0.78rem;
   }
 }

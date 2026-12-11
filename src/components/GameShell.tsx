@@ -1,106 +1,36 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
-import { CATEGORY_LABELS } from '@/games/registry';
-import type { GameMeta } from '@/games/types';
+import { useEffect, useState, type ReactNode } from 'react';
+import type { GameExtraStat, GameMeta } from '@/games/types';
 import './GameShell.css';
 
 interface GameShellProps {
   game: GameMeta;
   score: number | null;
   highScore: number;
+  extraStats?: GameExtraStat[];
   onRestart: () => void;
   children: ReactNode;
 }
 
-export function GameShell({ game, score, highScore, onRestart, children }: GameShellProps) {
-  const stageRef = useRef<HTMLDivElement>(null);
+/**
+ * Page chrome around a game. Navigation, title, controls toggle and fullscreen
+ * live in the site header; score/time/mines + restart sit in a compact stats
+ * row below the stage so the game itself stays the focus.
+ */
+export function GameShell({ game, score, highScore, extraStats = [], onRestart, children }: GameShellProps) {
   const [showControls, setShowControls] = useState(true);
-  const [isFullscreen, setIsFullscreen] = useState(false);
 
+  // The header's "Controls" button toggles the hints row via this event.
   useEffect(() => {
-    const onFullscreenChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+    const onToggle = (e: Event) => {
+      const detail = (e as CustomEvent<boolean | undefined>).detail;
+      setShowControls((prev) => (typeof detail === 'boolean' ? detail : !prev));
     };
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
-  }, []);
-
-  const toggleFullscreen = useCallback(async () => {
-    const el = stageRef.current;
-    if (!el) return;
-    try {
-      if (!document.fullscreenElement) {
-        await el.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
-      }
-    } catch {
-      // Fullscreen may be unavailable on some mobile browsers
-    }
+    window.addEventListener('orz:toggle-controls', onToggle);
+    return () => window.removeEventListener('orz:toggle-controls', onToggle);
   }, []);
 
   return (
     <main className="container game-shell">
-      <div className="game-shell-bar">
-        <div className="game-shell-left">
-          <Link to="/" className="btn btn-ghost" aria-label="Back to game hub">
-            ← Hub
-          </Link>
-
-          <div className="game-shell-title-group">
-            <span className="game-shell-icon" aria-hidden="true">
-              {game.icon}
-            </span>
-            <h1 className="game-shell-title">{game.title}</h1>
-            <span className="badge">{CATEGORY_LABELS[game.category]}</span>
-          </div>
-        </div>
-
-        <div className="game-shell-hud">
-          {score !== null && (
-            <div className="hud-stat">
-              <span className="hud-stat-label">Score</span>
-              <span className="hud-stat-value">{score}</span>
-            </div>
-          )}
-
-          {highScore > 0 && (
-            <div className="hud-stat hud-stat-best">
-              <span className="hud-stat-label">Best</span>
-              <span className="hud-stat-value">{highScore}</span>
-            </div>
-          )}
-        </div>
-
-        <div className="game-shell-actions">
-          {game.url && (
-            <a
-              href={game.url}
-              target="_blank"
-              rel="noreferrer"
-              className="btn"
-              aria-label={`Open ${game.title} directly`}
-            >
-              Open ↗
-            </a>
-          )}
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setShowControls((v) => !v)}
-            aria-expanded={showControls}
-          >
-            {showControls ? 'Hide Controls' : 'Controls'}
-          </button>
-          <button type="button" className="btn" onClick={onRestart}>
-            ↻ Restart
-          </button>
-          <button type="button" className="btn" onClick={toggleFullscreen}>
-            {isFullscreen ? 'Exit Fullscreen' : '⛶ Fullscreen'}
-          </button>
-        </div>
-      </div>
-
       {showControls && game.controls.length > 0 && (
         <div className="game-shell-controls" aria-label="Game controls">
           {game.controls.map((hint) => (
@@ -112,9 +42,44 @@ export function GameShell({ game, score, highScore, onRestart, children }: GameS
         </div>
       )}
 
-      <section ref={stageRef} className="game-shell-stage" aria-label={`${game.title} game stage`}>
-        {children}
-      </section>
+      <div className="game-shell-body">
+        <div className="game-shell-stats">
+          {score !== null && (
+            <span className="hud-stat">
+              <span className="hud-stat-label">Score</span>
+              <span className="hud-stat-value">{score}</span>
+            </span>
+          )}
+
+          {highScore > 0 && (
+            <span className="hud-stat hud-stat-best">
+              <span className="hud-stat-label">Best</span>
+              <span className="hud-stat-value">{highScore}</span>
+            </span>
+          )}
+
+          {extraStats.map((stat) => (
+            <span className="hud-stat" key={stat.label}>
+              <span className="hud-stat-label">{stat.label}</span>
+              <span className="hud-stat-value">{stat.value}</span>
+            </span>
+          ))}
+
+          {game.url && (
+            <a href={game.url} target="_blank" rel="noreferrer" className="btn" aria-label={`Open ${game.title} directly`}>
+              Open ↗
+            </a>
+          )}
+
+          <button type="button" className="btn" onClick={onRestart}>
+            ↻ Restart
+          </button>
+        </div>
+
+        <section className="game-shell-stage" aria-label={`${game.title} game stage`}>
+          {children}
+        </section>
+      </div>
 
       <p className="game-shell-description">{game.description}</p>
     </main>

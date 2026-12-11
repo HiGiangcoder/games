@@ -1,16 +1,42 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GameComponentProps } from '@/games/types';
+import type { GameComponentProps, GameExtraStat } from '@/games/types';
 import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
-import { getMatch, joinMatch, parseMatchParams } from '@/lib/multiplayer';
+import {
+  getMatch,
+  joinMatch,
+  parseMatchParams,
+  subscribeToMatch,
+  updateMatchState,
+  type MatchRow,
+} from '@/lib/multiplayer';
 import { InvitePanel } from '@/components/InvitePanel';
+import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './Minesweeper.css';
 
-const SIZE = 8;
-const MINES = 12;
-
 type CellValue = number | 'mine' | null;
+type BoardId = '9x9' | '16x16' | '16x30';
+type Role = 'host' | 'guest';
+
+interface BoardMode {
+  id: BoardId;
+  rows: number;
+  cols: number;
+  mines: number;
+  label: string;
+}
+
+// Standard board sizes: 9x9/10, 16x16/40, 16x30 (HxW)/99.
+const BOARD_MODES: BoardMode[] = [
+  { id: '9x9', rows: 9, cols: 9, mines: 10, label: '9×9' },
+  { id: '16x16', rows: 16, cols: 16, mines: 40, label: '16×16' },
+  { id: '16x30', rows: 16, cols: 30, mines: 99, label: '16×30' },
+];
+
+function modeById(id: BoardId): BoardMode {
+  return BOARD_MODES.find((m) => m.id === id) ?? BOARD_MODES[0];
+}
 
 interface MsGame {
   grid: CellValue[][];
@@ -19,9 +45,21 @@ interface MsGame {
   status: 'ready' | 'playing' | 'won' | 'lost';
 }
 
-interface SoloProps {
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
+interface LobbyState {
+  owner: string;
+  rules: BoardId;
+  phase: 'lobby' | 'running' | 'done';
+  ready: { host: boolean; guest: boolean };
+  startedAt: number | null;
+  result: { winner: Role; reason: 'boom' | 'finish' } | null;
+}
+
+interface MsSync {
+  /** rows*cols chars: '_' hidden, 'F' flag, '0'-'8' revealed number, 'M' revealed mine. */
+  board: string;
+  status: 'playing' | 'won' | 'lost';
+  timeMs: number;
+  revealedCount: number;
 }
 
 interface Point {
@@ -29,47 +67,62 @@ interface Point {
   y: number;
 }
 
+const storage = createGameStorage('minesweeper');
+const SYNC_MS = 350;
+
 function keyOf(x: number, y: number): string {
   return `${x},${y}`;
 }
 
-function emptyGrid(): CellValue[][] {
-  return Array.from({ length: SIZE }, () => Array<CellValue>(SIZE).fill(null));
+function emptyGrid(rows: number, cols: number): CellValue[][] {
+  return Array.from({ length: rows }, () => Array<CellValue>(cols).fill(null));
 }
 
-function neighbors(x: number, y: number): Point[] {
+function freshGame(mode: BoardMode): MsGame {
+  return {
+    grid: emptyGrid(mode.rows, mode.cols),
+    revealed: new Set<string>(),
+    flags: new Set<string>(),
+    status: 'ready',
+  };
+}
+
+function neighbors(x: number, y: number, rows: number, cols: number): Point[] {
   const out: Point[] = [];
   for (let dy = -1; dy <= 1; dy++) {
     for (let dx = -1; dx <= 1; dx++) {
       if (dx === 0 && dy === 0) continue;
       const nx = x + dx;
       const ny = y + dy;
-      if (nx >= 0 && nx < SIZE && ny >= 0 && ny < SIZE) out.push({ x: nx, y: ny });
+      if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) out.push({ x: nx, y: ny });
     }
   }
   return out;
 }
 
-function buildGrid(safeX: number, safeY: number): CellValue[][] {
-  const grid = emptyGrid();
-  const mines = new Set<string>();
-  let guard = 0;
-  while (mines.size < MINES && guard < 500) {
-    guard++;
-    const x = Math.floor(Math.random() * SIZE);
-    const y = Math.floor(Math.random() * SIZE);
-    if (x === safeX && y === safeY) continue;
-    mines.add(keyOf(x, y));
+function buildGrid(safeX: number, safeY: number, mode: BoardMode): CellValue[][] {
+  const grid = emptyGrid(mode.rows, mode.cols);
+  const cells: Point[] = [];
+  for (let y = 0; y < mode.rows; y++) {
+    for (let x = 0; x < mode.cols; x++) {
+      if (x === safeX && y === safeY) continue;
+      cells.push({ x, y });
+    }
   }
-  for (const k of mines) {
-    const [xs, ys] = k.split(',');
-    grid[Number(ys)][Number(xs)] = 'mine';
+  for (let i = cells.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = cells[i];
+    cells[i] = cells[j];
+    cells[j] = tmp;
   }
-  for (let y = 0; y < SIZE; y++) {
-    for (let x = 0; x < SIZE; x++) {
+  for (let i = 0; i < Math.min(mode.mines, cells.length); i++) {
+    grid[cells[i].y][cells[i].x] = 'mine';
+  }
+  for (let y = 0; y < mode.rows; y++) {
+    for (let x = 0; x < mode.cols; x++) {
       if (grid[y][x] === 'mine') continue;
       let count = 0;
-      for (const p of neighbors(x, y)) {
+      for (const p of neighbors(x, y, mode.rows, mode.cols)) {
         if (grid[p.y][p.x] === 'mine') count++;
       }
       grid[y][x] = count;
@@ -78,7 +131,7 @@ function buildGrid(safeX: number, safeY: number): CellValue[][] {
   return grid;
 }
 
-function revealFrom(grid: CellValue[][], startX: number, startY: number): Set<string> {
+function revealFrom(grid: CellValue[][], startX: number, startY: number, mode: BoardMode): Set<string> {
   const revealed = new Set<string>();
   const queue: Point[] = [{ x: startX, y: startY }];
   while (queue.length > 0) {
@@ -89,7 +142,7 @@ function revealFrom(grid: CellValue[][], startX: number, startY: number): Set<st
     if (grid[cur.y][cur.x] === 'mine') continue;
     revealed.add(k);
     if (grid[cur.y][cur.x] === 0) {
-      for (const p of neighbors(cur.x, cur.y)) {
+      for (const p of neighbors(cur.x, cur.y, mode.rows, mode.cols)) {
         if (!revealed.has(keyOf(p.x, p.y)) && grid[p.y][p.x] !== 'mine') {
           queue.push(p);
         }
@@ -99,17 +152,64 @@ function revealFrom(grid: CellValue[][], startX: number, startY: number): Set<st
   return revealed;
 }
 
-function MinesweeperSolo({ onScoreChange, onHighScoreChange }: SoloProps) {
-  const storage = createGameStorage('minesweeper');
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [game, setGame] = useState<MsGame>(() => ({
-    grid: emptyGrid(),
-    revealed: new Set<string>(),
-    flags: new Set<string>(),
-    status: 'ready',
-  }));
-  const [flagMode, setFlagMode] = useState(false);
+function encodeMsBoard(game: MsGame, mode: BoardMode): string {
+  const out: string[] = new Array<string>(mode.rows * mode.cols).fill('_');
+  for (let y = 0; y < mode.rows; y++) {
+    for (let x = 0; x < mode.cols; x++) {
+      const k = keyOf(x, y);
+      const i = y * mode.cols + x;
+      if (game.flags.has(k)) out[i] = 'F';
+      else if (game.revealed.has(k)) {
+        const v = game.grid[y][x];
+        out[i] = v === 'mine' ? 'M' : String(v ?? 0);
+      }
+    }
+  }
+  return out.join('');
+}
 
+function formatClock(ms: number): string {
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** Read-merge-write helper for `match.state` (same pattern as Block Stack). */
+async function mergeMatchState(
+  matchId: string,
+  mutate: (state: Record<string, unknown>) => Record<string, unknown>,
+): Promise<boolean> {
+  const fresh = await getMatch(matchId);
+  if (!fresh) return false;
+  const base = { ...(fresh.state ?? {}) };
+  const next = mutate(base);
+  if (next === base) return false;
+  const updated = await updateMatchState(matchId, { state: next });
+  return updated !== null;
+}
+
+interface SoloProps {
+  mode: BoardMode;
+  paused: boolean;
+  onScoreChange?: (score: number) => void;
+  onHighScoreChange?: (best: number) => void;
+  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
+  onStateChange?: (state: MsSync) => void;
+}
+
+function MinesweeperSolo({ mode, paused, onScoreChange, onHighScoreChange, onExtraStatsChange, onStateChange }: SoloProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [game, setGame] = useState<MsGame>(() => freshGame(mode));
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [flash, setFlash] = useState<Set<string>>(() => new Set());
+
+  const startedAtRef = useRef<number | null>(null);
+  const lastRightRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const touchFlagRef = useRef(false);
+  const longPressRef = useRef<number | null>(null);
+
+  // Score: safe cells + flags + win bonus (unchanged formula).
   useEffect(() => {
     let safe = 0;
     for (const k of game.revealed) {
@@ -118,24 +218,68 @@ function MinesweeperSolo({ onScoreChange, onHighScoreChange }: SoloProps) {
     }
     const score = safe * 10 + game.flags.size * 5 + (game.status === 'won' ? 500 : 0);
     onScoreChange?.(score);
-    if (storage.saveHighScore(score) && score > 0) {
+    if (score > 0 && storage.saveHighScore(score)) {
       onHighScoreChange?.(score);
     }
-  }, [game, onScoreChange, onHighScoreChange, storage]);
+  }, [game, mode, onScoreChange, onHighScoreChange]);
+
+  // Play timer (starts on the first reveal, stops at win/lose or when paused).
+  useEffect(() => {
+    if (game.status !== 'playing' || paused) return;
+    const timer = window.setInterval(() => {
+      if (startedAtRef.current != null) setElapsedMs(Date.now() - startedAtRef.current);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [game.status, paused]);
+
+  // Time + mine counter (total mines minus flags) for the stats row below.
+  useEffect(() => {
+    onExtraStatsChange?.([
+      { label: 'Time', value: formatClock(elapsedMs) },
+      { label: 'Mines', value: String(mode.mines - game.flags.size) },
+    ]);
+    return () => onExtraStatsChange?.([]);
+  }, [elapsedMs, game.flags.size, mode.mines, onExtraStatsChange]);
+
+  // Publish my board snapshot upward (parent throttles it into the match).
+  useEffect(() => {
+    onStateChange?.({
+      board: encodeMsBoard(game, mode),
+      status: game.status === 'won' ? 'won' : game.status === 'lost' ? 'lost' : 'playing',
+      timeMs: elapsedMs,
+      revealedCount: game.revealed.size,
+    });
+  }, [game, elapsedMs, mode, onStateChange]);
+
+  useEffect(
+    () => () => {
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+      if (longPressRef.current) window.clearTimeout(longPressRef.current);
+    },
+    [],
+  );
+
+  const triggerFlash = (keys: Set<string>) => {
+    setFlash(keys);
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setFlash(new Set()), 450);
+  };
 
   const finish = (next: MsGame, won: boolean) => {
     setGame({ ...next, status: won ? 'won' : 'lost' });
     playSfx(won ? 'win' : 'explosion');
   };
 
-  const handleReveal = (x: number, y: number) => {
+  const revealAt = (x: number, y: number) => {
+    if (paused) return;
     if (game.status === 'won' || game.status === 'lost') return;
     const k = keyOf(x, y);
     if (game.revealed.has(k) || game.flags.has(k)) return;
+    const safeTotal = mode.rows * mode.cols - mode.mines;
     if (game.status === 'ready') {
-      const grid = buildGrid(x, y);
-      const revealed = revealFrom(grid, x, y);
-      const safeTotal = SIZE * SIZE - MINES;
+      const grid = buildGrid(x, y, mode);
+      startedAtRef.current = Date.now();
+      const revealed = revealFrom(grid, x, y, mode);
       const next: MsGame = { grid, revealed, flags: game.flags, status: 'playing' };
       if (revealed.size >= safeTotal) {
         finish(next, true);
@@ -149,10 +293,9 @@ function MinesweeperSolo({ onScoreChange, onHighScoreChange }: SoloProps) {
       finish({ ...game, revealed: new Set([...game.revealed, k]) }, false);
       return;
     }
-    const newly = revealFrom(game.grid, x, y);
+    const newly = revealFrom(game.grid, x, y, mode);
     const revealed = new Set([...game.revealed, ...newly]);
     const next: MsGame = { ...game, revealed };
-    const safeTotal = SIZE * SIZE - MINES;
     if (revealed.size >= safeTotal) {
       finish(next, true);
     } else {
@@ -161,7 +304,8 @@ function MinesweeperSolo({ onScoreChange, onHighScoreChange }: SoloProps) {
     }
   };
 
-  const handleFlag = (x: number, y: number) => {
+  const toggleFlag = (x: number, y: number) => {
+    if (paused) return;
     if (game.status !== 'playing') return;
     const k = keyOf(x, y);
     if (game.revealed.has(k)) return;
@@ -172,34 +316,113 @@ function MinesweeperSolo({ onScoreChange, onHighScoreChange }: SoloProps) {
     playSfx('select');
   };
 
+  // Chord: with a revealed number cell, open its neighbors when the flag count
+  // matches the number; otherwise flash the untouched neighbors once.
+  const chordAt = (x: number, y: number) => {
+    if (paused) return;
+    if (game.status !== 'playing') return;
+    const k = keyOf(x, y);
+    if (!game.revealed.has(k)) return;
+    const v = game.grid[y][x];
+    if (typeof v !== 'number') return;
+    const nbrs = neighbors(x, y, mode.rows, mode.cols);
+    const flagCount = nbrs.filter((p) => game.flags.has(keyOf(p.x, p.y))).length;
+    const targets = nbrs.filter(
+      (p) => !game.flags.has(keyOf(p.x, p.y)) && !game.revealed.has(keyOf(p.x, p.y)),
+    );
+    if (flagCount !== v) {
+      if (targets.length > 0) {
+        triggerFlash(new Set(targets.map((p) => keyOf(p.x, p.y))));
+        playSfx('tick');
+      }
+      return;
+    }
+    if (targets.length === 0) return;
+    const mineTarget = targets.find((p) => game.grid[p.y][p.x] === 'mine');
+    if (mineTarget) {
+      finish(
+        { ...game, revealed: new Set([...game.revealed, keyOf(mineTarget.x, mineTarget.y)]) },
+        false,
+      );
+      return;
+    }
+    const newly = new Set<string>();
+    for (const t of targets) {
+      for (const kk of revealFrom(game.grid, t.x, t.y, mode)) newly.add(kk);
+    }
+    const revealed = new Set([...game.revealed, ...newly]);
+    const next: MsGame = { ...game, revealed };
+    const safeTotal = mode.rows * mode.cols - mode.mines;
+    if (revealed.size >= safeTotal) {
+      finish(next, true);
+    } else {
+      setGame(next);
+      playSfx('click');
+    }
+  };
+
+  const handleRightDown = (x: number, y: number) => {
+    const now = Date.now();
+    const last = lastRightRef.current;
+    const isDouble = last !== null && last.x === x && last.y === y && now - last.t <= 350;
+    lastRightRef.current = { x, y, t: now };
+    if (isDouble && game.revealed.has(keyOf(x, y))) {
+      lastRightRef.current = null;
+      chordAt(x, y);
+      return;
+    }
+    toggleFlag(x, y);
+  };
+
+  const cellFromPoint = (clientX: number, clientY: number): Point | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor(((clientX - rect.left) / rect.width) * mode.cols);
+    const y = Math.floor(((clientY - rect.top) / rect.height) * mode.rows);
+    if (x < 0 || x >= mode.cols || y < 0 || y >= mode.rows) return null;
+    return { x, y };
+  };
+
+  const cancelLongPress = () => {
+    if (longPressRef.current) {
+      window.clearTimeout(longPressRef.current);
+      longPressRef.current = null;
+    }
+  };
+
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
-    const displaySize = canvas.clientWidth || 240;
-    const target = Math.round(displaySize * dpr);
-    if (canvas.width !== target || canvas.height !== target) {
-      canvas.width = target;
-      canvas.height = target;
+    const width = canvas.clientWidth || 300;
+    const height = canvas.clientHeight || width;
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#070b14';
-    ctx.fillRect(0, 0, displaySize, displaySize);
-    const cell = displaySize / SIZE;
+    ctx.fillRect(0, 0, width, height);
+    const cell = width / mode.cols;
     ctx.font = `${Math.round(cell * 0.55)}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    for (let y = 0; y < SIZE; y++) {
-      for (let x = 0; x < SIZE; x++) {
+    for (let y = 0; y < mode.rows; y++) {
+      for (let x = 0; x < mode.cols; x++) {
         const k = keyOf(x, y);
         const v = game.grid[y][x];
         const isRevealed = game.revealed.has(k);
         const flagged = game.flags.has(k);
+        const isFlashing = flash.has(k);
         let bg = '#0f172a';
         if (isRevealed) bg = '#1e3a5f';
         else if (flagged) bg = '#3b2f0b';
+        if (isFlashing) bg = '#4a6fa5';
         ctx.fillStyle = bg;
         ctx.fillRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
         if (isRevealed && v === 'mine') {
@@ -211,97 +434,560 @@ function MinesweeperSolo({ onScoreChange, onHighScoreChange }: SoloProps) {
         } else if (!isRevealed && flagged) {
           ctx.fillStyle = '#fbbf24';
           ctx.fillText('⚑', x * cell + cell / 2, y * cell + cell / 2 + 1);
-        } else if (!isRevealed) {
+        } else if (!isRevealed && !isFlashing) {
           ctx.fillStyle = '#1e293b';
           ctx.fillRect(x * cell + cell * 0.3, y * cell + cell * 0.3, cell * 0.4, cell * 0.4);
         }
       }
     }
-  }, [game]);
+  }, [game, flash, mode]);
 
   useEffect(() => {
     draw();
-  }, [draw, game]);
-
-  const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.floor(((e.clientX - rect.left) / rect.width) * SIZE);
-    const y = Math.floor(((e.clientY - rect.top) / rect.height) * SIZE);
-    if (x < 0 || x >= SIZE || y < 0 || y >= SIZE) return;
-    if (e.button === 2 || flagMode) handleFlag(x, y);
-    else handleReveal(x, y);
-  };
+  }, [draw]);
 
   return (
-    <div className="minesweeper-solo">
-      <button
-        type="button"
-        className={`btn ${flagMode ? 'btn-primary' : ''}`}
-        onClick={() => setFlagMode((v) => !v)}
-        aria-pressed={flagMode}
-      >
-        🚩 Flag mode{flagMode ? ' on' : ''}
-      </button>
-      <canvas
-        ref={canvasRef}
-        className="minesweeper-canvas"
-        onClick={handleClick}
-        onContextMenu={(e) => e.preventDefault()}
-        aria-label="Minesweeper board"
-      />
-      <p className="minesweeper-hint">
-        {game.status === 'won'
-          ? 'Mines cleared! You win.'
-          : game.status === 'lost'
-            ? 'Boom! Mine hit.'
-            : 'Left-click to reveal, right-click to flag. First click is safe.'}
-      </p>
-    </div>
+    <canvas
+      ref={canvasRef}
+      className="minesweeper-canvas"
+      onMouseDown={(e) => {
+        if (touchFlagRef.current) {
+          touchFlagRef.current = false;
+          return;
+        }
+        const cell = cellFromPoint(e.clientX, e.clientY);
+        if (!cell) return;
+        if (e.button === 2) handleRightDown(cell.x, cell.y);
+        else if (e.button === 0) revealAt(cell.x, cell.y);
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+      onTouchStart={(e) => {
+        const t = e.touches[0];
+        if (!t) return;
+        const cell = cellFromPoint(t.clientX, t.clientY);
+        if (!cell) return;
+        cancelLongPress();
+        longPressRef.current = window.setTimeout(() => {
+          longPressRef.current = null;
+          touchFlagRef.current = true;
+          toggleFlag(cell.x, cell.y);
+        }, 500);
+      }}
+      onTouchEnd={() => {
+        cancelLongPress();
+        if (touchFlagRef.current) {
+          window.setTimeout(() => {
+            touchFlagRef.current = false;
+          }, 400);
+        }
+      }}
+      onTouchMove={cancelLongPress}
+      aria-label="Minesweeper board"
+    />
   );
 }
 
-export default function Minesweeper({ onScoreChange, onHighScoreChange }: GameComponentProps) {
-  const [mode, setMode] = useState<'solo' | '1v1'>('solo');
-  const [joinedName, setJoinedName] = useState<string | null>(null);
+export default function Minesweeper({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
+  const [uiMode, setUiMode] = useState<'solo' | '1v1'>('solo');
+  const [boardId, setBoardId] = useState<BoardId>('9x9');
+  const [runId, setRunId] = useState(0);
+  const [mySync, setMySync] = useState<MsSync | null>(null);
 
+  const [matchId, setMatchId] = useState<string | null>(null);
+  const [role, setRole] = useState<Role | null>(null);
+  const [matchRow, setMatchRow] = useState<MatchRow | null>(null);
+  const [lobby, setLobby] = useState<LobbyState | null>(null);
+  const [opponent, setOpponent] = useState<MsSync | null>(null);
+  const [rulesPick, setRulesPick] = useState<BoardId>('9x9');
+
+  const uiModeRef = useRef<'solo' | '1v1'>('solo');
+  const matchIdRef = useRef<string | null>(null);
+  const roleRef = useRef<Role | null>(null);
+  const lobbyRef = useRef<LobbyState | null>(null);
+  const opponentRef = useRef<MsSync | null>(null);
+  const mySyncRef = useRef<MsSync | null>(null);
+  const localResultRef = useRef<LobbyState['result']>(null);
+  const resultWrittenRef = useRef(false);
+  const prevPhaseRef = useRef<LobbyState['phase'] | null>(null);
+
+  const mode = uiMode === '1v1' && lobby ? modeById(lobby.rules) : modeById(boardId);
+  const running = lobby?.phase === 'running';
+  const versusDone = uiMode === '1v1' && lobby?.phase === 'done' && lobby.result !== null;
+  const versusWon = versusDone && lobby?.result?.winner === role;
+  const paused = uiMode === '1v1' && lobby?.phase !== 'running';
+
+  const handleState = useCallback((s: MsSync) => {
+    mySyncRef.current = s;
+    setMySync(s);
+  }, []);
+
+  /**
+   * One combined read-merge-write: publish my board snapshot and, when a
+   * local result is pending, flip the lobby to done in the SAME write so the
+   * two patches can never clobber each other.
+   */
+  const flushState = useCallback(async (): Promise<void> => {
+    const id = matchIdRef.current;
+    const r = roleRef.current;
+    if (!id || !r) return;
+    const fresh = await getMatch(id);
+    if (!fresh) return;
+    let st = { ...(fresh.state ?? {}) };
+    const payload = mySyncRef.current;
+    if (payload) {
+      const players = { ...((st.players as Record<string, MsSync> | undefined) ?? {}), [r]: payload };
+      st = { ...st, players };
+    }
+    const pending =
+      localResultRef.current && !resultWrittenRef.current && lobbyRef.current?.phase === 'running'
+        ? localResultRef.current
+        : null;
+    if (pending) {
+      const lb = st.lobby as LobbyState | undefined;
+      if (lb && lb.phase === 'running') {
+        st = { ...st, lobby: { ...lb, phase: 'done', result: pending } };
+      }
+    }
+    const ok = await updateMatchState(id, { state: st });
+    if (ok && pending) resultWrittenRef.current = true;
+  }, []);
+
+  const publishEnd = useCallback(
+    (result: NonNullable<LobbyState['result']>) => {
+      localResultRef.current = result;
+      void flushState();
+    },
+    [flushState],
+  );
+
+  // Race end detection: first to clear wins, first to hit a mine loses.
+  const myStatus = mySync?.status ?? 'playing';
   useEffect(() => {
-    const { matchId, mode: urlMode } = parseMatchParams();
-    if (matchId && urlMode === 'online') {
-      setMode('1v1');
+    if (lobby?.phase !== 'running') return;
+    if (myStatus === 'won') {
+      publishEnd({ winner: roleRef.current ?? 'host', reason: 'finish' });
+    } else if (myStatus === 'lost') {
+      publishEnd({ winner: roleRef.current === 'guest' ? 'host' : 'guest', reason: 'boom' });
+    }
+  }, [myStatus, lobby?.phase, publishEnd]);
+
+  const setReady = useCallback(async () => {
+    const id = matchIdRef.current;
+    const r = roleRef.current;
+    if (!id || !r || lobbyRef.current?.phase !== 'lobby') return;
+    await mergeMatchState(id, (state) => {
+      const lb = state.lobby as LobbyState | undefined;
+      if (!lb || lb.phase !== 'lobby') return state;
+      const ready = r === 'host' ? { ...lb.ready, host: true } : { ...lb.ready, guest: true };
+      return { ...state, lobby: { ...lb, ready } };
+    });
+    playSfx('confirmation');
+  }, []);
+
+  const setRules = useCallback((rules: BoardId) => {
+    setRulesPick(rules);
+    const id = matchIdRef.current;
+    if (!id || lobbyRef.current?.phase !== 'lobby') return;
+    void mergeMatchState(id, (state) => {
+      const lb = state.lobby as LobbyState | undefined;
+      if (!lb || lb.phase !== 'lobby') return state;
+      return { ...state, lobby: { ...lb, rules } };
+    });
+    playSfx('switch');
+  }, []);
+
+  const backToLobby = useCallback(async () => {
+    localResultRef.current = null;
+    resultWrittenRef.current = false;
+    setMySync(null);
+    setRunId((r) => r + 1);
+    const id = matchIdRef.current;
+    if (id && lobbyRef.current?.phase === 'done') {
+      await mergeMatchState(id, (state) => {
+        const lb = state.lobby as LobbyState | undefined;
+        if (!lb || lb.phase !== 'done') return state;
+        return {
+          ...state,
+          lobby: { ...lb, phase: 'lobby', ready: { host: false, guest: false }, startedAt: null, result: null },
+        };
+      });
+    }
+  }, []);
+
+  const playAgainSolo = useCallback(() => {
+    setMySync(null);
+    setRunId((r) => r + 1);
+  }, []);
+
+  const applyMatch = useCallback((m: MatchRow) => {
+    setMatchRow(m);
+    const st = (m.state ?? {}) as { lobby?: LobbyState; players?: Record<string, MsSync> };
+    if (st.lobby) {
+      lobbyRef.current = st.lobby;
+      setLobby(st.lobby);
+    }
+    const oppRole: Role = roleRef.current === 'host' ? 'guest' : 'host';
+    const opp = st.players?.[oppRole] ?? null;
+    opponentRef.current = opp;
+    setOpponent(opp);
+  }, []);
+
+  // Join a match opened from an invite link (?match=...&mode=online).
+  useEffect(() => {
+    const { matchId: urlMatchId, mode: urlMode } = parseMatchParams();
+    if (urlMatchId && urlMode === 'online') {
+      uiModeRef.current = '1v1';
+      setUiMode('1v1');
+      roleRef.current = 'guest';
+      setRole('guest');
+      matchIdRef.current = urlMatchId;
+      setMatchId(urlMatchId);
       void (async () => {
-        const existing = await getMatch(matchId);
+        const existing = await getMatch(urlMatchId);
         if (!existing) return;
         const guestName = getAuthUsername() ?? 'unknown';
-        if (!existing.guestUsername) {
-          await joinMatch(matchId, guestName);
-        }
-        setJoinedName(existing.guestUsername ?? guestName);
+        if (!existing.guestUsername) await joinMatch(urlMatchId, guestName);
       })();
     }
   }, []);
 
+  // Live subscription for the match (lobby transitions + opponent board).
+  useEffect(() => {
+    if (!matchId) return;
+    const unsub = subscribeToMatch(matchId, applyMatch);
+    void getMatch(matchId).then((m) => {
+      if (m) applyMatch(m);
+    });
+    return () => unsub();
+  }, [matchId, applyMatch]);
+
+  // Lobby phase transitions: simultaneous (re)start, end sound, return to lobby.
+  useEffect(() => {
+    const phase = lobby?.phase ?? null;
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = phase;
+    if (phase === 'running' && prev !== 'running') {
+      setMySync(null);
+      setRunId((r) => r + 1);
+    } else if (phase === 'lobby' && prev === 'done') {
+      setMySync(null);
+      setRunId((r) => r + 1);
+    } else if (phase === 'done' && prev === 'running' && myStatus === 'playing') {
+      playSfx('explosion');
+    }
+  }, [lobby?.phase, myStatus]);
+
+  // Auto-start: as soon as both players are ready, flip the lobby to running.
+  useEffect(() => {
+    if (!matchId || !matchRow || !lobby) return;
+    if (lobby.phase !== 'lobby' || !matchRow.guestUsername) return;
+    if (!lobby.ready.host || !lobby.ready.guest) return;
+    void mergeMatchState(matchId, (state) => {
+      const lb = state.lobby as LobbyState | undefined;
+      if (!lb || lb.phase !== 'lobby') return state;
+      return { ...state, lobby: { ...lb, phase: 'running', startedAt: Date.now() } };
+    });
+  }, [matchId, matchRow, lobby]);
+
+  // Sync my board upward (throttled) while running; retries a pending result.
+  useEffect(() => {
+    if (!matchId || !role) return;
+    if (lobby?.phase !== 'running') return;
+    void flushState();
+    const timer = window.setInterval(() => {
+      void flushState();
+    }, SYNC_MS);
+    return () => window.clearInterval(timer);
+  }, [matchId, role, lobby?.phase, flushState]);
+
+  // Keep the owner's rules picker in sync with the lobby (e.g. after reload).
+  useEffect(() => {
+    if (lobby && role) setRulesPick(lobby.rules);
+  }, [lobby, role]);
+
+  const selectMode = (next: 'solo' | '1v1') => {
+    uiModeRef.current = next;
+    setUiMode(next);
+    playSfx('switch');
+  };
+
+  const selectBoard = (id: BoardId) => {
+    setBoardId(id);
+    setMySync(null);
+    setRunId((r) => r + 1);
+    playSfx('switch');
+  };
+
+  const myReady = lobby ? (role === 'host' ? lobby.ready.host : lobby.ready.guest) : false;
+  const opponentReady = lobby ? (role === 'host' ? lobby.ready.guest : lobby.ready.host) : false;
+  const opponentName = matchRow && role
+    ? role === 'host'
+      ? matchRow.guestUsername ?? null
+      : matchRow.hostUsername
+    : null;
+  const opponentUserId = matchRow && role
+    ? role === 'host'
+      ? matchRow.guestUserId
+      : matchRow.hostUserId
+    : null;
+
+  const lobbyStatus = !matchId
+    ? 'Share the invite link to open the lobby.'
+    : !matchRow?.guestUsername
+      ? 'Waiting for the opponent to join the lobby…'
+      : lobby?.phase === 'running'
+        ? 'Match in progress.'
+        : 'Both players press Ready — the game starts together.';
+
+  const hint = uiMode === '1v1'
+    ? lobbyStatus
+    : myStatus === 'won'
+      ? 'Mines cleared! You win.'
+      : myStatus === 'lost'
+        ? 'Boom! Mine hit.'
+        : 'Left-click to reveal, right-click to flag, double right-click to chord. First click is safe.';
+
+  const ratio = mode.cols / mode.rows;
+  // Fill the stage: prefer viewport-fit height, but never waste the stage's
+  // 480px min-height slack on short screens.
+  const boardWidth = `min(100%, calc(max(100dvh - 300px, 390px) * ${ratio.toFixed(4)}), 860px)`;
+
   return (
     <div className="minesweeper-root">
-      <div className="minesweeper-mode-bar">
-        <button type="button" className={`btn ${mode === 'solo' ? 'btn-primary' : ''}`} onClick={() => setMode('solo')}>Solo</button>
-        <button type="button" className={`btn ${mode === '1v1' ? 'btn-primary' : ''}`} onClick={() => setMode('1v1')}>1v1</button>
-      </div>
-      {mode === 'solo' ? (
-        <MinesweeperSolo onScoreChange={onScoreChange} onHighScoreChange={onHighScoreChange} />
-      ) : (
-        <>
-          <InvitePanel gameId="minesweeper" />
-          {joinedName && (
-            <p className="minesweeper-hint">Joined match as guest: {joinedName}. Online Minesweeper races (shared seed + timer) are coming in the next multiplayer pass — use the boards below for local practice meanwhile.</p>
+      <div className="minesweeper-main">
+        <div className="minesweeper-left">
+          {uiMode === 'solo' && (
+            <div className="minesweeper-mode-group">
+              {BOARD_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`btn ${boardId === m.id ? 'btn-primary' : ''}`}
+                  onClick={() => selectBoard(m.id)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
           )}
-          <div className="minesweeper-dual">
-            <MinesweeperSolo onScoreChange={onScoreChange} onHighScoreChange={onHighScoreChange} />
-            <MinesweeperSolo onScoreChange={onScoreChange} onHighScoreChange={onHighScoreChange} />
+          <div className="minesweeper-mode-group">
+            <button
+              type="button"
+              className={`btn ${uiMode === 'solo' ? 'btn-primary' : ''}`}
+              disabled={running}
+              onClick={() => selectMode('solo')}
+            >
+              Solo
+            </button>
+            <button
+              type="button"
+              className={`btn ${uiMode === '1v1' ? 'btn-primary' : ''}`}
+              onClick={() => selectMode('1v1')}
+            >
+              1v1
+            </button>
           </div>
-        </>
-      )}
+
+          {uiMode === '1v1' && (
+            <div className="minesweeper-lobby">
+              {role !== 'guest' && (
+                <InvitePanel
+                  gameId="minesweeper"
+                  initialState={{
+                    lobby: {
+                      owner: getAuthUsername() ?? 'unknown',
+                      rules: rulesPick,
+                      phase: 'lobby',
+                      ready: { host: false, guest: false },
+                      startedAt: null,
+                      result: null,
+                    },
+                  }}
+                  onMatchCreated={(id) => {
+                    matchIdRef.current = id;
+                    roleRef.current = 'host';
+                    setMatchId(id);
+                    setRole('host');
+                  }}
+                />
+              )}
+
+              {matchId && lobby && (
+                <>
+                  <div className="minesweeper-player-row">
+                    <span>
+                      {role === 'host' ? matchRow?.hostUsername ?? 'unknown' : matchRow?.guestUsername ?? 'unknown'} (you)
+                    </span>
+                    <span className={myReady ? 'minesweeper-ready-yes' : ''}>{myReady ? '✓ Ready' : '…'}</span>
+                  </div>
+                  <div className="minesweeper-player-row">
+                    <span>
+                      <ChatTrigger username={opponentName} userId={opponentUserId}>
+                        {opponentName ?? 'Opponent (waiting…)'}
+                      </ChatTrigger>
+                    </span>
+                    <span className={opponentReady ? 'minesweeper-ready-yes' : ''}>
+                      {opponentReady ? '✓ Ready' : '…'}
+                    </span>
+                  </div>
+
+                  <div className="minesweeper-rules-row">
+                    <span className="minesweeper-stat-label">Board</span>
+                    {role === 'host' ? (
+                      <div className="minesweeper-mode-group">
+                        {BOARD_MODES.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`btn ${rulesPick === m.id ? 'btn-primary' : ''}`}
+                            disabled={lobby.phase !== 'lobby'}
+                            onClick={() => setRules(m.id)}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span>{modeById(lobby.rules).label}</span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    className={`btn ${myReady ? 'btn-primary' : ''}`}
+                    disabled={!matchId || lobby.phase !== 'lobby' || myReady}
+                    onClick={() => void setReady()}
+                  >
+                    {myReady ? 'Ready ✓' : 'Ready'}
+                  </button>
+                  <p className="minesweeper-lobby-status">{lobbyStatus}</p>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="minesweeper-playfield">
+          <div
+            className="minesweeper-board-wrap"
+            style={{ width: boardWidth, aspectRatio: `${mode.cols} / ${mode.rows}` }}
+          >
+            <MinesweeperSolo
+              key={uiMode === '1v1' ? `vs-${runId}-${mode.id}` : `solo-${boardId}-${runId}`}
+              mode={mode}
+              paused={paused}
+              onScoreChange={onScoreChange}
+              onHighScoreChange={onHighScoreChange}
+              onExtraStatsChange={onExtraStatsChange}
+              onStateChange={handleState}
+            />
+
+            {uiMode === 'solo' && (myStatus === 'won' || myStatus === 'lost') && (
+              <div className="minesweeper-overlay">
+                <h2>{myStatus === 'won' ? 'Mines cleared!' : 'Boom!'}</h2>
+                {myStatus === 'won' && mySync && (
+                  <p>
+                    Time: <strong>{formatClock(mySync.timeMs)}</strong>
+                  </p>
+                )}
+                <button type="button" className="btn btn-primary" onClick={playAgainSolo}>
+                  Play Again
+                </button>
+              </div>
+            )}
+
+            {versusDone && (
+              <div className="minesweeper-overlay">
+                <h2>{versusWon ? 'You won!' : 'You lost'}</h2>
+                <p>
+                  {lobby?.result?.reason === 'finish'
+                    ? versusWon
+                      ? 'You cleared the board first!'
+                      : 'Your opponent cleared the board first.'
+                    : versusWon
+                      ? 'Your opponent hit a mine first.'
+                      : 'You hit a mine first.'}
+                </p>
+                <button type="button" className="btn btn-primary" onClick={() => void backToLobby()}>
+                  Return to lobby
+                </button>
+              </div>
+            )}
+          </div>
+
+          {uiMode === '1v1' && matchId && (
+            <div className="minesweeper-opponent">
+              <span className="minesweeper-side-label">
+                <ChatTrigger username={opponentName} userId={opponentUserId}>
+                  {opponentName ?? 'OPPONENT'}
+                </ChatTrigger>
+              </span>
+              <canvas
+                ref={(canvas) => {
+                  if (!canvas) return;
+                  const ctx = canvas.getContext('2d');
+                  if (!ctx) return;
+                  const dpr = window.devicePixelRatio || 1;
+                  const width = canvas.clientWidth || 180;
+                  const height = width * (mode.rows / mode.cols);
+                  const targetW = Math.round(width * dpr);
+                  const targetH = Math.round(height * dpr);
+                  if (canvas.width !== targetW || canvas.height !== targetH) {
+                    canvas.width = targetW;
+                    canvas.height = targetH;
+                  }
+                  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                  ctx.fillStyle = '#070b14';
+                  ctx.fillRect(0, 0, width, height);
+                  const cell = width / mode.cols;
+                  const sync = opponentRef.current;
+                  ctx.font = `${Math.round(cell * 0.55)}px sans-serif`;
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                  if (sync) {
+                    for (let i = 0; i < sync.board.length && i < mode.rows * mode.cols; i++) {
+                      const ch = sync.board[i];
+                      const x = i % mode.cols;
+                      const y = Math.floor(i / mode.cols);
+                      if (ch === '_') continue;
+                      let bg = '#1e3a5f';
+                      if (ch === 'F') bg = '#3b2f0b';
+                      if (ch === 'M') bg = '#ef4444';
+                      ctx.fillStyle = bg;
+                      ctx.fillRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
+                      if (ch >= '1' && ch <= '8') {
+                        const n = Number(ch);
+                        ctx.fillStyle = n === 1 ? '#38bdf8' : n === 2 ? '#4ade80' : n === 3 ? '#fbbf24' : '#f87171';
+                        ctx.fillText(ch, x * cell + cell / 2, y * cell + cell / 2 + 1);
+                      } else if (ch === 'F') {
+                        ctx.fillStyle = '#fbbf24';
+                        ctx.fillText('⚑', x * cell + cell / 2, y * cell + cell / 2 + 1);
+                      }
+                    }
+                  }
+                }}
+                className="minesweeper-opponent-canvas"
+                aria-label="Opponent board"
+              />
+              <div className="minesweeper-opponent-stats">
+                {opponent ? (
+                  <>
+                    <span>{formatClock(opponent.timeMs)}</span>
+                    <span>
+                      {opponent.revealedCount} / {mode.rows * mode.cols - mode.mines}
+                    </span>
+                    <span>{opponent.status === 'won' ? 'Finished' : opponent.status === 'lost' ? 'Boom' : 'Playing'}</span>
+                  </>
+                ) : (
+                  <span>Waiting…</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <p className="minesweeper-hint">{hint}</p>
     </div>
   );
 }

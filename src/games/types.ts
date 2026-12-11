@@ -9,11 +9,18 @@ export interface GameControlHint {
   action: string;
 }
 
+export interface GameExtraStat {
+  label: string;
+  value: string;
+}
+
 export interface GameComponentProps {
   /** Report the player's current live score to the shared GameShell HUD. */
   onScoreChange?: (score: number) => void;
   /** Report updates to the player's personal best score. */
   onHighScoreChange?: (highScore: number) => void;
+  /** Publish game-specific counters (timer, mines, ...) for the stats row below the stage. */
+  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
 }
 
 export interface GameMeta {

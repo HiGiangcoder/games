@@ -5,16 +5,17 @@ export const minesweeperMeta: GameMeta = {
   title: 'Minesweeper',
   tagline: 'Clear the board without hitting a mine.',
   description:
-    'Solo mode clears a shared minefield safely; 1v1 mode runs two local boards side by side. Flags, numbers, and a timer are included.',
+    'Three classic board sizes (9×9 with 10 mines, 16×16 with 40, 16×30 with 99), a running timer, and chord gestures. Race a friend in an online 1v1 lobby where both players start together and watch each other clear.',
   category: 'puzzle',
-  tags: ['minesweeper', 'puzzle', 'classic', 'high-score'],
+  tags: ['minesweeper', 'puzzle', 'classic', 'multiplayer', 'high-score'],
   accentColor: '#fbbf24',
   icon: '💣',
   status: 'playable',
   supportsTouch: true,
   controls: [
-    { keys: 'Click', action: 'Reveal cell / place flag' },
+    { keys: 'Left click', action: 'Reveal cell' },
     { keys: 'Right click', action: 'Toggle flag' },
-    { keys: 'Tap', action: 'Reveal; use Flag mode on touch screens' },
+    { keys: 'Double right click', action: 'Chord on a revealed number' },
+    { keys: 'Tap / Long press', action: 'Reveal / flag on touch screens' },
   ],
 };

@@ -7,46 +7,34 @@
   min-height: 0;
 }
 
-.game-shell-bar {
+/* Left stats column + stage: keeps score/time/mines/restart out of the
+   board's way so the play area gets maximum space. */
+.game-shell-body {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: stretch;
+  justify-content: center;
+  gap: 16px;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.game-shell-stats {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  flex: 0 0 auto;
+  width: 132px;
+}
+
+.game-shell-stats .hud-stat {
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: rgba(17, 24, 39, 0.85);
+  width: 100%;
 }
 
-.game-shell-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.game-shell-title-group {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.game-shell-icon {
-  font-size: 1.35rem;
-}
-
-.game-shell-title {
-  margin: 0;
-  font-size: 1.12rem;
-  font-weight: 650;
-}
-
-.game-shell-hud {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
+.game-shell-stats .btn {
+  width: 100%;
 }
 
 .hud-stat {
@@ -75,13 +63,6 @@
 
 .hud-stat-best .hud-stat-value {
   color: var(--accent-warning);
-}
-
-.game-shell-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
 }
 
 .game-shell-controls {
@@ -140,5 +121,28 @@
   .game-shell-stage {
     padding: 12px;
     min-height: 400px;
+  }
+
+  .game-shell-body {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .game-shell-stage {
+    order: 1;
+    width: 100%;
+  }
+
+  .game-shell-stats {
+    order: 2;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    width: 100%;
+  }
+
+  .game-shell-stats .hud-stat,
+  .game-shell-stats .btn {
+    width: auto;
   }
 }

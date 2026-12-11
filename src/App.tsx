@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { Header } from '@/components/Header';
+import { ChatDock } from '@/components/chat/ChatDock';
+import { ChatProvider } from '@/components/chat/ChatProvider';
 import { GamePage } from '@/pages/GamePage';
 import { HomePage } from '@/pages/HomePage';
 import { SettingsPage } from '@/pages/SettingsPage';
@@ -45,18 +47,21 @@ function AppShell() {
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
-      <footer className="site-footer">
-        <div className="container site-footer-inner">
-          <span>ORZ Games · Built with Vite + React + TypeScript</span>
-          <a
-            href="https://github.com/HiGiangcoder/games"
-            target="_blank"
-            rel="noreferrer"
-          >
-            GitHub Repository
-          </a>
-        </div>
-      </footer>
+      <ChatDock />
+      {location.pathname === '/' && (
+        <footer className="site-footer">
+          <div className="container site-footer-inner">
+            <span>ORZ Games · Built with Vite + React + TypeScript</span>
+            <a
+              href="https://github.com/HiGiangcoder/games"
+              target="_blank"
+              rel="noreferrer"
+            >
+              GitHub Repository
+            </a>
+          </div>
+        </footer>
+      )}
     </>
   );
 }
@@ -64,7 +69,9 @@ function AppShell() {
 export function App() {
   return (
     <BrowserRouter>
-      <AppShell />
+      <ChatProvider>
+        <AppShell />
+      </ChatProvider>
     </BrowserRouter>
   );
 }

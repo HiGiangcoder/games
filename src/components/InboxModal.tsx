@@ -10,6 +10,7 @@ import {
   type Invite,
 } from '@/lib/multiplayer';
 import { getGameById } from '@/games/registry';
+import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import { playSfx } from '@/lib/audioAssets';
 import './InboxModal.css';
 
@@ -86,7 +87,8 @@ export function InboxModal({ open, onClose }: InboxModalProps) {
                 <li key={invite.id} className={`inbox-item ${unread ? 'inbox-item-unread' : ''}`}>
                   <div className="inbox-item-main">
                     <strong>
-                      {invite.fromUsername} invited you to {game ? game.title : invite.gameId}
+                      <ChatTrigger username={invite.fromUsername} userId={invite.fromUserId} /> invited
+                      you to {game ? game.title : invite.gameId}
                     </strong>
                     <span className="inbox-item-meta">
                       {invite.kind === 'link' ? 'Invite link' : 'Direct username invite'} ·{' '}

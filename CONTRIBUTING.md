@@ -91,6 +91,10 @@ The `@/` path alias maps to `src/` (configured in `tsconfig.app.json` and `vite.
 
 ## Adding a New Game
 
+> There is **no "Add Game" button on the website**. Adding a game is a
+> development-time task: edit the repo, rebuild (`npm run build`), and redeploy.
+> Two routes are supported — native (React) and externally built (Godot/Unity/WebGL).
+
 Each game lives in its own isolated directory and is lazy-loaded via `src/games/registry.ts`, allowing Vite to code-split every game into its own bundle. You can also check `src/games/_template/README.md` and `src/games/snake/` as references.
 
 ### Step 1: Create the game folder
@@ -168,6 +172,61 @@ export const GAMES: readonly GameDefinition[] = [
 ```
 
 Once registered, the game automatically appears on the Hub, receives `/play/<game-id>`, and integrates with `GameShell` (Score/Best HUD, Controls bar, Restart, Fullscreen, and `ErrorBoundary`).
+
+### Externally built games (Godot / Unity / WebGL / HTML5 export)
+
+No React code needed. Export for the web in your engine, then:
+
+1. **Export** — Godot: *Project → Export → Web*; Unity: *Build → WebGL*. Keep
+   the whole exported folder together (`index.html` + loader + `.wasm` +
+   `.pck`/`.data`). Test through a web server first — `file://` won't work.
+2. **Host** — copy the folder into `public/games/<game-id>/` (served at
+   `/games/<game-id>/index.html`, recommended: same-origin, wasm headers
+   handled by `docker/nginx.conf`), or host it anywhere over https.
+3. **Register** — add one entry to `src/games/external.ts`:
+
+   ```ts
+   {
+     id: 'my-game',
+     title: 'My Game',
+     tagline: 'One-sentence hook for the card.',
+     description: 'Longer description.',
+     category: 'arcade', // 'arcade' | 'puzzle' | 'action' | 'strategy' | 'casual'
+     tags: ['webgl'],
+     accentColor: '#38bdf8',
+     icon: '🚀',
+     controls: [{ keys: 'WASD', action: 'Move' }],
+     supportsTouch: true,
+     status: 'playable', // 'playable' | 'beta' | 'coming-soon'
+     source: 'webgl',   // or 'iframe' for a plain web page embed
+     engine: 'Godot',   // shown as a badge on the card
+     url: '/games/my-game/index.html',
+   }
+   ```
+4. **Rebuild & redeploy** — `npm run build` (and `docker compose up -d --build`
+   for production). Copied `public/` files and `external.ts` are part of the
+   build, so the game only goes live after rebuilding. During development
+   `npm run dev` / `npm run preview` serve `public/` directly.
+
+### Reporting a score back to the hub (externally built games only)
+
+From inside the game page, post a message to the hub:
+
+```js
+window.parent.postMessage({ type: 'orz:score', score: 1234 }, window.location.origin);
+window.parent.postMessage({ type: 'orz:highscore', score: 1234 }, window.location.origin);
+```
+
+`orz:score` updates the live HUD; `orz:highscore` persists a personal best
+through the normal namespaced storage. Use the hub's origin as the target
+when the game is hosted on another domain. See
+`public/games/example-webgl/index.html` for a working sample.
+
+Caveats: remote hosts may send `X-Frame-Options`/`frame-ancestors` that
+block embedding (the GameShell "Open ↗" button is the fallback). Builds
+with wasm threads need the COOP/COEP headers — provided for `/games/`
+paths by `docker/nginx.conf`, but those headers only apply to pages served
+from those paths, not to external hosts.
 
 ---
 

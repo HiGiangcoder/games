@@ -8,8 +8,11 @@
 }
 
 .block-stack-stage {
+  /* Single source of truth for the board height; the NEXT column reuses it
+     so both bottoms line up even when the left column grows taller. */
+  --block-stack-board-height: max(240px, min(calc(100dvh - 330px), 1110px));
   display: flex;
-  align-items: stretch;
+  align-items: flex-start;
   justify-content: center;
   gap: 0.9rem;
   width: 100%;
@@ -109,7 +112,7 @@
 .block-stack-board-wrap {
   position: relative;
   flex: 0 0 auto;
-  height: max(240px, min(calc(100dvh - 330px), 1110px));
+  height: var(--block-stack-board-height);
   width: auto;
   aspect-ratio: 1 / 2;
 }
@@ -129,6 +132,7 @@
   flex-direction: column;
   align-items: center;
   gap: 0.4rem;
+  height: var(--block-stack-board-height);
 }
 
 .block-stack-side-label {
@@ -212,13 +216,14 @@
 }
 
 /* Fullscreen: use the whole screen for the board. */
-.game-shell-stage:fullscreen .block-stack-board-wrap {
-  height: max(240px, calc(100dvh - 80px));
+.game-shell-stage:fullscreen .block-stack-stage {
+  --block-stack-board-height: max(240px, calc(100dvh - 80px));
 }
 
 /* Narrow screens: options stack above the board. */
 @media (max-width: 860px) {
   .block-stack-stage {
+    --block-stack-board-height: max(240px, min(calc(100dvh - 440px), 700px));
     flex-wrap: wrap;
   }
 
@@ -242,15 +247,11 @@
     width: 100%;
     max-width: 440px;
   }
-
-  .block-stack-board-wrap {
-    height: max(240px, min(calc(100dvh - 440px), 700px));
-  }
 }
 
 @media (max-width: 640px) {
-  .block-stack-board-wrap {
-    height: max(220px, min(calc(100dvh - 420px), 560px));
+  .block-stack-stage {
+    --block-stack-board-height: max(220px, min(calc(100dvh - 420px), 560px));
   }
 
   .block-stack-opponent {

@@ -130,3 +130,110 @@ begin
 exception
   when duplicate_object then null;
 end $$;
+
+-- ------------------------------------------------------------------- chat
+-- 1v1 chat between signed-in players. Every row carries an expires_at so the
+-- content is permanently removed 24 hours after it was sent (see cleanup job).
+create table if not exists public.chat_messages (
+  id uuid primary key default gen_random_uuid(),
+  sender_id uuid not null,
+  sender_username text not null,
+  recipient_id uuid not null,
+  recipient_username text not null,
+  body text not null check (char_length(body) between 1 and 1000),
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '24 hours')
+);
+
+create index if not exists chat_messages_sender_idx on public.chat_messages (sender_id, created_at desc);
+create index if not exists chat_messages_recipient_idx on public.chat_messages (recipient_id, created_at desc);
+create index if not exists chat_messages_expires_idx on public.chat_messages (expires_at);
+
+-- Fallback retention sweep: every new message first removes anything past 24h,
+-- so the table stays clean even when pg_cron is unavailable.
+create or replace function public.purge_expired_chat_messages()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  delete from public.chat_messages where expires_at < now();
+  return new;
+end;
+$$;
+
+drop trigger if exists chat_messages_purge_expired on public.chat_messages;
+create trigger chat_messages_purge_expired
+  before insert on public.chat_messages
+  for each row execute function public.purge_expired_chat_messages();
+
+alter table public.chat_messages enable row level security;
+
+-- Only the two participants can read or delete a message; only the sender can
+-- write it, and it can never live longer than 24 hours.
+drop policy if exists chat_messages_select_participant on public.chat_messages;
+create policy chat_messages_select_participant on public.chat_messages
+  for select to authenticated
+  using (auth.uid() = sender_id or auth.uid() = recipient_id);
+
+drop policy if exists chat_messages_insert_own on public.chat_messages;
+create policy chat_messages_insert_own on public.chat_messages
+  for insert to authenticated
+  with check (
+    auth.uid() = sender_id
+    and expires_at <= now() + interval '24 hours' + interval '1 minute'
+  );
+
+drop policy if exists chat_messages_delete_participant on public.chat_messages;
+create policy chat_messages_delete_participant on public.chat_messages
+  for delete to authenticated
+  using (auth.uid() = sender_id or auth.uid() = recipient_id);
+
+alter table public.chat_messages replica identity full;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.chat_messages;
+exception
+  when duplicate_object then null;
+end $$;
+
+-- Hard-delete everything past its 24h window.
+create or replace function public.delete_expired_chat_messages()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  removed integer;
+begin
+  delete from public.chat_messages where expires_at < now();
+  get diagnostics removed = row_count;
+  return removed;
+end;
+$$;
+
+-- Best-effort scheduled cleanup (every 10 minutes). If pg_cron is not enabled
+-- on this project the block is skipped; rows are still hidden from the app
+-- after 24h and the client also prunes its local fallback store.
+do $$
+begin
+  create extension if not exists pg_cron;
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    begin
+      perform cron.unschedule('orz-chat-24h-cleanup');
+    exception
+      when others then null;
+    end;
+    perform cron.schedule(
+      'orz-chat-24h-cleanup',
+      '*/10 * * * *',
+      'select public.delete_expired_chat_messages();'
+    );
+  end if;
+exception
+  when others then
+    raise notice 'pg_cron unavailable; chat rows expire logically after 24h.';
+end $$;

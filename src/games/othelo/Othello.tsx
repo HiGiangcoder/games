@@ -12,6 +12,7 @@ import {
   type MatchRow,
 } from '@/lib/multiplayer';
 import { InvitePanel } from '@/components/InvitePanel';
+import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './Othello.css';
 
 type Cell = null | 'X' | 'O';
@@ -171,6 +172,7 @@ function OthelloOnline({
   const state = readOnlineState(match);
   const isMyTurn = state.status === 'playing' && state.turn === myMark;
   const opponentName = myMark === 'X' ? (match.guestUsername ?? 'unknown') : match.hostUsername;
+  const opponentUserId = myMark === 'X' ? match.guestUserId : match.hostUserId;
   const myName = myMark === 'X' ? match.hostUsername : (match.guestUsername ?? 'unknown');
   const waitingForGuest = match.status === 'waiting';
 
@@ -279,7 +281,11 @@ function OthelloOnline({
       </p>
       <canvas ref={canvasRef} className="othelo-canvas" onClick={handleClick} aria-label="Othello online board" />
       <p className="othelo-online-score">
-        {myName}: {myCount} · {opponentName}: {oppCount}
+        {myName}: {myCount} ·{' '}
+        <ChatTrigger username={opponentName} userId={opponentUserId}>
+          {opponentName}
+        </ChatTrigger>
+        : {oppCount}
       </p>
     </div>
   );
