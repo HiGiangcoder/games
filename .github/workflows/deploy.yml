@@ -74,20 +74,38 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Deploy container via SSH
+      - name: Install cloudflared
+        run: |
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            -o /tmp/cloudflared
+          sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
+          rm -f /tmp/cloudflared
+          cloudflared --version
+
+      - name: Deploy container via SSH (Cloudflare Tunnel)
         env:
           VPS_HOST: ${{ secrets.HOST }}
           VPS_USER: ${{ secrets.USER }}
           VPS_KEY: ${{ secrets.KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
         run: |
           set -euo pipefail
 
+          VPS_HOST="$(printf '%s' "${VPS_HOST}" | tr -d '\r\n' | xargs)"
+          VPS_USER="$(printf '%s' "${VPS_USER}" | tr -d '\r\n' | xargs)"
+
           if [[ -z "${VPS_HOST}" || -z "${VPS_USER}" || -z "${VPS_KEY}" ]]; then
             echo "Error: Missing required GitHub secrets (HOST, USER, KEY)." >&2
             exit 1
+          fi
+
+          if [[ -n "${CF_ACCESS_CLIENT_ID:-}" && -n "${CF_ACCESS_CLIENT_SECRET:-}" ]]; then
+            export TUNNEL_SERVICE_TOKEN_ID="${CF_ACCESS_CLIENT_ID}"
+            export TUNNEL_SERVICE_TOKEN_SECRET="${CF_ACCESS_CLIENT_SECRET}"
           fi
 
           mkdir -p ~/.ssh
@@ -96,21 +114,23 @@ jobs:
           printf '%s\n' "${VPS_KEY}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
 
-          ssh-keyscan -p "${SSH_PORT}" -H "${VPS_HOST}" >> ~/.ssh/known_hosts 2>/dev/null || true
+          PROXY_CMD="cloudflared access ssh --hostname %h"
 
           SSH_OPTS=(
             -i ~/.ssh/deploy_key
             -p "${SSH_PORT}"
             -o BatchMode=yes
             -o StrictHostKeyChecking=accept-new
-            -o ConnectTimeout=15
+            -o ConnectTimeout=20
+            -o "ProxyCommand=${PROXY_CMD}"
           )
           SCP_OPTS=(
             -i ~/.ssh/deploy_key
             -P "${SSH_PORT}"
             -o BatchMode=yes
             -o StrictHostKeyChecking=accept-new
-            -o ConnectTimeout=15
+            -o ConnectTimeout=20
+            -o "ProxyCommand=${PROXY_CMD}"
           )
 
           # Ensure target directory exists on VPS (/mnt/SSD2/games)

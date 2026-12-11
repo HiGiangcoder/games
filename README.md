@@ -50,7 +50,7 @@ See `src/games/_template/README.md` for a copy-pasteable template.
 Pushing to `main` (or triggering **Build & Deploy to VPS** manually via `workflow_dispatch`) runs `.github/workflows/deploy.yml`:
 
 1. Builds the multi-stage Docker image in GitHub Actions and pushes it to `ghcr.io/higiangcoder/games` (tagged with `:sha-<short>` and `:latest`).
-2. Connects to the VPS over SSH (port `22`) using repository secrets `HOST`, `USER`, and `KEY`.
+2. Connects to the VPS via **Cloudflare Tunnel** (`cloudflared access ssh`) using repository secrets `HOST`, `USER`, and `KEY` (plus optional `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` if Cloudflare Access is enabled on the SSH hostname).
 3. Syncs `docker-compose.yml` to `/mnt/SSD2/games/docker-compose.yml`, logs in to GHCR transiently with `GITHUB_TOKEN`, pulls the new image, restarts `games-web` bound to `127.0.0.1:8067:80`, and verifies `http://127.0.0.1:8067/health`.
 
 ### Local Docker Test
