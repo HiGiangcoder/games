@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { UserAvatar } from '@/components/UserAvatar';
 import {
   getProfile,
   subscribeProfile,
+  updateAvatar,
   updateDisplayName,
   updatePassword,
   updateUsername,
@@ -10,6 +12,7 @@ import {
   validateUsername,
   type AuthProfile,
 } from '@/lib/auth';
+import { AVATAR_PRESETS, presetValue, processAvatarUpload } from '@/lib/avatar';
 import { isOnlineEnabled } from '@/lib/supabase';
 import {
   getAudioSettings,
@@ -29,6 +32,21 @@ import {
 } from '@/lib/voiceSettings';
 import './SettingsPage.css';
 
+type SettingsTab = 'account' | 'voice' | 'sound';
+
+const SETTINGS_TABS: readonly { id: SettingsTab; icon: string; label: string }[] = [
+  { id: 'account', icon: '👤', label: 'Account & Avatar' },
+  { id: 'voice', icon: '🎙', label: 'Voice & Mic' },
+  { id: 'sound', icon: '🔊', label: 'Game Sound' },
+];
+
+function tabFromHash(hash: string): SettingsTab {
+  const clean = hash.replace(/^#/, '').toLowerCase();
+  if (clean === 'voice') return 'voice';
+  if (clean === 'sound') return 'sound';
+  return 'account';
+}
+
 function Message({ kind, text }: { kind: 'success' | 'error'; text: string }) {
   return (
     <p className={`settings-msg settings-msg-${kind}`} role={kind === 'error' ? 'alert' : 'status'}>
@@ -38,10 +56,19 @@ function Message({ kind, text }: { kind: 'success' | 'error'; text: string }) {
 }
 
 export function SettingsPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => tabFromHash(location.hash));
   const [profile, setProfile] = useState<AuthProfile>(getProfile);
   const [audio, setAudio] = useState<AudioSettings>(getAudioSettings);
   const [voice, setVoice] = useState<VoiceSettings>(getVoiceSettings);
+
+  const [avatarMsg, setAvatarMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [micTesting, setMicTesting] = useState(false);
+  const [hearSelf, setHearSelf] = useState(true);
   const [micTestError, setMicTestError] = useState<string | null>(null);
   const [micDb, setMicDb] = useState(-100);
   const [micSpeaking, setMicSpeaking] = useState(false);
@@ -80,7 +107,79 @@ export function SettingsPage() {
     };
   }, []);
 
+  const stopMicCheck = useCallback(() => {
+    if (!micHandleRef.current) return;
+    micHandleRef.current.stop();
+    micHandleRef.current = null;
+    setMicTesting(false);
+    setMicDb(-100);
+    setMicSpeaking(false);
+  }, []);
+
+  // Sync active tab with URL hash (e.g. /settings#voice from chat ⚙ button).
+  useEffect(() => {
+    if (!location.hash) return;
+    const next = tabFromHash(location.hash);
+    setActiveTab(next);
+  }, [location.hash]);
+
+  // Stop mic loopback automatically when navigating away from the Voice tab.
+  useEffect(() => {
+    if (activeTab !== 'voice') {
+      stopMicCheck();
+    }
+  }, [activeTab, stopMicCheck]);
+
+  const handleSelectTab = (tab: SettingsTab) => {
+    setActiveTab(tab);
+    navigate(`/settings#${tab}`, { replace: true });
+  };
+
   const signedOut = !profile.username;
+
+  const handleSelectPresetAvatar = async (presetId: string) => {
+    if (avatarBusy) return;
+    setAvatarBusy(true);
+    setAvatarMsg(null);
+    const err = await updateAvatar(presetValue(presetId));
+    setAvatarBusy(false);
+    setAvatarMsg(
+      err ? { kind: 'error', text: err } : { kind: 'success', text: 'Avatar updated.' },
+    );
+    if (!err) playSfx('confirmation');
+  };
+
+  const handleUploadAvatar = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || avatarBusy) return;
+    setAvatarBusy(true);
+    setAvatarMsg(null);
+    const processed = await processAvatarUpload(file);
+    if (processed.error || !processed.dataUrl) {
+      setAvatarBusy(false);
+      setAvatarMsg({ kind: 'error', text: processed.error ?? 'Could not process image.' });
+      return;
+    }
+    const err = await updateAvatar(processed.dataUrl);
+    setAvatarBusy(false);
+    setAvatarMsg(
+      err ? { kind: 'error', text: err } : { kind: 'success', text: 'Custom avatar uploaded.' },
+    );
+    if (!err) playSfx('confirmation');
+  };
+
+  const handleResetAvatar = async () => {
+    if (avatarBusy) return;
+    setAvatarBusy(true);
+    setAvatarMsg(null);
+    const err = await updateAvatar(null);
+    setAvatarBusy(false);
+    setAvatarMsg(
+      err ? { kind: 'error', text: err } : { kind: 'success', text: 'Avatar reset to default initial.' },
+    );
+    if (!err) playSfx('click');
+  };
 
   const handleDisplaySubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -154,13 +253,14 @@ export function SettingsPage() {
     micHandleRef.current?.updateSettings(next);
   };
 
+  const handleToggleHearSelf = (checked: boolean) => {
+    setHearSelf(checked);
+    micHandleRef.current?.setMonitorLoopback(checked);
+  };
+
   const handleToggleMicTest = async () => {
     if (micHandleRef.current) {
-      micHandleRef.current.stop();
-      micHandleRef.current = null;
-      setMicTesting(false);
-      setMicDb(-100);
-      setMicSpeaking(false);
+      stopMicCheck();
       return;
     }
     setMicTestError(null);
@@ -171,7 +271,7 @@ export function SettingsPage() {
           setMicDb(db);
           setMicSpeaking(speaking);
         },
-        { ignoreGlobalMute: true },
+        { monitorLoopback: hearSelf },
       );
       micHandleRef.current = handle;
       setMicTesting(true);
@@ -189,346 +289,508 @@ export function SettingsPage() {
   return (
     <main className="container settings-page">
       <header className="settings-page-head">
-        <span className="hero-eyebrow">Settings</span>
-        <h1 className="settings-page-title">⚙ Settings</h1>
+        <div className="settings-head-row">
+          <div>
+            <span className="hero-eyebrow">Settings</span>
+            <h1 className="settings-page-title">⚙ Settings</h1>
+          </div>
+          <Link to="/" className="btn">
+            ← Back to Hub
+          </Link>
+        </div>
         <p className="settings-page-sub">
-          Manage your profile, account security and sound.
+          Manage your account, avatar, voice &amp; Discord noise filter, and game audio.
         </p>
       </header>
 
-      {signedOut ? (
-        <section className="settings-card settings-card-signin" aria-label="Sign in required">
-          <h2>Sign in to manage your account</h2>
-          <p>
-            Display name, username and password settings need an account. Audio volume below works
-            even without signing in, since every game is playable instantly.
-          </p>
-          <p className="settings-hint">
-            Use the Login button in the header, then come back here.
-          </p>
-        </section>
-      ) : (
-        <>
-          <section className="settings-card" aria-labelledby="settings-profile-title">
-            <h2 id="settings-profile-title">Profile</h2>
+      <nav className="settings-taskbar" role="tablist" aria-label="Settings sections">
+        {SETTINGS_TABS.map((tab) => {
+          const selected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`settings-tab-${tab.id}`}
+              aria-selected={selected}
+              aria-controls={`settings-panel-${tab.id}`}
+              className={`settings-tab-btn ${selected ? 'settings-tab-btn-active' : ''}`}
+              onClick={() => handleSelectTab(tab.id)}
+            >
+              <span aria-hidden="true">{tab.icon}</span>
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {activeTab === 'account' && (
+        <div
+          id="settings-panel-account"
+          role="tabpanel"
+          aria-labelledby="settings-tab-account"
+          className="settings-panel-stack"
+        >
+          {signedOut ? (
+            <section className="settings-card settings-card-signin" aria-label="Sign in required">
+              <h2>Sign in to manage your account &amp; avatar</h2>
+              <p>
+                Avatar, display name, username and password settings need an account. You can still
+                configure <strong>Voice &amp; Mic</strong> and <strong>Game Sound</strong> in the tabs above.
+              </p>
+              <p className="settings-hint">
+                Use the Login button in the header, then come back here.
+              </p>
+            </section>
+          ) : (
+            <>
+              <section className="settings-card" aria-labelledby="settings-profile-title">
+                <h2 id="settings-profile-title">Profile &amp; Avatar</h2>
+                <p className="settings-card-sub">
+                  Choose a built-in arcade avatar or upload your own photo. Shown in the header and chats.
+                </p>
+
+                <div className="settings-avatar-block">
+                  <div className="settings-avatar-current">
+                    <UserAvatar
+                      label={profile.displayName ?? profile.username ?? '?'}
+                      avatar={profile.avatar}
+                      size="lg"
+                    />
+                    <div className="settings-avatar-actions">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*"
+                        hidden
+                        onChange={(e) => void handleUploadAvatar(e)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={avatarBusy}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        📷 Upload Image
+                      </button>
+                      {profile.avatar && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={avatarBusy}
+                          onClick={() => void handleResetAvatar()}
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="settings-avatar-grid" role="radiogroup" aria-label="Avatar presets">
+                    {AVATAR_PRESETS.map((preset) => {
+                      const val = presetValue(preset.id);
+                      const selected = profile.avatar === val;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          className={`settings-avatar-preset ${selected ? 'settings-avatar-preset-selected' : ''}`}
+                          style={{ background: preset.bg, borderColor: selected ? '#f8fafc' : preset.border }}
+                          title={preset.label}
+                          disabled={avatarBusy}
+                          onClick={() => void handleSelectPresetAvatar(preset.id)}
+                        >
+                          <span aria-hidden="true">{preset.emoji}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {avatarMsg && <Message kind={avatarMsg.kind} text={avatarMsg.text} />}
+                </div>
+
+                <div className="settings-divider" aria-hidden="true" />
+
+                <form className="settings-form" onSubmit={(e) => void handleDisplaySubmit(e)}>
+                  <label className="settings-field">
+                    <span>Display name</span>
+                    <input
+                      type="text"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder={profile.username ?? 'e.g. Giang'}
+                      maxLength={32}
+                      autoComplete="nickname"
+                    />
+                  </label>
+                  <p className="settings-hint">
+                    Login username: <strong>{profile.username}</strong>
+                    {profile.displayName && <> · Displayed as: <strong>{profile.displayName}</strong></>}
+                  </p>
+                  {displayMsg && <Message kind={displayMsg.kind} text={displayMsg.text} />}
+                  <div className="settings-actions">
+                    <button type="submit" className="btn btn-primary" disabled={displayBusy}>
+                      {displayBusy ? 'Saving…' : 'Save display name'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+
+              <section className="settings-card" aria-labelledby="settings-account-title">
+                <h2 id="settings-account-title">Username &amp; Password</h2>
+
+                <form className="settings-form" onSubmit={(e) => void handleUsernameSubmit(e)}>
+                  <label className="settings-field">
+                    <span>Username (login name)</span>
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoComplete="username"
+                    />
+                  </label>
+                  <p className="settings-hint">
+                    3–20 characters: letters, digits, <code>_ . -</code>. Friends find and chat with you by this name.
+                  </p>
+                  {usernameMsg && <Message kind={usernameMsg.kind} text={usernameMsg.text} />}
+                  <div className="settings-actions">
+                    <button type="submit" className="btn btn-primary" disabled={usernameBusy}>
+                      {usernameBusy ? 'Saving…' : 'Change username'}
+                    </button>
+                  </div>
+                </form>
+
+                <div className="settings-divider" aria-hidden="true" />
+
+                <form className="settings-form" onSubmit={(e) => void handlePasswordSubmit(e)}>
+                  <label className="settings-field">
+                    <span>Current password</span>
+                    <input
+                      type="password"
+                      value={currentPw}
+                      onChange={(e) => setCurrentPw(e.target.value)}
+                      autoComplete="current-password"
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span>New password</span>
+                    <input
+                      type="password"
+                      value={newPw}
+                      onChange={(e) => setNewPw(e.target.value)}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span>Confirm new password</span>
+                    <input
+                      type="password"
+                      value={confirmPw}
+                      onChange={(e) => setConfirmPw(e.target.value)}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                  {pwMsg && <Message kind={pwMsg.kind} text={pwMsg.text} />}
+                  <div className="settings-actions">
+                    <button type="submit" className="btn btn-primary" disabled={pwBusy}>
+                      {pwBusy ? 'Saving…' : 'Change password'}
+                    </button>
+                  </div>
+                </form>
+
+                {!isOnlineEnabled && (
+                  <p className="settings-hint">
+                    Online accounts are not configured yet (no Supabase keys), so username/password are
+                    kept only in this browser for now.
+                  </p>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'voice' && (
+        <div
+          id="settings-panel-voice"
+          role="tabpanel"
+          aria-labelledby="settings-tab-voice"
+          className="settings-panel-stack"
+        >
+          <section id="voice" className="settings-card" aria-labelledby="settings-voice-title">
+            <h2 id="settings-voice-title">🎙 Voice, Mic Check &amp; Discord Noise Filter</h2>
             <p className="settings-card-sub">
-              Shown in the header and on game invites. Your username stays your login name.
+              Centralized voice settings for all 1-1 chats, groups, and screen share audio. All volume
+              controls support 0%–200% amplification (default 100%).
             </p>
-            <form className="settings-form" onSubmit={(e) => void handleDisplaySubmit(e)}>
-              <label className="settings-field">
-                <span>Display name</span>
-                <input
-                  type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder={profile.username ?? 'e.g. Giang'}
-                  maxLength={32}
-                  autoComplete="nickname"
-                />
-              </label>
-              <p className="settings-hint">
-                Login username: <strong>{profile.username}</strong>
-                {profile.displayName && <> · Displayed as: <strong>{profile.displayName}</strong></>}
-              </p>
-              {displayMsg && <Message kind={displayMsg.kind} text={displayMsg.text} />}
-              <div className="settings-actions">
-                <button type="submit" className="btn btn-primary" disabled={displayBusy}>
-                  {displayBusy ? 'Saving…' : 'Save display name'}
+
+            {/* Mic Check (Self-monitoring loopback) */}
+            <div className="settings-mic-check-box">
+              <div className="settings-mic-check-head">
+                <div>
+                  <strong>Check Your Microphone</strong>
+                  <p className="settings-hint">
+                    Hear your own processed voice live to test mic clarity, volume, and noise filtering.
+                    Use headphones to avoid speaker feedback.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className={`btn ${micTesting ? 'btn-primary' : ''}`}
+                  onClick={() => void handleToggleMicTest()}
+                >
+                  {micTesting ? '⏹ Stop Check' : '🎙 Check Mic'}
                 </button>
               </div>
-            </form>
-          </section>
 
-          <section className="settings-card" aria-labelledby="settings-account-title">
-            <h2 id="settings-account-title">Username &amp; password</h2>
-
-            <form className="settings-form" onSubmit={(e) => void handleUsernameSubmit(e)}>
-              <label className="settings-field">
-                <span>Username (login name)</span>
+              <label className="settings-inline-check">
                 <input
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  autoComplete="username"
+                  type="checkbox"
+                  checked={hearSelf}
+                  onChange={(e) => handleToggleHearSelf(e.target.checked)}
                 />
+                <span>🔊 Hear my own voice while checking mic (loopback monitor)</span>
               </label>
-              <p className="settings-hint">
-                3–20 characters: letters, digits, <code>_ . -</code>. Friends invite you by this name.
-              </p>
-              {usernameMsg && <Message kind={usernameMsg.kind} text={usernameMsg.text} />}
-              <div className="settings-actions">
-                <button type="submit" className="btn btn-primary" disabled={usernameBusy}>
-                  {usernameBusy ? 'Saving…' : 'Change username'}
-                </button>
+
+              <div className="settings-mic-meter" aria-label="Microphone input level">
+                <div
+                  className={`settings-mic-fill ${micSpeaking ? 'settings-mic-fill-live' : ''}`}
+                  style={{ width: `${micTesting ? meterPercent : 0}%` }}
+                />
+                {voice.noiseGate && (
+                  <div
+                    className="settings-mic-threshold"
+                    style={{ left: `${thresholdPercent}%` }}
+                    title={`Gate threshold: ${voice.noiseGateThresholdDb} dB`}
+                  />
+                )}
               </div>
-            </form>
+              <p className="settings-hint">
+                {micTesting
+                  ? micSpeaking
+                    ? `Voice active (${Math.round(micDb)} dB — passing speech filter & noise gate)`
+                    : `Filtered quiet (${Math.round(micDb)} dB — blocked below gate)`
+                  : 'Press "Check Mic" and speak normally to hear how friends will hear you.'}
+              </p>
+              {micTestError && <Message kind="error" text={micTestError} />}
+            </div>
+
+            {/* 0%-200% Volume Sliders */}
+            <label className="settings-field">
+              <span className="settings-label">
+                <span>🎙 Microphone input volume</span>
+                <span className="settings-value">{Math.round(voice.micVolume * 100)}%</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={200}
+                step={5}
+                value={Math.round(voice.micVolume * 100)}
+                onChange={(e) => handleVoicePatch({ micVolume: Number(e.target.value) / 100 })}
+                aria-label="Microphone input volume"
+              />
+            </label>
+
+            <label className="settings-field">
+              <span className="settings-label">
+                <span>🔊 Default speaker volume</span>
+                <span className="settings-value">{Math.round(voice.outputVolume * 100)}%</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={200}
+                step={5}
+                value={Math.round(voice.outputVolume * 100)}
+                onChange={(e) => handleVoicePatch({ outputVolume: Number(e.target.value) / 100 })}
+                aria-label="Default speaker volume"
+              />
+            </label>
+
+            <label className="settings-field">
+              <span className="settings-label">
+                <span>🖥 Screen share audio volume</span>
+                <span className="settings-value">{Math.round(voice.screenAudioVolume * 100)}%</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={200}
+                step={5}
+                value={Math.round(voice.screenAudioVolume * 100)}
+                onChange={(e) => handleVoicePatch({ screenAudioVolume: Number(e.target.value) / 100 })}
+                aria-label="Screen share audio volume"
+              />
+            </label>
 
             <div className="settings-divider" aria-hidden="true" />
 
-            <form className="settings-form" onSubmit={(e) => void handlePasswordSubmit(e)}>
-              <label className="settings-field">
-                <span>Current password</span>
+            {/* Discord-default Noise Filtering */}
+            <div className="settings-toggle-list">
+              <label className="settings-toggle-row">
+                <span className="settings-toggle-info">
+                  <strong>Speech-only voice isolation</strong>
+                  <span>Focuses strictly on human vocal frequencies and blocks system/YouTube bleed.</span>
+                </span>
                 <input
-                  type="password"
-                  value={currentPw}
-                  onChange={(e) => setCurrentPw(e.target.value)}
-                  autoComplete="current-password"
+                  type="checkbox"
+                  checked={voice.voiceIsolation}
+                  onChange={(e) => handleVoicePatch({ voiceIsolation: e.target.checked })}
                 />
               </label>
-              <label className="settings-field">
-                <span>New password</span>
-                <input
-                  type="password"
-                  value={newPw}
-                  onChange={(e) => setNewPw(e.target.value)}
-                  autoComplete="new-password"
-                />
-              </label>
-              <label className="settings-field">
-                <span>Confirm new password</span>
-                <input
-                  type="password"
-                  value={confirmPw}
-                  onChange={(e) => setConfirmPw(e.target.value)}
-                  autoComplete="new-password"
-                />
-              </label>
-              {pwMsg && <Message kind={pwMsg.kind} text={pwMsg.text} />}
-              <div className="settings-actions">
-                <button type="submit" className="btn btn-primary" disabled={pwBusy}>
-                  {pwBusy ? 'Saving…' : 'Change password'}
-                </button>
-              </div>
-            </form>
 
-            {!isOnlineEnabled && (
-              <p className="settings-hint">
-                Online accounts are not configured yet (no Supabase keys), so username/password are
-                kept only in this browser for now.
-              </p>
+              <label className="settings-toggle-row">
+                <span className="settings-toggle-info">
+                  <strong>Echo cancellation</strong>
+                  <span>Prevents game audio, videos, and speakers from feeding back into your mic.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={voice.echoCancellation}
+                  onChange={(e) => handleVoicePatch({ echoCancellation: e.target.checked })}
+                />
+              </label>
+
+              <label className="settings-toggle-row">
+                <span className="settings-toggle-info">
+                  <strong>Noise suppression</strong>
+                  <span>Filters steady background noise, fans, and low-frequency desk rumble.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={voice.noiseSuppression}
+                  onChange={(e) => handleVoicePatch({ noiseSuppression: e.target.checked })}
+                />
+              </label>
+
+              <label className="settings-toggle-row">
+                <span className="settings-toggle-info">
+                  <strong>Auto gain control</strong>
+                  <span>Balances quiet and loud speech with a smooth Discord-style dynamics compressor.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={voice.autoGainControl}
+                  onChange={(e) => handleVoicePatch({ autoGainControl: e.target.checked })}
+                />
+              </label>
+
+              <label className="settings-toggle-row">
+                <span className="settings-toggle-info">
+                  <strong>Voice activity noise gate</strong>
+                  <span>Silences ambient room noise automatically whenever you pause speaking.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={voice.noiseGate}
+                  onChange={(e) => handleVoicePatch({ noiseGate: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            {voice.noiseGate && (
+              <label className="settings-field">
+                <span className="settings-label">
+                  <span>🎚 Input sensitivity threshold</span>
+                  <span className="settings-value">{voice.noiseGateThresholdDb} dB</span>
+                </span>
+                <input
+                  type="range"
+                  min={-65}
+                  max={-20}
+                  step={1}
+                  value={voice.noiseGateThresholdDb}
+                  onChange={(e) => handleVoicePatch({ noiseGateThresholdDb: Number(e.target.value) })}
+                  aria-label="Noise gate threshold"
+                />
+              </label>
             )}
+
+            <div className="settings-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const next = resetVoiceSettings();
+                  setVoice(next);
+                  micHandleRef.current?.updateSettings(next);
+                  playSfx('click');
+                }}
+              >
+                Reset Discord defaults
+              </button>
+            </div>
           </section>
-        </>
+        </div>
       )}
 
-      <section className="settings-card" aria-labelledby="settings-audio-title">
-        <h2 id="settings-audio-title">Sound</h2>
-        <p className="settings-card-sub">
-          Music plays softly in the hub and switches to the game loop inside a game. Changes apply
-          right away.
-        </p>
+      {activeTab === 'sound' && (
+        <div
+          id="settings-panel-sound"
+          role="tabpanel"
+          aria-labelledby="settings-tab-sound"
+          className="settings-panel-stack"
+        >
+          <section className="settings-card" aria-labelledby="settings-audio-title">
+            <h2 id="settings-audio-title">🔊 Game Sound</h2>
+            <p className="settings-card-sub">
+              Music plays softly in the hub and switches to the game loop inside a game. Changes apply
+              right away.
+            </p>
 
-        <label className="settings-field">
-          <span className="settings-label">
-            <span>🎵 Music volume</span>
-            <span className="settings-value">{Math.round(audio.musicVolume * 100)}%</span>
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={Math.round(audio.musicVolume * 100)}
-            onChange={(e) => handleMusicChange(Number(e.target.value))}
-            aria-label="Music volume"
-          />
-        </label>
-
-        <label className="settings-field">
-          <span className="settings-label">
-            <span>🔊 Sound effects volume</span>
-            <span className="settings-value">{Math.round(audio.sfxVolume * 100)}%</span>
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={Math.round(audio.sfxVolume * 100)}
-            onChange={(e) => handleSfxChange(Number(e.target.value))}
-            onPointerUp={() => playSfx('click')}
-            onKeyUp={() => playSfx('click')}
-            aria-label="Sound effects volume"
-          />
-        </label>
-
-        <div className="settings-actions">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              resetAudioSettings();
-              setAudio(getAudioSettings());
-              playSfx('click');
-            }}
-          >
-            Reset sound
-          </button>
-          <Link to="/" className="btn btn-primary">Back to games</Link>
-        </div>
-      </section>
-
-      <section className="settings-card" aria-labelledby="settings-voice-title">
-        <h2 id="settings-voice-title">Voice Chat &amp; Noise Filtering</h2>
-        <p className="settings-card-sub">
-          Configured with Discord-style noise filtering defaults (Echo Cancellation, Noise
-          Suppression, Auto Gain &amp; Voice Activity Noise Gate). Applies live to 1-1 chat voice.
-        </p>
-
-        <div className="settings-toggle-list">
-          <label className="settings-toggle-row">
-            <span className="settings-toggle-info">
-              <strong>🎙 Global voice microphone</strong>
-              <span>Master switch for your microphone across all 1-1 chats and groups (local mic still starts OFF per chat).</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={voice.globalMicEnabled}
-              onChange={(e) => handleVoicePatch({ globalMicEnabled: e.target.checked })}
-            />
-          </label>
-
-          <label className="settings-toggle-row">
-            <span className="settings-toggle-info">
-              <strong>🔊 Global incoming voice speaker</strong>
-              <span>Master switch to hear other players in 1-1 &amp; group voice (default: ON; can also mute per user/group locally).</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={voice.speakerEnabled}
-              onChange={(e) => handleVoicePatch({ speakerEnabled: e.target.checked })}
-            />
-          </label>
-
-          <label className="settings-toggle-row">
-            <span className="settings-toggle-info">
-              <strong>Echo cancellation</strong>
-              <span>Prevents game audio and speakers from feeding back into your mic.</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={voice.echoCancellation}
-              onChange={(e) => handleVoicePatch({ echoCancellation: e.target.checked })}
-            />
-          </label>
-
-          <label className="settings-toggle-row">
-            <span className="settings-toggle-info">
-              <strong>Noise suppression</strong>
-              <span>Filters steady background noise, fans, and low-frequency rumble.</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={voice.noiseSuppression}
-              onChange={(e) => handleVoicePatch({ noiseSuppression: e.target.checked })}
-            />
-          </label>
-
-          <label className="settings-toggle-row">
-            <span className="settings-toggle-info">
-              <strong>Auto gain control</strong>
-              <span>Balances quiet and loud speech with a smooth voice compressor.</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={voice.autoGainControl}
-              onChange={(e) => handleVoicePatch({ autoGainControl: e.target.checked })}
-            />
-          </label>
-
-          <label className="settings-toggle-row">
-            <span className="settings-toggle-info">
-              <strong>Voice activity noise gate</strong>
-              <span>Cuts out ambient room noise automatically whenever you pause speaking.</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={voice.noiseGate}
-              onChange={(e) => handleVoicePatch({ noiseGate: e.target.checked })}
-            />
-          </label>
-        </div>
-
-        {voice.noiseGate && (
-          <label className="settings-field">
-            <span className="settings-label">
-              <span>🎙 Input sensitivity threshold</span>
-              <span className="settings-value">{voice.noiseGateThresholdDb} dB</span>
-            </span>
-            <input
-              type="range"
-              min={-65}
-              max={-20}
-              step={1}
-              value={voice.noiseGateThresholdDb}
-              onChange={(e) => handleVoicePatch({ noiseGateThresholdDb: Number(e.target.value) })}
-              aria-label="Noise gate threshold"
-            />
-          </label>
-        )}
-
-        <label className="settings-field">
-          <span className="settings-label">
-            <span>🔊 Voice speaker volume</span>
-            <span className="settings-value">{Math.round(voice.outputVolume * 100)}%</span>
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={Math.round(voice.outputVolume * 100)}
-            onChange={(e) => handleVoicePatch({ outputVolume: Number(e.target.value) / 100 })}
-            aria-label="Voice speaker volume"
-          />
-        </label>
-
-        <div className="settings-mic-test">
-          <div className="settings-mic-meter" aria-label="Microphone input level">
-            <div
-              className={`settings-mic-fill ${micSpeaking ? 'settings-mic-fill-live' : ''}`}
-              style={{ width: `${micTesting ? meterPercent : 0}%` }}
-            />
-            {voice.noiseGate && (
-              <div
-                className="settings-mic-threshold"
-                style={{ left: `${thresholdPercent}%` }}
-                title={`Gate threshold: ${voice.noiseGateThresholdDb} dB`}
+            <label className="settings-field">
+              <span className="settings-label">
+                <span>🎵 Music volume</span>
+                <span className="settings-value">{Math.round(audio.musicVolume * 100)}%</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={Math.round(audio.musicVolume * 100)}
+                onChange={(e) => handleMusicChange(Number(e.target.value))}
+                aria-label="Music volume"
               />
-            )}
-          </div>
-          <p className="settings-hint">
-            {micTesting
-              ? micSpeaking
-                ? `Voice active (${Math.round(micDb)} dB — passing noise gate)`
-                : `Filtered quiet (${Math.round(micDb)} dB — below gate)`
-              : 'Use Test Mic to check how your Discord noise filter responds to your voice.'}
-          </p>
-          {micTestError && <Message kind="error" text={micTestError} />}
-        </div>
+            </label>
 
-        <div className="settings-actions">
-          <button
-            type="button"
-            className={`btn ${micTesting ? 'btn-primary' : ''}`}
-            onClick={() => void handleToggleMicTest()}
-          >
-            {micTesting ? '⏹ Stop Mic Test' : '🎙 Test Mic'}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              const next = resetVoiceSettings();
-              setVoice(next);
-              micHandleRef.current?.updateSettings(next);
-              playSfx('click');
-            }}
-          >
-            Reset Discord defaults
-          </button>
+            <label className="settings-field">
+              <span className="settings-label">
+                <span>🔊 Sound effects volume</span>
+                <span className="settings-value">{Math.round(audio.sfxVolume * 100)}%</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={Math.round(audio.sfxVolume * 100)}
+                onChange={(e) => handleSfxChange(Number(e.target.value))}
+                onPointerUp={() => playSfx('click')}
+                onKeyUp={() => playSfx('click')}
+                aria-label="Sound effects volume"
+              />
+            </label>
+
+            <div className="settings-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  resetAudioSettings();
+                  setAudio(getAudioSettings());
+                  playSfx('click');
+                }}
+              >
+                Reset sound
+              </button>
+              <Link to="/" className="btn btn-primary">Back to games</Link>
+            </div>
+          </section>
         </div>
-      </section>
+      )}
     </main>
   );
 }

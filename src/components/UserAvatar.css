@@ -1,0 +1,71 @@
+.user-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.user-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.25), rgba(168, 85, 247, 0.25));
+  color: var(--text-primary);
+  font-weight: 700;
+  line-height: 1;
+  user-select: none;
+  transition: box-shadow 150ms ease, border-color 150ms ease;
+}
+
+.user-avatar-img {
+  object-fit: cover;
+  background: var(--bg-base);
+}
+
+.user-avatar-group {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.28), rgba(56, 189, 248, 0.24));
+}
+
+.user-avatar-xs .user-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 0.7rem;
+}
+
+.user-avatar-sm .user-avatar {
+  width: 30px;
+  height: 30px;
+  font-size: 0.84rem;
+}
+
+.user-avatar-md .user-avatar {
+  width: 40px;
+  height: 40px;
+  font-size: 1.15rem;
+}
+
+.user-avatar-lg .user-avatar {
+  width: 64px;
+  height: 64px;
+  font-size: 1.85rem;
+}
+
+.user-avatar-speaking {
+  border-color: var(--accent-success) !important;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.38), 0 0 12px rgba(52, 211, 153, 0.48);
+}
+
+.user-avatar-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid #111827;
+  background: var(--accent-success);
+}

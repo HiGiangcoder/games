@@ -6,10 +6,12 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { AuthModal } from '@/components/AuthModal';
+import { UserAvatar } from '@/components/UserAvatar';
 import { normalizeChatUsername, searchChatPeers, type ChatPeer } from '@/lib/chat';
 import { createGameStorage } from '@/lib/storage';
-import type { VoiceSettings } from '@/lib/voiceSettings';
 import { useChat, type OpenChat } from './ChatProvider';
 import './Chat.css';
 
@@ -43,110 +45,21 @@ function stopGameHotkeys(event: KeyboardEvent<HTMLElement>): void {
   event.nativeEvent.stopPropagation();
 }
 
-function Avatar({
-  label,
-  isGroup = false,
-  active = false,
-  speaking = false,
-}: {
-  label: string;
-  isGroup?: boolean;
-  active?: boolean;
-  speaking?: boolean;
-}) {
-  return (
-    <span className="chat-avatar-wrap" aria-hidden="true">
-      <span
-        className={`chat-avatar ${isGroup ? 'chat-avatar-group' : ''} ${speaking ? 'chat-avatar-speaking' : ''}`}
-      >
-        {isGroup ? '👥' : label.slice(0, 1).toUpperCase()}
-      </span>
-      {active && <span className="chat-avatar-dot" />}
-    </span>
-  );
-}
+function ScreenVideo({ stream, className }: { stream: MediaStream; className: string }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
-function VoiceFilterDrawer({
-  voiceSettings,
-  updateVoice,
-  resetVoice,
-}: {
-  voiceSettings: VoiceSettings;
-  updateVoice: (patch: Partial<VoiceSettings>) => void;
-  resetVoice: () => void;
-}) {
-  return (
-    <div className="chat-voice-settings" aria-label="Discord voice filter settings">
-      <div className="chat-voice-settings-head">
-        <span>Discord Voice Filter</span>
-        <button type="button" className="chat-voice-reset" onClick={resetVoice}>
-          Reset defaults
-        </button>
-      </div>
-      <label className="chat-voice-toggle">
-        <span>Echo cancellation</span>
-        <input
-          type="checkbox"
-          checked={voiceSettings.echoCancellation}
-          onChange={(e) => updateVoice({ echoCancellation: e.target.checked })}
-        />
-      </label>
-      <label className="chat-voice-toggle">
-        <span>Noise suppression</span>
-        <input
-          type="checkbox"
-          checked={voiceSettings.noiseSuppression}
-          onChange={(e) => updateVoice({ noiseSuppression: e.target.checked })}
-        />
-      </label>
-      <label className="chat-voice-toggle">
-        <span>Auto gain control</span>
-        <input
-          type="checkbox"
-          checked={voiceSettings.autoGainControl}
-          onChange={(e) => updateVoice({ autoGainControl: e.target.checked })}
-        />
-      </label>
-      <label className="chat-voice-toggle">
-        <span>Voice activity noise gate</span>
-        <input
-          type="checkbox"
-          checked={voiceSettings.noiseGate}
-          onChange={(e) => updateVoice({ noiseGate: e.target.checked })}
-        />
-      </label>
-      {voiceSettings.noiseGate && (
-        <label className="chat-voice-slider">
-          <span className="chat-voice-slider-row">
-            <span>Gate sensitivity</span>
-            <span>{voiceSettings.noiseGateThresholdDb} dB</span>
-          </span>
-          <input
-            type="range"
-            min={-65}
-            max={-20}
-            step={1}
-            value={voiceSettings.noiseGateThresholdDb}
-            onChange={(e) => updateVoice({ noiseGateThresholdDb: Number(e.target.value) })}
-          />
-        </label>
-      )}
-      <label className="chat-voice-slider">
-        <span className="chat-voice-slider-row">
-          <span>Speaker volume</span>
-          <span>{Math.round(voiceSettings.outputVolume * 100)}%</span>
-        </span>
-        <input
-          type="range"
-          min={0}
-          max={100}
-          step={1}
-          value={Math.round(voiceSettings.outputVolume * 100)}
-          onChange={(e) => updateVoice({ outputVolume: Number(e.target.value) / 100 })}
-        />
-      </label>
-    </div>
-  );
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = stream;
+    void el.play().catch(() => undefined);
+    return () => {
+      el.srcObject = null;
+    };
+  }, [stream]);
+
+  // Always muted on the <video> tag: screen system audio is played by VoiceRoomSession's dedicated audio chain!
+  return <video ref={videoRef} className={className} autoPlay playsInline muted />;
 }
 
 function ChatWindow({ chat }: { chat: OpenChat }) {
@@ -162,21 +75,27 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
     markRead,
     unreadFor,
     setPanelOpen,
-    voiceSettings,
-    updateVoice,
-    resetVoice,
     toggleLocalMicFor,
     toggleLocalSpeakerFor,
     isLocalSpeakerOn,
+    switchVoiceFocusTo,
+    userVolumeFor,
+    setUserVolumeFor,
+    toggleScreenShareFor,
+    toggleShareAudioFor,
+    toggleRemoteScreenAudioFor,
     voiceFor,
     unlockVoiceFor,
+    avatarForUsername,
   } = useChat();
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [micBusy, setMicBusy] = useState(false);
-  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
+  const [screenBusy, setScreenBusy] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [dmVolumeOpen, setDmVolumeOpen] = useState(false);
+  const [screenExpanded, setScreenExpanded] = useState(false);
   const [newMember, setNewMember] = useState('');
   const [memberError, setMemberError] = useState<string | null>(null);
   const [addingMember, setAddingMember] = useState(false);
@@ -187,10 +106,9 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
   const list = messagesFor(chat.key);
   const unread = unreadFor(chat.key);
   const voice = voiceFor(chat.key);
-  const localSpeakerOn = isLocalSpeakerOn(chat.key);
-  const effectiveSpeakerOn = voiceSettings.speakerEnabled && localSpeakerOn;
-  const effectiveMicLive = voice.micOn && voiceSettings.globalMicEnabled;
+  const speakerOn = isLocalSpeakerOn(chat.key);
   const peerNeedsAccount = !isGroup && online && !chat.userId;
+  const dmAvatar = !isGroup ? (chat.avatar ?? avatarForUsername(chat.username)) : null;
 
   useEffect(() => {
     if (chat.collapsed || document.visibilityState !== 'visible') return;
@@ -216,6 +134,10 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [chat.collapsed, chat.key, markRead]);
 
+  useEffect(() => {
+    if (!voice.remoteScreen) setScreenExpanded(false);
+  }, [voice.remoteScreen]);
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || !draft.trim()) return;
@@ -231,11 +153,18 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
     }
   };
 
-  const handleToggleLocalMic = async () => {
+  const handleToggleMic = async () => {
     if (micBusy || !canChat) return;
     setMicBusy(true);
     await toggleLocalMicFor(chat.key);
     setMicBusy(false);
+  };
+
+  const handleToggleScreen = async () => {
+    if (screenBusy || !canChat) return;
+    setScreenBusy(true);
+    await toggleScreenShareFor(chat.key);
+    setScreenBusy(false);
   };
 
   const handleAddMember = async (event: FormEvent<HTMLFormElement>) => {
@@ -249,13 +178,10 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
     else setNewMember('');
   };
 
-  let voiceLabel = 'Local voice · Ready';
+  let voiceLabel = 'Voice ready';
   let voiceTone: 'idle' | 'live' | 'muted' | 'connecting' = 'idle';
 
-  if (voice.micOn && !voiceSettings.globalMicEnabled) {
-    voiceLabel = 'Mic muted (Global)';
-    voiceTone = 'muted';
-  } else if (voice.micOn && voice.remoteMicOn) {
+  if (voice.micOn && voice.remoteMicOn) {
     const count = voice.remoteActivePeers.length + 1;
     voiceLabel =
       voice.status === 'connected'
@@ -265,7 +191,7 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
         : 'Connecting voice…';
     voiceTone = voice.status === 'connected' ? 'live' : 'connecting';
   } else if (voice.micOn) {
-    voiceLabel = voice.localSpeaking ? 'Local mic · Speaking' : 'Local mic · Filtered';
+    voiceLabel = voice.localSpeaking ? 'Mic ON · Speaking' : 'Mic ON · Voice only';
     voiceTone = 'live';
   } else if (voice.remoteMicOn) {
     const speakers =
@@ -276,316 +202,565 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
       speakers.length > 1
         ? `${speakers[0]} +${speakers.length - 1}`
         : speakers[0] ?? chat.title;
-    if (!voiceSettings.speakerEnabled) {
-      voiceLabel = `${who} on voice (Global off)`;
+    if (!speakerOn) {
+      voiceLabel = `${who} on voice (Speaker OFF)`;
       voiceTone = 'muted';
-    } else if (!localSpeakerOn) {
-      voiceLabel = `${who} on voice (Local off)`;
-      voiceTone = 'muted';
+    } else if (voice.pausedByOtherRoom) {
+      voiceLabel = `${who} on voice (paused)`;
+      voiceTone = 'connecting';
     } else {
       voiceLabel = voice.remoteSpeaking ? `${who} speaking…` : `${who} on voice`;
       voiceTone = 'live';
     }
-  } else if (!voiceSettings.speakerEnabled) {
-    voiceLabel = 'Global speaker OFF';
-    voiceTone = 'muted';
-  } else if (!localSpeakerOn) {
-    voiceLabel = 'Local speaker OFF';
+  } else if (!speakerOn) {
+    voiceLabel = 'Speaker OFF';
     voiceTone = 'muted';
   }
 
+  const speakingSet = new Set(voice.remoteSpeakingPeers.map((u) => u.toLowerCase()));
+  const activeMicSet = new Set(voice.remoteActivePeers.map((u) => u.toLowerCase()));
+  const dmPeerVolPct = Math.round(userVolumeFor(chat.username) * 100);
+
   return (
-    <section
-      className={`chat-window ${chat.collapsed ? 'chat-window-collapsed' : ''}`}
-      aria-label={isGroup ? `Group chat ${chat.title}` : `Chat with ${chat.title}`}
-      onKeyDown={stopGameHotkeys}
-    >
-      <header
-        className="chat-window-head"
-        onClick={() => {
-          if (chat.collapsed) toggleChat(chat.key);
-        }}
+    <>
+      <section
+        className={`chat-window ${isGroup ? 'chat-window-group' : ''} ${chat.collapsed ? 'chat-window-collapsed' : ''}`}
+        aria-label={isGroup ? `Group chat ${chat.title}` : `Chat with ${chat.title}`}
+        onKeyDown={stopGameHotkeys}
       >
-        <button
-          type="button"
-          className="chat-window-btn chat-window-back"
-          aria-label="Back to chat list"
-          onClick={(event) => {
-            event.stopPropagation();
-            setPanelOpen(true);
+        <header
+          className={`chat-window-head ${isGroup ? 'chat-window-head-group' : ''}`}
+          onClick={() => {
+            if (chat.collapsed) toggleChat(chat.key);
           }}
         >
-          ‹
-        </button>
-        <Avatar
-          label={chat.title}
-          isGroup={isGroup}
-          active={!chat.collapsed}
-          speaking={voice.remoteSpeaking}
-        />
-        <span className="chat-window-title">
-          <span className="chat-window-name" title={chat.displayName ?? chat.title}>
-            {chat.title}
-          </span>
-          {isGroup && (
-            <button
-              type="button"
-              className={`chat-member-chip ${membersOpen ? 'chat-member-chip-open' : ''}`}
-              title="View or add group members"
-              onClick={(event) => {
-                event.stopPropagation();
-                if (chat.collapsed) toggleChat(chat.key);
-                setMembersOpen((prev) => !prev);
-              }}
-            >
-              {chat.members.length}
-            </button>
-          )}
-          {chat.collapsed && (voice.micOn || voice.remoteMicOn) && (
-            <span className="chat-voice-pill" title="Voice active">
-              🎙
+          <button
+            type="button"
+            className="chat-window-btn chat-window-back"
+            aria-label="Back to chat list"
+            onClick={(event) => {
+              event.stopPropagation();
+              setPanelOpen(true);
+            }}
+          >
+            ‹
+          </button>
+          <UserAvatar
+            label={chat.title}
+            avatar={dmAvatar}
+            isGroup={isGroup}
+            active={!chat.collapsed}
+            speaking={voice.remoteSpeaking}
+          />
+          <span className="chat-window-title">
+            <span className="chat-window-name" title={chat.displayName ?? chat.title}>
+              {chat.title}
             </span>
-          )}
-          {chat.collapsed && unread > 0 && (
-            <span className="chat-unread-dot">{unread > 9 ? '9+' : unread}</span>
-          )}
-        </span>
-        <span className="chat-window-actions">
-          <button
-            type="button"
-            className="chat-window-btn"
-            aria-label={chat.collapsed ? `Expand ${chat.title}` : `Minimize ${chat.title}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              toggleChat(chat.key);
-            }}
-          >
-            {chat.collapsed ? '▴' : '▾'}
-          </button>
-          <button
-            type="button"
-            className="chat-window-btn"
-            aria-label={`Close ${chat.title}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              closeChat(chat.key);
-            }}
-          >
-            ✕
-          </button>
-        </span>
-      </header>
-
-      {!chat.collapsed && (
-        <>
-          <div className="chat-voice-bar">
-            {voice.autoplayBlocked ? (
+            {isGroup && (
               <button
                 type="button"
-                className="chat-voice-unlock"
-                onClick={() => unlockVoiceFor(chat.key)}
+                className={`chat-member-chip ${membersOpen ? 'chat-member-chip-open' : ''}`}
+                title="View group members & adjust per-user volume (0%-200%)"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (chat.collapsed) toggleChat(chat.key);
+                  setMembersOpen((prev) => !prev);
+                }}
               >
-                🔊 Tap to hear voice
+                👥 {chat.members.length}
               </button>
-            ) : (
-              <span className={`chat-voice-status chat-voice-status-${voiceTone}`}>
-                <span
-                  className={`chat-voice-dot ${voice.localSpeaking || voice.remoteSpeaking ? 'chat-voice-dot-speaking' : ''}`}
-                  aria-hidden="true"
-                />
-                <span className="chat-voice-label">{voiceLabel}</span>
+            )}
+            {chat.collapsed && (voice.micOn || voice.remoteMicOn) && (
+              <span className="chat-voice-pill" title="Voice active">
+                🎙
               </span>
             )}
+            {chat.collapsed && (voice.screenSharing || voice.remoteScreen) && (
+              <span className="chat-voice-pill chat-screen-pill" title="Screen sharing">
+                🖥
+              </span>
+            )}
+            {chat.collapsed && unread > 0 && (
+              <span className="chat-unread-dot">{unread > 9 ? '9+' : unread}</span>
+            )}
+          </span>
+          <span className="chat-window-actions">
+            <button
+              type="button"
+              className="chat-window-btn"
+              aria-label={chat.collapsed ? `Expand ${chat.title}` : `Minimize ${chat.title}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleChat(chat.key);
+              }}
+            >
+              {chat.collapsed ? '▴' : '▾'}
+            </button>
+            <button
+              type="button"
+              className="chat-window-btn"
+              aria-label={`Close ${chat.title}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                closeChat(chat.key);
+              }}
+            >
+              ✕
+            </button>
+          </span>
+        </header>
 
-            <span className="chat-voice-controls">
-              <button
-                type="button"
-                className={`chat-voice-btn ${
-                  effectiveMicLive
-                    ? 'chat-voice-btn-mic-on'
-                    : voice.micOn
-                      ? 'chat-voice-btn-spk-off'
-                      : ''
-                } ${voice.localSpeaking ? 'chat-voice-btn-speaking' : ''}`}
-                aria-label={
-                  voice.micOn
-                    ? `Turn off local voice mic for ${chat.title}`
-                    : `Turn on local voice mic for ${chat.title}`
-                }
-                aria-pressed={voice.micOn}
-                title={
-                  effectiveMicLive
-                    ? `Local mic ON for ${chat.title} (click to turn off)`
-                    : voice.micOn
-                      ? 'Local mic ON but muted by Global mic'
-                      : `Turn ON local voice mic for ${chat.title}`
-                }
-                disabled={!canChat || micBusy}
-                onClick={() => void handleToggleLocalMic()}
-              >
-                {micBusy ? '…' : '🎙'}
-              </button>
-              <button
-                type="button"
-                className={`chat-voice-btn ${
-                  effectiveSpeakerOn
-                    ? 'chat-voice-btn-spk-on'
-                    : localSpeakerOn
-                      ? 'chat-voice-btn-dimmed'
-                      : 'chat-voice-btn-spk-off'
-                }`}
-                aria-label={
-                  localSpeakerOn
-                    ? `Mute local speaker for ${chat.title}`
-                    : `Unmute local speaker for ${chat.title}`
-                }
-                aria-pressed={localSpeakerOn}
-                title={
-                  !voiceSettings.speakerEnabled
-                    ? `Local speaker: ${localSpeakerOn ? 'ON' : 'OFF'} (Global speaker is OFF)`
-                    : localSpeakerOn
-                      ? `Local speaker ON for ${chat.title}`
-                      : `Local speaker OFF for ${chat.title}`
-                }
-                onClick={() => toggleLocalSpeakerFor(chat.key)}
-              >
-                {localSpeakerOn ? '🔊' : '🔇'}
-              </button>
-              <button
-                type="button"
-                className={`chat-voice-btn ${voiceSettingsOpen ? 'chat-voice-btn-active' : ''}`}
-                aria-label="Voice noise filter settings"
-                aria-expanded={voiceSettingsOpen}
-                title="Discord Noise Filter settings"
-                onClick={() => setVoiceSettingsOpen((prev) => !prev)}
-              >
-                ⚙
-              </button>
-            </span>
-          </div>
-
-          {voice.error && (
-            <p className="chat-voice-error" role="alert">
-              {voice.error}
-            </p>
-          )}
-
-          {isGroup && membersOpen && (
-            <div className="chat-group-members">
-              <div className="chat-group-members-list">
-                {chat.members.map((member) => (
-                  <span key={member.username.toLowerCase()} className="chat-group-member-tag">
-                    @{member.username}
-                    {me && member.username.toLowerCase() === me.toLowerCase() ? ' (you)' : ''}
-                  </span>
-                ))}
-              </div>
-              <form
-                className="chat-group-add-form"
-                onSubmit={(event) => void handleAddMember(event)}
-              >
-                <input
-                  type="text"
-                  className="chat-group-add-input"
-                  value={newMember}
-                  maxLength={21}
-                  onChange={(e) => {
-                    setNewMember(e.target.value);
-                    setMemberError(null);
-                  }}
-                  placeholder="Add @username…"
-                  aria-label="Add username to group"
-                  disabled={addingMember}
-                />
+        {!chat.collapsed && (
+          <>
+            <div className="chat-voice-bar">
+              {voice.autoplayBlocked ? (
                 <button
-                  type="submit"
-                  className="btn chat-group-add-btn"
-                  disabled={addingMember || !newMember.trim()}
+                  type="button"
+                  className="chat-voice-unlock"
+                  onClick={() => unlockVoiceFor(chat.key)}
                 >
-                  + Add
+                  🔊 Tap to hear audio
                 </button>
-              </form>
-              {memberError && (
-                <p className="chat-new-error" role="status">
-                  {memberError}
+              ) : voice.pausedByOtherRoom && voice.remoteMicOn ? (
+                <button
+                  type="button"
+                  className="chat-voice-unlock"
+                  onClick={() => switchVoiceFocusTo(chat.key)}
+                  title="Another chat currently holds voice focus — click to switch audio here"
+                >
+                  🔊 Switch voice here
+                </button>
+              ) : (
+                <span className={`chat-voice-status chat-voice-status-${voiceTone}`}>
+                  <span
+                    className={`chat-voice-dot ${voice.localSpeaking || voice.remoteSpeaking ? 'chat-voice-dot-speaking' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span className="chat-voice-label">{voiceLabel}</span>
+                </span>
+              )}
+
+              <span className="chat-voice-controls">
+                <button
+                  type="button"
+                  className={`chat-voice-btn ${voice.micOn ? 'chat-voice-btn-mic-on' : ''} ${voice.localSpeaking ? 'chat-voice-btn-speaking' : ''}`}
+                  aria-label={
+                    voice.micOn
+                      ? `Turn off voice mic for ${chat.title}`
+                      : `Turn on voice mic for ${chat.title}`
+                  }
+                  aria-pressed={voice.micOn}
+                  title={
+                    voice.micOn
+                      ? `Mic ON in ${chat.title} (click to turn off)`
+                      : `Turn ON Mic in ${chat.title}`
+                  }
+                  disabled={!canChat || micBusy}
+                  onClick={() => void handleToggleMic()}
+                >
+                  {micBusy ? '…' : '🎙'}
+                </button>
+                <button
+                  type="button"
+                  className={`chat-voice-btn ${
+                    speakerOn && !voice.pausedByOtherRoom
+                      ? 'chat-voice-btn-spk-on'
+                      : voice.pausedByOtherRoom
+                        ? 'chat-voice-btn-dimmed'
+                        : 'chat-voice-btn-spk-off'
+                  }`}
+                  aria-label={
+                    speakerOn
+                      ? `Mute speaker for ${chat.title}`
+                      : `Unmute speaker for ${chat.title}`
+                  }
+                  aria-pressed={speakerOn}
+                  title={
+                    voice.pausedByOtherRoom
+                      ? 'Audio paused by another active voice chat — click to switch speaker here'
+                      : speakerOn
+                        ? `Speaker ON for ${chat.title}`
+                        : `Speaker OFF for ${chat.title}`
+                  }
+                  onClick={() => toggleLocalSpeakerFor(chat.key)}
+                >
+                  {speakerOn ? '🔊' : '🔇'}
+                </button>
+                <button
+                  type="button"
+                  className={`chat-voice-btn ${voice.screenSharing ? 'chat-voice-btn-screen-on' : ''}`}
+                  aria-label={
+                    voice.screenSharing
+                      ? 'Stop sharing screen'
+                      : `Share screen in ${chat.title}`
+                  }
+                  aria-pressed={voice.screenSharing}
+                  title={voice.screenSharing ? 'Stop screen share' : 'Share screen (with system audio option)'}
+                  disabled={!canChat || screenBusy}
+                  onClick={() => void handleToggleScreen()}
+                >
+                  {screenBusy ? '…' : '🖥'}
+                </button>
+                {isGroup ? (
+                  <button
+                    type="button"
+                    className={`chat-voice-btn ${membersOpen ? 'chat-voice-btn-active' : ''}`}
+                    aria-label="Group members and per-user volume"
+                    aria-expanded={membersOpen}
+                    title="Members & per-user volume (0%-200%)"
+                    onClick={() => setMembersOpen((prev) => !prev)}
+                  >
+                    🎚
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={`chat-voice-btn ${dmVolumeOpen ? 'chat-voice-btn-active' : ''}`}
+                    aria-label={`Adjust volume for ${chat.username}`}
+                    aria-expanded={dmVolumeOpen}
+                    title={`Adjust ${chat.username}'s volume (0%-200%)`}
+                    onClick={() => setDmVolumeOpen((prev) => !prev)}
+                  >
+                    🎚
+                  </button>
+                )}
+                <Link
+                  to="/settings#voice"
+                  className="chat-voice-btn"
+                  aria-label="Open Account Voice & Mic Settings"
+                  title="Voice, Mic Check & Discord Filter Settings"
+                >
+                  ⚙
+                </Link>
+              </span>
+            </div>
+
+            {voice.error && (
+              <p className="chat-voice-error" role="alert">
+                {voice.error}
+              </p>
+            )}
+
+            {/* Always-visible compact members bar in Group chats */}
+            {isGroup && (
+              <button
+                type="button"
+                className="chat-group-strip"
+                onClick={() => setMembersOpen((prev) => !prev)}
+                aria-expanded={membersOpen}
+                title="Click to view members, add friends, and adjust each member's volume (0%-200%)"
+              >
+                <span className="chat-group-strip-names">
+                  Members ({chat.members.length}):{' '}
+                  {chat.members
+                    .map((m) =>
+                      me && m.username.toLowerCase() === me.toLowerCase()
+                        ? `${m.username} (you)`
+                        : m.username,
+                    )
+                    .join(', ')}
+                </span>
+                <span className="chat-group-strip-caret" aria-hidden="true">
+                  {membersOpen ? '▴' : '▾'}
+                </span>
+              </button>
+            )}
+
+            {/* Group Members + Individual Volume Controls (0%-200%) + Add Member */}
+            {isGroup && membersOpen && (
+              <div className="chat-group-members">
+                <ul className="chat-group-member-rows">
+                  {chat.members.map((member) => {
+                    const lower = member.username.toLowerCase();
+                    const isMe = me != null && lower === me.toLowerCase();
+                    const volPct = Math.round(userVolumeFor(member.username) * 100);
+                    const isSpeaking = isMe ? voice.localSpeaking : speakingSet.has(lower);
+                    const isMicLive = isMe ? voice.micOn : activeMicSet.has(lower);
+                    return (
+                      <li key={lower} className="chat-group-member-row">
+                        <div className="chat-group-member-info">
+                          <UserAvatar
+                            label={member.username}
+                            avatar={avatarForUsername(member.username)}
+                            size="xs"
+                            speaking={isSpeaking}
+                          />
+                          <span className="chat-group-member-name">
+                            @{member.username}
+                            {isMe && <span className="chat-group-you-tag"> (you)</span>}
+                          </span>
+                          {isMicLive && (
+                            <span className="chat-voice-pill" title="Mic ON">
+                              🎙
+                            </span>
+                          )}
+                        </div>
+                        {!isMe && (
+                          <label className="chat-member-vol">
+                            <input
+                              type="range"
+                              min={0}
+                              max={200}
+                              step={5}
+                              value={volPct}
+                              onChange={(e) =>
+                                setUserVolumeFor(member.username, Number(e.target.value) / 100)
+                              }
+                              aria-label={`Volume for ${member.username}`}
+                            />
+                            <span className="chat-member-vol-val">{volPct}%</span>
+                          </label>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <form
+                  className="chat-group-add-form"
+                  onSubmit={(event) => void handleAddMember(event)}
+                >
+                  <input
+                    type="text"
+                    className="chat-group-add-input"
+                    value={newMember}
+                    maxLength={21}
+                    onChange={(e) => {
+                      setNewMember(e.target.value);
+                      setMemberError(null);
+                    }}
+                    placeholder="Add @username to group…"
+                    aria-label="Add username to group"
+                    disabled={addingMember}
+                  />
+                  <button
+                    type="submit"
+                    className="btn chat-group-add-btn"
+                    disabled={addingMember || !newMember.trim()}
+                  >
+                    + Add
+                  </button>
+                </form>
+                {memberError && (
+                  <p className="chat-new-error" role="status">
+                    {memberError}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Personal 1-1 Peer Volume Slider (0%-200%) */}
+            {!isGroup && dmVolumeOpen && (
+              <div className="chat-dm-volume">
+                <label className="chat-voice-slider">
+                  <span className="chat-voice-slider-row">
+                    <span>@{chat.username} speaker volume</span>
+                    <span className="chat-member-vol-val">{dmPeerVolPct}%</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={dmPeerVolPct}
+                    onChange={(e) =>
+                      setUserVolumeFor(chat.username, Number(e.target.value) / 100)
+                    }
+                    aria-label={`Volume for ${chat.username}`}
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* Local Screen Share Controls (separate System Audio toggle, never from mic) */}
+            {voice.screenSharing && (
+              <div className="chat-screen-banner">
+                <span className="chat-screen-banner-text">
+                  🖥 Sharing screen
+                  {!voice.screenHasAudio && ' · no system audio'}
+                </span>
+                <span className="chat-screen-banner-actions">
+                  {voice.screenHasAudio && (
+                    <button
+                      type="button"
+                      className={`chat-screen-audio-btn ${voice.screenAudioEnabled ? 'chat-screen-audio-on' : 'chat-screen-audio-off'}`}
+                      onClick={() => toggleShareAudioFor(chat.key)}
+                      title="Toggle sharing system audio (separate from your mic)"
+                    >
+                      {voice.screenAudioEnabled ? '🔊 Share Audio' : '🔇 Audio Off'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="chat-screen-stop-btn"
+                    onClick={() => void handleToggleScreen()}
+                  >
+                    Stop
+                  </button>
+                </span>
+              </div>
+            )}
+
+            {/* Incoming Remote Screen Share Preview (with independent Screen Audio toggle + Expand) */}
+            {voice.remoteScreen && (
+              <div className="chat-screen-stage">
+                <ScreenVideo
+                  stream={voice.remoteScreen.stream}
+                  className="chat-screen-video"
+                />
+                <div className="chat-screen-stage-bar">
+                  <span className="chat-screen-stage-label">
+                    🖥 @{voice.remoteScreen.from}&apos;s screen
+                  </span>
+                  <span className="chat-screen-banner-actions">
+                    {voice.remoteScreen.hasAudio && (
+                      <button
+                        type="button"
+                        className={`chat-screen-audio-btn ${
+                          voice.remoteScreenAudioEnabled && voice.remoteScreen.sharerAudioEnabled
+                            ? 'chat-screen-audio-on'
+                            : 'chat-screen-audio-off'
+                        }`}
+                        disabled={!voice.remoteScreen.sharerAudioEnabled}
+                        onClick={() => toggleRemoteScreenAudioFor(chat.key)}
+                        title={
+                          voice.remoteScreen.sharerAudioEnabled
+                            ? 'Toggle screen share system audio (independent of voice speaker)'
+                            : 'Sharer muted screen audio'
+                        }
+                      >
+                        {!voice.remoteScreen.sharerAudioEnabled
+                          ? '🔇 Sharer muted'
+                          : voice.remoteScreenAudioEnabled
+                            ? '🔊 Screen Audio'
+                            : '🔇 Screen Muted'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="chat-screen-expand-btn"
+                      onClick={() => setScreenExpanded(true)}
+                      title="Expand shared screen"
+                    >
+                      ⛶
+                    </button>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="chat-window-messages" ref={listRef}>
+              {list.length === 0 ? (
+                <p className="chat-window-empty">
+                  {peerNeedsAccount
+                    ? `${chat.title} needs to sign in before you can chat online.`
+                    : isGroup
+                      ? `Group "${chat.title}" is ready 👋`
+                      : `Say hi to ${chat.title} 👋`}
                 </p>
+              ) : (
+                list.map((message) => {
+                  const mine =
+                    me != null && message.fromUsername.toLowerCase() === me.toLowerCase();
+                  return (
+                    <div
+                      key={message.id}
+                      className={`chat-bubble ${mine ? 'chat-bubble-mine' : ''}`}
+                    >
+                      {isGroup && !mine && (
+                        <span className="chat-bubble-sender">@{message.fromUsername}</span>
+                      )}
+                      <p className="chat-bubble-text">{message.body}</p>
+                      <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
+                    </div>
+                  );
+                })
               )}
             </div>
-          )}
 
-          {voiceSettingsOpen && (
-            <VoiceFilterDrawer
-              voiceSettings={voiceSettings}
-              updateVoice={updateVoice}
-              resetVoice={resetVoice}
-            />
-          )}
-
-          <div className="chat-window-messages" ref={listRef}>
-            {list.length === 0 ? (
-              <p className="chat-window-empty">
-                {peerNeedsAccount
-                  ? `${chat.title} needs to sign in before you can chat online.`
-                  : isGroup
-                    ? `Group "${chat.title}" is ready 👋`
-                    : `Say hi to ${chat.title} 👋`}
+            <form className="chat-window-composer" onSubmit={(event) => void handleSubmit(event)}>
+              <input
+                ref={inputRef}
+                type="text"
+                className="chat-composer-input"
+                value={draft}
+                maxLength={1000}
+                onChange={(event) => setDraft(event.target.value)}
+                placeholder={
+                  !canChat
+                    ? 'Sign in to chat…'
+                    : peerNeedsAccount
+                      ? 'Player not signed in'
+                      : isGroup
+                        ? `Message ${chat.title}…`
+                        : 'Message…'
+                }
+                aria-label={`Message ${chat.title}`}
+                disabled={!canChat || busy}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary chat-send-btn"
+                disabled={!canChat || busy || !draft.trim()}
+              >
+                Send
+              </button>
+            </form>
+            {status && (
+              <p className="chat-window-status" role="status">
+                {status}
               </p>
-            ) : (
-              list.map((message) => {
-                const mine = me != null && message.fromUsername.toLowerCase() === me.toLowerCase();
-                return (
-                  <div
-                    key={message.id}
-                    className={`chat-bubble ${mine ? 'chat-bubble-mine' : ''}`}
-                  >
-                    {isGroup && !mine && (
-                      <span className="chat-bubble-sender">@{message.fromUsername}</span>
-                    )}
-                    <p className="chat-bubble-text">{message.body}</p>
-                    <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
-                  </div>
-                );
-              })
             )}
-          </div>
+            <p className="chat-window-note">Messages are permanently deleted 24 hours after sending.</p>
+          </>
+        )}
+      </section>
 
-          <form className="chat-window-composer" onSubmit={(event) => void handleSubmit(event)}>
-            <input
-              ref={inputRef}
-              type="text"
-              className="chat-composer-input"
-              value={draft}
-              maxLength={1000}
-              onChange={(event) => setDraft(event.target.value)}
-              placeholder={
-                !canChat
-                  ? 'Sign in to chat…'
-                  : peerNeedsAccount
-                    ? 'Player not signed in'
-                    : isGroup
-                      ? `Message ${chat.title}…`
-                      : 'Message…'
-              }
-              aria-label={`Message ${chat.title}`}
-              disabled={!canChat || busy}
-            />
-            <button
-              type="submit"
-              className="btn btn-primary chat-send-btn"
-              disabled={!canChat || busy || !draft.trim()}
-            >
-              Send
-            </button>
-          </form>
-          {status && (
-            <p className="chat-window-status" role="status">
-              {status}
-            </p>
-          )}
-          <p className="chat-window-note">Messages are permanently deleted 24 hours after sending.</p>
-        </>
-      )}
-    </section>
+      {screenExpanded &&
+        voice.remoteScreen &&
+        createPortal(
+          <div
+            className="chat-screen-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${voice.remoteScreen.from}'s shared screen`}
+            onClick={() => setScreenExpanded(false)}
+          >
+            <div className="chat-screen-modal-box" onClick={(e) => e.stopPropagation()}>
+              <div className="chat-screen-modal-head">
+                <span>🖥 @{voice.remoteScreen.from}&apos;s screen</span>
+                <div className="chat-screen-banner-actions">
+                  {voice.remoteScreen.hasAudio && voice.remoteScreen.sharerAudioEnabled && (
+                    <button
+                      type="button"
+                      className={`chat-screen-audio-btn ${
+                        voice.remoteScreenAudioEnabled
+                          ? 'chat-screen-audio-on'
+                          : 'chat-screen-audio-off'
+                      }`}
+                      onClick={() => toggleRemoteScreenAudioFor(chat.key)}
+                    >
+                      {voice.remoteScreenAudioEnabled ? '🔊 Screen Audio ON' : '🔇 Screen Audio OFF'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost chat-icon-btn"
+                    onClick={() => setScreenExpanded(false)}
+                    aria-label="Close expanded screen"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+              <ScreenVideo
+                stream={voice.remoteScreen.stream}
+                className="chat-screen-modal-video"
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 
@@ -605,13 +780,7 @@ export function ChatDock() {
     removeConversation,
     unreadFor,
     totalUnread,
-    voiceSettings,
-    updateVoice,
-    resetVoice,
-    toggleGlobalMic,
-    toggleGlobalSpeaker,
     activeVoiceCount,
-    anyMicLive,
   } = useChat();
 
   const [target, setTarget] = useState('');
@@ -619,7 +788,6 @@ export function ChatDock() {
   const [starting, setStarting] = useState(false);
   const [suggestions, setSuggestions] = useState<ChatPeer[]>([]);
   const [authOpen, setAuthOpen] = useState(false);
-  const [globalFilterOpen, setGlobalFilterOpen] = useState(false);
 
   // Create Group form state
   const [groupFormOpen, setGroupFormOpen] = useState(false);
@@ -715,7 +883,12 @@ export function ChatDock() {
       const localMatches: ChatPeer[] = conversations
         .filter((c) => c.kind === 'dm' && c.username.toLowerCase().includes(qLower))
         .slice(0, 5)
-        .map((c) => ({ username: c.username, userId: c.userId, displayName: c.displayName }));
+        .map((c) => ({
+          username: c.username,
+          userId: c.userId,
+          displayName: c.displayName,
+          avatar: c.avatar,
+        }));
       setSuggestions(localMatches);
       return;
     }
@@ -733,7 +906,7 @@ export function ChatDock() {
     };
   }, [canChat, conversations, me, online, panelOpen, target]);
 
-  // Live username search inside the Create Group member picker.
+  // Live username search inside Create Group member picker.
   useEffect(() => {
     const query = normalizeChatUsername(groupMemberInput);
     if (!panelOpen || !groupFormOpen || !me || !online || !canChat || query.length < 1) {
@@ -848,12 +1021,12 @@ export function ChatDock() {
         onClick={handleRailClick}
         aria-label={panelOpen ? 'Close chats' : 'Open chats'}
         aria-expanded={panelOpen}
-        title="Chat & Voice (drag up/down to move)"
+        title="Chat, Voice & Screen Share (drag up/down to move)"
       >
         <span aria-hidden="true">💬</span>
         <span className="chat-rail-grip" aria-hidden="true" />
         {me && activeVoiceCount > 0 && (
-          <span className="chat-rail-voice-dot" aria-label="Voice active" />
+          <span className="chat-rail-voice-dot" aria-label="Voice or screen active" />
         )}
         {me && totalUnread > 0 && (
           <span className="chat-rail-badge">{totalUnread > 9 ? '9+' : totalUnread}</span>
@@ -886,6 +1059,17 @@ export function ChatDock() {
                 + Group
               </button>
             )}
+            <Link
+              to="/settings#voice"
+              className="btn btn-ghost chat-icon-btn"
+              title="Account, Avatar & Voice Settings"
+              aria-label="Voice and account settings"
+              onClick={() => {
+                if (isCompactViewport()) setPanelOpen(false);
+              }}
+            >
+              ⚙
+            </Link>
             <button
               type="button"
               className="btn btn-ghost chat-icon-btn"
@@ -900,7 +1084,7 @@ export function ChatDock() {
         {!me ? (
           <div className="chat-signin-card">
             <p className="chat-panel-hint">
-              Sign in with a username to search users, create groups, and use 1-1 &amp; group voice chat.
+              Sign in with a username to search users, create groups, talk over voice, and share your screen.
             </p>
             <button
               type="button"
@@ -912,7 +1096,7 @@ export function ChatDock() {
           </div>
         ) : (
           <>
-            {/* Top Search Bar: find any user by username to chat */}
+            {/* Top Search Bar: find user by username to chat */}
             {(!online || canChat) && (
               <div className="chat-new-wrap">
                 <form className="chat-new-form" onSubmit={(event) => void handleStartChat(event)}>
@@ -948,7 +1132,7 @@ export function ChatDock() {
                           className="chat-suggestion-item"
                           onClick={() => handleOpenPeer(peer)}
                         >
-                          <Avatar label={peer.username} />
+                          <UserAvatar label={peer.username} avatar={peer.avatar} />
                           <span className="chat-suggestion-text">
                             <span className="chat-suggestion-user">@{peer.username}</span>
                             {peer.displayName && peer.displayName !== peer.username && (
@@ -1031,7 +1215,7 @@ export function ChatDock() {
                           className="chat-suggestion-item"
                           onClick={() => addDraftMember(peer.username)}
                         >
-                          <Avatar label={peer.username} />
+                          <UserAvatar label={peer.username} avatar={peer.avatar} />
                           <span className="chat-suggestion-text">
                             <span className="chat-suggestion-user">@{peer.username}</span>
                           </span>
@@ -1093,57 +1277,6 @@ export function ChatDock() {
               </form>
             )}
 
-            {/* Global Voice & Speaker Master Controls */}
-            <div className="chat-global-voice" aria-label="Global voice and speaker controls">
-              <span className="chat-global-voice-tag">Global</span>
-              <div className="chat-global-voice-btns">
-                <button
-                  type="button"
-                  className={`chat-global-pill ${
-                    voiceSettings.globalMicEnabled
-                      ? anyMicLive
-                        ? 'chat-global-pill-live'
-                        : 'chat-global-pill-on'
-                      : 'chat-global-pill-off'
-                  }`}
-                  onClick={toggleGlobalMic}
-                  aria-pressed={voiceSettings.globalMicEnabled}
-                  title="Global Master Mic (mute/unmute your mic across all chats & groups)"
-                >
-                  {voiceSettings.globalMicEnabled ? '🎙 Mic ON' : '🎙 Muted'}
-                </button>
-                <button
-                  type="button"
-                  className={`chat-global-pill ${
-                    voiceSettings.speakerEnabled ? 'chat-global-pill-on' : 'chat-global-pill-off'
-                  }`}
-                  onClick={toggleGlobalSpeaker}
-                  aria-pressed={voiceSettings.speakerEnabled}
-                  title="Global Master Speaker (hear/mute incoming voice across all chats & groups)"
-                >
-                  {voiceSettings.speakerEnabled ? '🔊 Loa ON' : '🔇 Loa OFF'}
-                </button>
-                <button
-                  type="button"
-                  className={`chat-voice-btn ${globalFilterOpen ? 'chat-voice-btn-active' : ''}`}
-                  onClick={() => setGlobalFilterOpen((prev) => !prev)}
-                  aria-expanded={globalFilterOpen}
-                  aria-label="Global Discord voice filter settings"
-                  title="Discord Noise Filter settings"
-                >
-                  ⚙
-                </button>
-              </div>
-            </div>
-
-            {globalFilterOpen && (
-              <VoiceFilterDrawer
-                voiceSettings={voiceSettings}
-                updateVoice={updateVoice}
-                resetVoice={resetVoice}
-              />
-            )}
-
             {online && !canChat ? (
               <p className="chat-panel-hint">Restoring your chat session…</p>
             ) : conversations.length === 0 ? (
@@ -1182,12 +1315,14 @@ export function ChatDock() {
                                 username: conversation.username,
                                 userId: conversation.userId,
                                 displayName: conversation.displayName,
+                                avatar: conversation.avatar,
                               });
                             }
                           }}
                         >
-                          <Avatar
+                          <UserAvatar
                             label={conversation.title}
+                            avatar={conversation.avatar}
                             isGroup={isGroup}
                             active={conversation.isOpen}
                             speaking={conversation.voiceActive}
@@ -1203,6 +1338,11 @@ export function ChatDock() {
                               {conversation.voiceActive && (
                                 <span className="chat-voice-pill" title="Voice active">
                                   🎙
+                                </span>
+                              )}
+                              {conversation.screenActive && (
+                                <span className="chat-voice-pill chat-screen-pill" title="Screen share active">
+                                  🖥
                                 </span>
                               )}
                             </span>

@@ -11,8 +11,10 @@ import {
 import {
   getAuthUsername,
   getCurrentUserId,
+  getProfile,
   resolveUserId,
   subscribeAuth,
+  subscribeProfile,
   validateUsername,
 } from '@/lib/auth';
 import { isOnlineEnabled } from '@/lib/supabase';
@@ -63,13 +65,12 @@ import {
   type VoiceRoomSnapshot,
 } from '@/lib/voice';
 import {
+  getUserVolume,
   getVoiceSettings,
-  isEffectiveSpeakerEnabled,
   isLocalSpeakerEnabled,
-  resetVoiceSettings,
   setLocalSpeakerEnabled,
+  setUserVolume,
   subscribeVoiceSettings,
-  updateVoiceSettings,
   type VoiceSettings,
 } from '@/lib/voiceSettings';
 
@@ -86,11 +87,11 @@ export interface DisplayMessage {
 export interface ChatConversation {
   key: string;
   kind: ChatKind;
-  /** Username for DM, or group name for Group. */
   title: string;
   username: string;
   userId: string | null;
   displayName: string | null;
+  avatar: string | null;
   groupId: string | null;
   members: GroupMember[];
   lastMessage: string;
@@ -100,6 +101,7 @@ export interface ChatConversation {
   hasMessages: boolean;
   isOpen: boolean;
   voiceActive: boolean;
+  screenActive: boolean;
 }
 
 export interface OpenChat {
@@ -109,6 +111,7 @@ export interface OpenChat {
   username: string;
   userId: string | null;
   displayName: string | null;
+  avatar: string | null;
   groupId: string | null;
   members: GroupMember[];
   collapsed: boolean;
@@ -128,6 +131,7 @@ interface CreateGroupResult {
 interface ChatContextValue {
   me: string | null;
   meId: string | null;
+  myAvatar: string | null;
   online: boolean;
   canChat: boolean;
   panelOpen: boolean;
@@ -148,17 +152,19 @@ interface ChatContextValue {
   sendMessage: (key: string, body: string) => Promise<string | null>;
   markRead: (key: string) => void;
   voiceSettings: VoiceSettings;
-  updateVoice: (patch: Partial<VoiceSettings>) => void;
-  resetVoice: () => void;
-  toggleGlobalMic: () => void;
-  toggleGlobalSpeaker: () => void;
   toggleLocalMicFor: (key: string) => Promise<string | null>;
   toggleLocalSpeakerFor: (key: string) => void;
   isLocalSpeakerOn: (key: string) => boolean;
+  switchVoiceFocusTo: (key: string) => void;
+  userVolumeFor: (username: string) => number;
+  setUserVolumeFor: (username: string, volume: number) => void;
+  toggleScreenShareFor: (key: string) => Promise<string | null>;
+  toggleShareAudioFor: (key: string) => void;
+  toggleRemoteScreenAudioFor: (key: string) => void;
   voiceFor: (key: string) => VoiceRoomSnapshot;
   unlockVoiceFor: (key: string) => void;
   activeVoiceCount: number;
-  anyMicLive: boolean;
+  avatarForUsername: (username: string) => string | null;
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null);
@@ -178,17 +184,25 @@ function mergeById<T extends { id: string; createdAt: string }>(current: T[], in
   return [...map.values()].sort(byCreatedAt);
 }
 
+interface RemoteRingSender {
+  username: string;
+  userId: string | null;
+  micActive: boolean;
+  screenActive: boolean;
+  lastSeen: number;
+}
+
 interface RemoteRingEntry {
   roomKey: string;
   kind: ChatKind;
   groupId?: string;
-  /** Map of senderLower -> { username, lastSeen } */
-  senders: Record<string, { username: string; userId: string | null; lastSeen: number }>;
+  senders: Record<string, RemoteRingSender>;
 }
 
 export function ChatProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<string | null>(() => getAuthUsername());
   const [meId, setMeId] = useState<string | null>(() => getCurrentUserId());
+  const [myAvatar, setMyAvatar] = useState<string | null>(() => getProfile().avatar);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [groups, setGroups] = useState<ChatGroup[]>(() => {
     const current = getAuthUsername();
@@ -217,11 +231,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [voiceSnapshots, setVoiceSnapshots] = useState<Record<string, VoiceRoomSnapshot>>({});
   const [remoteRingMap, setRemoteRingMap] = useState<Record<string, RemoteRingEntry>>({});
 
+  /**
+   * Anti-conflict voice focus: only ONE room outputs voice at a time when multiple rooms have
+   * simultaneous live voice, preventing audio overlap & cross-room echo feedback.
+   */
+  const activeVoiceRoomRef = useRef<string | null>(null);
   const focusCounterRef = useRef(0);
   const sessionsRef = useRef<Map<string, VoiceRoomSession>>(new Map());
-  const ringSendersRef = useRef<
-    Map<string, { timer: number; stopAll: () => void }>
-  >(new Map());
+  const ringSendersRef = useRef<Map<string, { timer: number; stopAll: () => void }>>(new Map());
   const meRef = useRef(me);
   meRef.current = me;
   const meIdRef = useRef(meId);
@@ -232,10 +249,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   voiceSettingsRef.current = voiceSettings;
 
   useEffect(() => subscribeVoiceSettings(setVoiceSettings), []);
+  useEffect(() => subscribeProfile((profile) => setMyAvatar(profile.avatar)), []);
 
   const setPanelOpen = useCallback((open: boolean) => {
     setPanelOpenState(open);
     chatPrefs.set('panelOpen', open);
+  }, []);
+
+  /** Enforce single-room voice audio focus across all open VoiceRoomSessions. */
+  const applyVoiceFocus = useCallback((focusedKey: string | null) => {
+    activeVoiceRoomRef.current = focusedKey;
+    for (const [key, session] of sessionsRef.current.entries()) {
+      session.setOutputSuppressed(focusedKey !== null && key !== focusedKey);
+    }
   }, []);
 
   const stopRingHeartbeat = useCallback((roomKey: string) => {
@@ -254,6 +280,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         session.dispose();
         sessionsRef.current.delete(roomKey);
       }
+      if (activeVoiceRoomRef.current === roomKey) {
+        // Hand focus to another active room if one is waiting with speaker ON.
+        let fallbackKey: string | null = null;
+        for (const [k, s] of sessionsRef.current.entries()) {
+          const snap = s.getSnapshot();
+          if (
+            (snap.micOn || snap.remoteMicOn) &&
+            isLocalSpeakerEnabled(voiceSettingsRef.current, k)
+          ) {
+            fallbackKey = k;
+            break;
+          }
+        }
+        applyVoiceFocus(fallbackKey);
+      }
       setVoiceSnapshots((prev) => {
         if (!(roomKey in prev)) return prev;
         const next = { ...prev };
@@ -261,7 +302,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return next;
       });
     },
-    [stopRingHeartbeat],
+    [applyVoiceFocus, stopRingHeartbeat],
   );
 
   const disposeAllVoice = useCallback(() => {
@@ -272,6 +313,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       session.dispose();
     }
     sessionsRef.current.clear();
+    activeVoiceRoomRef.current = null;
     setVoiceSnapshots({});
     setRemoteRingMap({});
   }, [stopRingHeartbeat]);
@@ -286,6 +328,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const session = new VoiceRoomSession(roomKey, topic, currentMe, (snap) => {
         setVoiceSnapshots((prev) => ({ ...prev, [roomKey]: snap }));
       });
+      if (activeVoiceRoomRef.current !== null && activeVoiceRoomRef.current !== roomKey) {
+        session.setOutputSuppressed(true);
+      }
       sessionsRef.current.set(roomKey, session);
       return session;
     },
@@ -301,34 +346,57 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return dmVoiceTopic(currentMe, roomKey);
   }, []);
 
-  const startRingHeartbeat = useCallback(
-    (
-      roomKey: string,
-      targetUsernames: string[],
-      meta: { roomKind: 'dm' | 'group'; groupId?: string; groupName?: string },
-    ) => {
+  const targetUsernamesForRoom = useCallback(
+    (roomKey: string): { targets: string[]; meta: { roomKind: 'dm' | 'group'; groupId?: string; groupName?: string } } => {
+      if (isGroupKey(roomKey)) {
+        const gid = groupIdFromKey(roomKey);
+        const group = groupsRef.current.find((g) => g.id === gid);
+        return {
+          targets: group ? group.members.map((m) => m.username) : [],
+          meta: { roomKind: 'group', groupId: gid, groupName: group?.name },
+        };
+      }
+      return { targets: [roomKey], meta: { roomKind: 'dm' } };
+    },
+    [],
+  );
+
+  const syncRingHeartbeat = useCallback(
+    (roomKey: string) => {
+      const session = sessionsRef.current.get(roomKey);
+      const snap = session?.getSnapshot();
+      const shouldRing = Boolean(snap?.micOn || snap?.screenSharing);
+
+      if (!shouldRing) {
+        stopRingHeartbeat(roomKey);
+        return;
+      }
+
       stopRingHeartbeat(roomKey);
       const currentMe = meRef.current;
       if (!currentMe) return;
       const meLower = currentMe.toLowerCase();
-      const recipients = targetUsernames.filter((name) => name.trim().toLowerCase() !== meLower);
+      const { targets, meta } = targetUsernamesForRoom(roomKey);
+      const recipients = targets.filter((name) => name.trim().toLowerCase() !== meLower);
       if (recipients.length === 0) return;
 
       const senders = recipients.map((name) => createVoiceRingSender(name));
-      const sendActive = () => {
+      const sendPulse = () => {
+        const latest = sessionsRef.current.get(roomKey)?.getSnapshot();
         const payload = {
           roomKind: meta.roomKind,
           groupId: meta.groupId,
           groupName: meta.groupName,
           from: meRef.current ?? currentMe,
           fromUserId: meIdRef.current,
-          active: true,
+          active: Boolean(latest?.micOn),
+          screenActive: Boolean(latest?.screenSharing),
           ts: Date.now(),
         };
         for (const sender of senders) sender.notify(payload);
       };
-      sendActive();
-      const timer = window.setInterval(sendActive, VOICE_RING_INTERVAL_MS);
+      sendPulse();
+      const timer = window.setInterval(sendPulse, VOICE_RING_INTERVAL_MS);
       ringSendersRef.current.set(roomKey, {
         timer,
         stopAll: () => {
@@ -339,6 +407,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             from: meRef.current ?? currentMe,
             fromUserId: meIdRef.current,
             active: false,
+            screenActive: false,
             ts: Date.now(),
           };
           for (const sender of senders) {
@@ -348,12 +417,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         },
       });
     },
-    [stopRingHeartbeat],
+    [stopRingHeartbeat, targetUsernamesForRoom],
   );
 
   useEffect(() => subscribeAuth(setMe), []);
 
-  // Reset per-account chat + group + voice state cleanly on login / account switch / logout.
   useEffect(() => {
     disposeAllVoice();
     if (!me) {
@@ -375,7 +443,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setHiddenPeers(getHiddenPeers(me));
   }, [disposeAllVoice, me]);
 
-  // Clean up all voice tracks & notify peers when closing the tab or unmounting provider.
   useEffect(() => {
     const onUnload = () => disposeAllVoice();
     window.addEventListener('beforeunload', onUnload);
@@ -401,7 +468,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
-  // Subscribe to incoming 1-1 DM messages.
   useEffect(() => {
     if (!me) return;
     return subscribeToChat(me, (message) => {
@@ -437,6 +503,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             username: message.fromUsername,
             userId: message.fromUserId,
             displayName: null,
+            avatar: null,
             groupId: null,
             members: [],
             collapsed: false,
@@ -449,7 +516,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
   }, [me]);
 
-  // Subscribe to incoming Group invitations, member updates, and live group messages.
   useEffect(() => {
     if (!me) return;
     const meLower = me.toLowerCase();
@@ -479,7 +545,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
   }, [me]);
 
-  // Subscribe to incoming voice presence pings (both DM and Group).
+  // Incoming voice & screen-share rings (respects anti-conflict activeVoiceRoomRef).
   useEffect(() => {
     if (!me) return;
     const meLower = me.toLowerCase();
@@ -491,8 +557,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       const isGroup = event.roomKind === 'group' && Boolean(event.groupId);
       const roomKey = isGroup && event.groupId ? groupKeyOf(event.groupId) : senderLower;
+      const micActive = Boolean(event.active);
+      const screenActive = Boolean(event.screenActive);
 
-      if (!event.active) {
+      if (!micActive && !screenActive) {
         setRemoteRingMap((prev) => {
           const entry = prev[roomKey];
           if (!entry || !(senderLower in entry.senders)) return prev;
@@ -502,7 +570,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           if (Object.keys(nextSenders).length === 0) {
             delete next[roomKey];
             const session = sessionsRef.current.get(roomKey);
-            if (session && !session.getSnapshot().micOn) {
+            if (session && !session.getSnapshot().micOn && !session.getSnapshot().screenSharing) {
               disposeVoiceSession(roomKey);
             }
           } else {
@@ -528,6 +596,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               [senderLower]: {
                 username: senderName,
                 userId: event.fromUserId,
+                micActive,
+                screenActive,
                 lastSeen: Date.now(),
               },
             },
@@ -540,20 +610,24 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setSavedPeers(saveChatPeer(me, { username: senderName, userId: event.fromUserId }));
       }
 
-      // If BOTH Global Speaker & Local Speaker are ON (defaults ON), auto-join listen-only.
-      if (isEffectiveSpeakerEnabled(voiceSettingsRef.current, roomKey)) {
+      const localSpkOn = isLocalSpeakerEnabled(voiceSettingsRef.current, roomKey);
+      const shouldJoin = screenActive || (micActive && localSpkOn);
+      if (shouldJoin) {
+        // Assign exclusive voice focus if no other room is currently holding active voice focus!
+        if (micActive && localSpkOn && activeVoiceRoomRef.current === null) {
+          applyVoiceFocus(roomKey);
+        }
         const topic = topicForRoom(roomKey);
         if (topic) {
           const session = getOrCreateSession(roomKey, topic);
           if (session && session.getSnapshot().status === 'idle') {
-            session.joinListenOnly(senderName);
+            session.joinListenOnly(senderName, screenActive);
           }
         }
       }
     });
-  }, [disposeVoiceSession, getOrCreateSession, me, topicForRoom]);
+  }, [applyVoiceFocus, disposeVoiceSession, getOrCreateSession, me, topicForRoom]);
 
-  // Expire stale remote voice rings if a peer disconnected abruptly.
   useEffect(() => {
     if (!me) return;
     const timer = window.setInterval(() => {
@@ -562,7 +636,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         let changed = false;
         const next: Record<string, RemoteRingEntry> = {};
         for (const [roomKey, entry] of Object.entries(prev)) {
-          const freshSenders: RemoteRingEntry['senders'] = {};
+          const freshSenders: Record<string, RemoteRingSender> = {};
           for (const [senderKey, info] of Object.entries(entry.senders)) {
             if (now - info.lastSeen <= VOICE_RING_STALE_MS) {
               freshSenders[senderKey] = info;
@@ -575,7 +649,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           } else {
             changed = true;
             const session = sessionsRef.current.get(roomKey);
-            if (session && !session.getSnapshot().micOn) {
+            if (session && !session.getSnapshot().micOn && !session.getSnapshot().screenSharing) {
               disposeVoiceSession(roomKey);
             }
           }
@@ -586,7 +660,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [disposeVoiceSession, me]);
 
-  // Realtime can miss events while the tab sleeps; refresh when it wakes up.
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState === 'visible') void refresh();
@@ -599,7 +672,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (panelOpen) void refresh();
   }, [panelOpen, refresh]);
 
-  // Drop expired DM & Group messages live after 24h.
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = Date.now();
@@ -638,6 +710,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               username,
               userId: peer.userId ?? existing.userId,
               displayName: peer.displayName ?? existing.displayName,
+              avatar: peer.avatar ?? existing.avatar,
               collapsed: false,
               focusSeq: nextFocusSeq,
             }
@@ -648,6 +721,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               username,
               userId: peer.userId ?? null,
               displayName: peer.displayName ?? null,
+              avatar: peer.avatar ?? null,
               groupId: null,
               members: [],
               collapsed: false,
@@ -661,6 +735,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         username,
         userId: peer.userId,
         displayName: peer.displayName,
+        avatar: peer.avatar,
       });
       if (resolved) {
         setSavedPeers(saveChatPeer(me, resolved));
@@ -673,6 +748,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                   username: resolved.username,
                   userId: resolved.userId ?? chat.userId,
                   displayName: resolved.displayName ?? chat.displayName,
+                  avatar: resolved.avatar ?? chat.avatar,
                 }
               : chat,
           ),
@@ -708,6 +784,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             username: group.name,
             userId: null,
             displayName: null,
+            avatar: null,
             groupId: group.id,
             members: group.members,
             collapsed: false,
@@ -758,8 +835,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const uniqueNames: string[] = [];
       for (const raw of memberInputs) {
         const clean = normalizeChatUsername(raw);
-        if (!clean) continue;
-        if (clean.toLowerCase() === meLower) continue;
+        if (!clean || clean.toLowerCase() === meLower) continue;
         if (!uniqueNames.some((n) => n.toLowerCase() === clean.toLowerCase())) {
           uniqueNames.push(clean);
         }
@@ -839,7 +915,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const closeChat = useCallback(
     (key: string) => {
       const session = sessionsRef.current.get(key);
-      if (session?.getSnapshot().micOn) {
+      if (session && (session.getSnapshot().micOn || session.getSnapshot().screenSharing)) {
         disposeVoiceSession(key);
       }
       setOpenChats((prev) => prev.filter((chat) => chat.key !== key));
@@ -847,7 +923,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [disposeVoiceSession],
   );
 
-  /** Remove ANY user OR group from the recent chats list & close their window/voice. */
   const removeConversation = useCallback(
     (key: string) => {
       disposeVoiceSession(key);
@@ -961,7 +1036,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const openKeys = new Set(openChats.map((chat) => chat.key));
     const peerMeta = new Map<
       string,
-      { username: string; userId: string | null; displayName: string | null; addedAt: string }
+      { username: string; userId: string | null; displayName: string | null; avatar: string | null; addedAt: string }
     >();
 
     for (const saved of savedPeers) {
@@ -970,6 +1045,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         username: saved.username,
         userId: saved.userId,
         displayName: saved.displayName,
+        avatar: saved.avatar ?? null,
         addedAt: saved.addedAt,
       });
     }
@@ -981,6 +1057,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         username: open.username,
         userId: open.userId ?? existing?.userId ?? null,
         displayName: open.displayName ?? existing?.displayName ?? null,
+        avatar: open.avatar ?? existing?.avatar ?? null,
         addedAt: existing?.addedAt ?? new Date().toISOString(),
       });
     }
@@ -991,13 +1068,22 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       return Boolean(
         snap?.micOn ||
           snap?.remoteMicOn ||
-          (ring && Object.keys(ring.senders).length > 0),
+          (ring && Object.values(ring.senders).some((s) => s.micActive)),
+      );
+    };
+
+    const isScreenActive = (key: string): boolean => {
+      const snap = voiceSnapshots[key];
+      const ring = remoteRingMap[key];
+      return Boolean(
+        snap?.screenSharing ||
+          snap?.remoteScreen ||
+          (ring && Object.values(ring.senders).some((s) => s.screenActive)),
       );
     };
 
     const map = new Map<string, ChatConversation>();
 
-    // 1. 1-1 DM threads from messages
     for (const message of messages) {
       const outgoing = message.fromUsername.toLowerCase() === meLower;
       const username = outgoing ? message.toUsername : message.fromUsername;
@@ -1015,6 +1101,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           username: meta?.username ?? username,
           userId: userId ?? meta?.userId ?? existing?.userId ?? null,
           displayName: meta?.displayName ?? existing?.displayName ?? null,
+          avatar: meta?.avatar ?? existing?.avatar ?? null,
           groupId: null,
           members: [],
           lastMessage: message.body,
@@ -1024,13 +1111,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           hasMessages: true,
           isOpen: openKeys.has(key),
           voiceActive: isVoiceActive(key),
+          screenActive: isScreenActive(key),
         });
       }
     }
 
     for (const [key, conv] of [...map.entries()]) {
       const hiddenAt = hiddenPeers[key];
-      if (hiddenAt && conv.lastAt <= hiddenAt && !openKeys.has(key) && !isVoiceActive(key)) {
+      if (
+        hiddenAt &&
+        conv.lastAt <= hiddenAt &&
+        !openKeys.has(key) &&
+        !isVoiceActive(key) &&
+        !isScreenActive(key)
+      ) {
         map.delete(key);
       }
     }
@@ -1044,6 +1138,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         username: meta.username,
         userId: meta.userId,
         displayName: meta.displayName,
+        avatar: meta.avatar,
         groupId: null,
         members: [],
         lastMessage: '',
@@ -1053,10 +1148,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         hasMessages: false,
         isOpen: openKeys.has(key),
         voiceActive: isVoiceActive(key),
+        screenActive: isScreenActive(key),
       });
     }
 
-    // 2. Group chats
     const latestGroupMsg = new Map<string, GroupMessage>();
     for (const msg of groupMessages) {
       const prev = latestGroupMsg.get(msg.groupId);
@@ -1070,7 +1165,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const latest = latestGroupMsg.get(group.id);
       const lastAt = latest ? latest.createdAt : group.updatedAt || group.createdAt;
       const hiddenAt = hiddenPeers[key];
-      if (hiddenAt && lastAt <= hiddenAt && !openKeys.has(key) && !isVoiceActive(key)) {
+      if (
+        hiddenAt &&
+        lastAt <= hiddenAt &&
+        !openKeys.has(key) &&
+        !isVoiceActive(key) &&
+        !isScreenActive(key)
+      ) {
         continue;
       }
       map.set(key, {
@@ -1080,6 +1181,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         username: group.name,
         userId: null,
         displayName: null,
+        avatar: null,
         groupId: group.id,
         members: group.members,
         lastMessage: latest ? latest.body : '',
@@ -1089,6 +1191,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         hasMessages: Boolean(latest),
         isOpen: openKeys.has(key),
         voiceActive: isVoiceActive(key),
+        screenActive: isScreenActive(key),
       });
     }
 
@@ -1165,6 +1268,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             username: target.username,
             userId: sent.toUserId ?? target.userId,
             displayName: target.displayName,
+            avatar: target.avatar,
           }),
         );
         setMessages((prev) =>
@@ -1176,61 +1280,82 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [conversations, me, meId, openChats],
   );
 
-  /** Connect listen-only or tear down purely listen-only sessions whenever speaker state changes. */
-  const syncListeningForRoom = useCallback(
-    (roomKey: string, nextSettings: VoiceSettings) => {
-      const canHear = isEffectiveSpeakerEnabled(nextSettings, roomKey);
-      const ring = remoteRingMap[roomKey];
-      const existing = sessionsRef.current.get(roomKey);
+  const switchVoiceFocusTo = useCallback(
+    (key: string) => {
+      if (!isLocalSpeakerEnabled(voiceSettingsRef.current, key)) {
+        setLocalSpeakerEnabled(key, true);
+      }
+      applyVoiceFocus(key);
+      const ring = remoteRingMap[key];
+      const topic = topicForRoom(key);
+      if (topic && ring && Object.keys(ring.senders).length > 0) {
+        const session = getOrCreateSession(key, topic);
+        if (session) {
+          if (session.getSnapshot().status === 'idle') {
+            const first = Object.values(ring.senders)[0];
+            session.joinListenOnly(first?.username, first?.screenActive);
+          }
+          void session.unlockPlayback();
+        }
+      } else {
+        const existing = sessionsRef.current.get(key);
+        if (existing) void existing.unlockPlayback();
+      }
+      playSfx('switch');
+    },
+    [applyVoiceFocus, getOrCreateSession, remoteRingMap, topicForRoom],
+  );
 
-      if (canHear) {
-        if (ring && Object.keys(ring.senders).length > 0) {
-          const topic = topicForRoom(roomKey);
-          if (topic) {
-            const session = getOrCreateSession(roomKey, topic);
-            if (session) {
-              if (session.getSnapshot().status === 'idle') {
-                const firstSender = Object.values(ring.senders)[0]?.username;
-                session.joinListenOnly(firstSender);
-              }
-              void session.unlockPlayback();
+  const toggleLocalSpeakerFor = useCallback(
+    (key: string) => {
+      const existing = sessionsRef.current.get(key);
+      // If paused due to another room holding focus, clicking Speaker switches focus straight here!
+      if (existing?.getSnapshot().pausedByOtherRoom) {
+        switchVoiceFocusTo(key);
+        return;
+      }
+
+      const currentLocal = isLocalSpeakerEnabled(voiceSettingsRef.current, key);
+      const next = setLocalSpeakerEnabled(key, !currentLocal);
+      const nowEnabled = isLocalSpeakerEnabled(next, key);
+      playSfx('switch');
+
+      if (nowEnabled) {
+        const ring = remoteRingMap[key];
+        const hasRemoteVoice = Boolean(
+          ring && Object.values(ring.senders).some((s) => s.micActive),
+        );
+        if (hasRemoteVoice || existing?.getSnapshot().remoteMicOn) {
+          applyVoiceFocus(key);
+        }
+        const topic = topicForRoom(key);
+        if (topic && ring && Object.keys(ring.senders).length > 0) {
+          const session = getOrCreateSession(key, topic);
+          if (session) {
+            if (session.getSnapshot().status === 'idle') {
+              const first = Object.values(ring.senders)[0];
+              session.joinListenOnly(first?.username, first?.screenActive);
             }
+            void session.unlockPlayback();
           }
         } else if (existing) {
           void existing.unlockPlayback();
         }
-      } else if (existing && !existing.getSnapshot().micOn) {
-        disposeVoiceSession(roomKey);
+      } else if (existing) {
+        const snap = existing.getSnapshot();
+        if (!snap.micOn && !snap.screenSharing && !snap.remoteScreen) {
+          disposeVoiceSession(key);
+        }
       }
     },
-    [disposeVoiceSession, getOrCreateSession, remoteRingMap, topicForRoom],
-  );
-
-  const toggleGlobalMic = useCallback(() => {
-    updateVoiceSettings({ globalMicEnabled: !voiceSettingsRef.current.globalMicEnabled });
-    playSfx('switch');
-  }, []);
-
-  const toggleGlobalSpeaker = useCallback(() => {
-    const next = updateVoiceSettings({ speakerEnabled: !voiceSettingsRef.current.speakerEnabled });
-    playSfx('switch');
-    const keys = new Set<string>([
-      ...Object.keys(remoteRingMap),
-      ...sessionsRef.current.keys(),
-    ]);
-    for (const key of keys) {
-      syncListeningForRoom(key, next);
-    }
-  }, [remoteRingMap, syncListeningForRoom]);
-
-  const toggleLocalSpeakerFor = useCallback(
-    (key: string) => {
-      const currentLocal = isLocalSpeakerEnabled(voiceSettingsRef.current, key);
-      const next = setLocalSpeakerEnabled(key, !currentLocal);
-      playSfx('switch');
-      syncListeningForRoom(key, next);
-    },
-    [syncListeningForRoom],
+    [
+      applyVoiceFocus,
+      disposeVoiceSession,
+      getOrCreateSession,
+      remoteRingMap,
+      switchVoiceFocusTo,
+      topicForRoom,
+    ],
   );
 
   const isLocalSpeakerOn = useCallback(
@@ -1238,29 +1363,31 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [voiceSettings],
   );
 
+  /** Exclusive Mic toggle: prevents mic/speaker conflicts across multiple chats & groups. */
   const toggleLocalMicFor = useCallback(
     async (key: string): Promise<string | null> => {
       if (!me) return 'Sign in to use voice chat.';
       const existing = sessionsRef.current.get(key);
       if (existing?.getSnapshot().micOn) {
         await existing.disableMic();
-        stopRingHeartbeat(key);
+        syncRingHeartbeat(key);
+        if (!existing.getSnapshot().remoteMicOn && activeVoiceRoomRef.current === key) {
+          applyVoiceFocus(null);
+        }
         playSfx('switch');
         return null;
       }
 
-      // If Global Mic was muted, automatically unmute Global Mic when explicitly activating a local mic.
-      if (!voiceSettingsRef.current.globalMicEnabled) {
-        updateVoiceSettings({ globalMicEnabled: true });
-      }
-
-      // Only transmit mic to one room (user or group) at a time.
+      // Turn OFF mic in any other room first so hardware mic never conflicts or double-broadcasts.
       for (const [otherKey, otherSession] of sessionsRef.current.entries()) {
         if (otherKey !== key && otherSession.getSnapshot().micOn) {
           await otherSession.disableMic();
-          stopRingHeartbeat(otherKey);
+          syncRingHeartbeat(otherKey);
         }
       }
+
+      // Take exclusive voice focus for this room so another call cannot bleed into this mic!
+      applyVoiceFocus(key);
 
       const topic = topicForRoom(key);
       if (!topic) return 'Cannot start voice in this chat.';
@@ -1274,63 +1401,98 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return err;
       }
 
-      if (isGroupKey(key)) {
-        const gid = groupIdFromKey(key);
-        const group = groupsRef.current.find((g) => g.id === gid);
-        if (group) {
-          startRingHeartbeat(
-            key,
-            group.members.map((m) => m.username),
-            { roomKind: 'group', groupId: group.id, groupName: group.name },
-          );
-        }
-      } else {
-        const target =
-          openChats.find((chat) => chat.key === key) ??
-          conversations.find((conversation) => conversation.key === key);
-        if (target) {
-          startRingHeartbeat(key, [target.username], { roomKind: 'dm' });
-        }
-      }
-
+      syncRingHeartbeat(key);
       playSfx('confirmation');
       return null;
     },
-    [
-      conversations,
-      getOrCreateSession,
-      me,
-      openChats,
-      startRingHeartbeat,
-      stopRingHeartbeat,
-      topicForRoom,
-    ],
+    [applyVoiceFocus, getOrCreateSession, me, syncRingHeartbeat, topicForRoom],
   );
 
-  const updateVoice = useCallback((patch: Partial<VoiceSettings>) => {
-    updateVoiceSettings(patch);
+  /** Exclusive Screen Share toggle with independent system audio (never mixed with mic). */
+  const toggleScreenShareFor = useCallback(
+    async (key: string): Promise<string | null> => {
+      if (!me) return 'Sign in to share your screen.';
+      const existing = sessionsRef.current.get(key);
+      if (existing?.getSnapshot().screenSharing) {
+        await existing.stopScreenShare();
+        syncRingHeartbeat(key);
+        playSfx('switch');
+        return null;
+      }
+
+      // Stop any existing screen share in another room first to avoid conflicts.
+      for (const [otherKey, otherSession] of sessionsRef.current.entries()) {
+        if (otherKey !== key && otherSession.getSnapshot().screenSharing) {
+          await otherSession.stopScreenShare();
+          syncRingHeartbeat(otherKey);
+        }
+      }
+
+      const topic = topicForRoom(key);
+      if (!topic) return 'Cannot share screen in this chat.';
+
+      const session = getOrCreateSession(key, topic);
+      if (!session) return 'Sign in to share your screen.';
+
+      const err = await session.startScreenShare();
+      if (err) {
+        playSfx('error');
+        return err;
+      }
+
+      if (session.getSnapshot().screenSharing) {
+        syncRingHeartbeat(key);
+        playSfx('confirmation');
+      }
+      return null;
+    },
+    [getOrCreateSession, me, syncRingHeartbeat, topicForRoom],
+  );
+
+  const toggleShareAudioFor = useCallback((key: string) => {
+    const session = sessionsRef.current.get(key);
+    if (!session) return;
+    session.toggleLocalScreenAudio();
+    playSfx('switch');
   }, []);
 
-  const resetVoice = useCallback(() => {
-    resetVoiceSettings();
-    playSfx('click');
+  const toggleRemoteScreenAudioFor = useCallback((key: string) => {
+    const session = sessionsRef.current.get(key);
+    if (!session) return;
+    session.toggleRemoteScreenAudio();
+    playSfx('switch');
+  }, []);
+
+  const userVolumeFor = useCallback(
+    (username: string) => getUserVolume(voiceSettings, username),
+    [voiceSettings],
+  );
+
+  const setUserVolumeFor = useCallback((username: string, volume: number) => {
+    setUserVolume(username, volume);
   }, []);
 
   const voiceFor = useCallback(
     (key: string): VoiceRoomSnapshot => {
       const snap = voiceSnapshots[key];
       const ring = remoteRingMap[key];
-      const ringPeers = ring ? Object.values(ring.senders).map((s) => s.username) : [];
+      const ringMicPeers = ring
+        ? Object.values(ring.senders)
+            .filter((s) => s.micActive)
+            .map((s) => s.username)
+        : [];
       if (!snap) {
-        if (ringPeers.length === 0) return IDLE_VOICE_SNAPSHOT;
+        if (ringMicPeers.length === 0) return IDLE_VOICE_SNAPSHOT;
         return {
           ...IDLE_VOICE_SNAPSHOT,
           remoteMicOn: true,
-          remoteActivePeers: ringPeers,
+          remoteActivePeers: ringMicPeers,
+          pausedByOtherRoom:
+            activeVoiceRoomRef.current !== null && activeVoiceRoomRef.current !== key,
         };
       }
-      if (ringPeers.length === 0) return snap;
-      const mergedPeers = [...new Set([...snap.remoteActivePeers, ...ringPeers])];
+      if (ringMicPeers.length === 0) return snap;
+      const mergedPeers = [...new Set([...snap.remoteActivePeers, ...ringMicPeers])];
       return {
         ...snap,
         remoteMicOn: true,
@@ -1345,10 +1507,24 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (session) void session.unlockPlayback();
   }, []);
 
+  const avatarForUsername = useCallback(
+    (username: string): string | null => {
+      const key = username.trim().toLowerCase();
+      if (me && key === me.toLowerCase()) return myAvatar;
+      const saved = savedPeers.find((p) => p.key === key);
+      if (saved?.avatar) return saved.avatar;
+      const open = openChats.find((c) => c.kind === 'dm' && c.key === key);
+      return open?.avatar ?? null;
+    },
+    [me, myAvatar, openChats, savedPeers],
+  );
+
   const activeVoiceCount = useMemo(() => {
     const keys = new Set<string>();
     for (const [key, snap] of Object.entries(voiceSnapshots)) {
-      if (snap.micOn || snap.remoteMicOn) keys.add(key);
+      if (snap.micOn || snap.remoteMicOn || snap.screenSharing || snap.remoteScreen) {
+        keys.add(key);
+      }
     }
     for (const [key, ring] of Object.entries(remoteRingMap)) {
       if (Object.keys(ring.senders).length > 0) keys.add(key);
@@ -1356,17 +1532,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return keys.size;
   }, [remoteRingMap, voiceSnapshots]);
 
-  const anyMicLive = useMemo(
-    () => Object.values(voiceSnapshots).some((snap) => snap.micOn),
-    [voiceSnapshots],
-  );
-
   const canChat = Boolean(me) && (!isOnlineEnabled || Boolean(meId));
 
   const value = useMemo<ChatContextValue>(
     () => ({
       me,
       meId,
+      myAvatar,
       online: isOnlineEnabled,
       canChat,
       panelOpen,
@@ -1387,21 +1559,24 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       sendMessage,
       markRead,
       voiceSettings,
-      updateVoice,
-      resetVoice,
-      toggleGlobalMic,
-      toggleGlobalSpeaker,
       toggleLocalMicFor,
       toggleLocalSpeakerFor,
       isLocalSpeakerOn,
+      switchVoiceFocusTo,
+      userVolumeFor,
+      setUserVolumeFor,
+      toggleScreenShareFor,
+      toggleShareAudioFor,
+      toggleRemoteScreenAudioFor,
       voiceFor,
       unlockVoiceFor,
       activeVoiceCount,
-      anyMicLive,
+      avatarForUsername,
     }),
     [
       me,
       meId,
+      myAvatar,
       canChat,
       panelOpen,
       setPanelOpen,
@@ -1421,17 +1596,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       sendMessage,
       markRead,
       voiceSettings,
-      updateVoice,
-      resetVoice,
-      toggleGlobalMic,
-      toggleGlobalSpeaker,
       toggleLocalMicFor,
       toggleLocalSpeakerFor,
       isLocalSpeakerOn,
+      switchVoiceFocusTo,
+      userVolumeFor,
+      setUserVolumeFor,
+      toggleScreenShareFor,
+      toggleShareAudioFor,
+      toggleRemoteScreenAudioFor,
       voiceFor,
       unlockVoiceFor,
       activeVoiceCount,
-      anyMicLive,
+      avatarForUsername,
     ],
   );
 

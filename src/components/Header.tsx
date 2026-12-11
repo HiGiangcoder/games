@@ -4,6 +4,7 @@ import { GAMES, getGameById } from '@/games/registry';
 import { getAuthUsername, getProfile, signOutUser, subscribeAuth, subscribeProfile } from '@/lib/auth';
 import { AuthModal } from '@/components/AuthModal';
 import { NotificationBell } from '@/components/InboxModal';
+import { UserAvatar } from '@/components/UserAvatar';
 import './Header.css';
 
 function parseGameSlug(pathname: string): string | undefined {
@@ -23,12 +24,20 @@ export function Header() {
   const game = inGame ? getGameById(parseGameSlug(location.pathname)) : undefined;
   const [user, setUser] = useState<string | null>(() => getAuthUsername());
   const [displayName, setDisplayName] = useState<string | null>(() => getProfile().displayName);
+  const [avatar, setAvatar] = useState<string | null>(() => getProfile().avatar);
   const [authOpen, setAuthOpen] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => subscribeAuth(setUser), []);
-  useEffect(() => subscribeProfile((profile) => setDisplayName(profile.displayName)), []);
+  useEffect(
+    () =>
+      subscribeProfile((profile) => {
+        setDisplayName(profile.displayName);
+        setAvatar(profile.avatar);
+      }),
+    [],
+  );
 
   useEffect(() => {
     const onFullscreenChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -147,7 +156,8 @@ export function Header() {
                   title={user ? `Logged in as ${user}` : undefined}
                   draggable={false}
                 >
-                  👤 {displayName ?? user}
+                  <UserAvatar label={displayName ?? user} avatar={avatar} size="xs" />
+                  <span className="header-user-name">{displayName ?? user}</span>
                 </Link>
                 <button
                   type="button"

@@ -13,8 +13,9 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now()
 );
 
--- For projects created before display names existed:
+-- For projects created before display names or avatars existed:
 alter table public.profiles add column if not exists display_name text;
+alter table public.profiles add column if not exists avatar_url text;
 
 -- ----------------------------------------------------------------- matches
 create table if not exists public.matches (

@@ -149,15 +149,20 @@
 }
 
 .header-user {
-  display: inline-block;
-  max-width: 140px;
-  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 155px;
   color: var(--text-secondary);
   font-size: 0.84rem;
   font-weight: 500;
+  transition: color 150ms ease;
+}
+
+.header-user-name {
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  transition: color 150ms ease;
 }
 
 .header-user:hover {

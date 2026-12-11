@@ -13,6 +13,63 @@
   gap: 6px;
 }
 
+.settings-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Top horizontal taskbar separating Account, Voice & Mic, and Game Sound tabs */
+.settings-taskbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.85);
+  box-shadow: var(--shadow-card);
+  overflow-x: auto;
+}
+
+.settings-tab-btn {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 140px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.settings-tab-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.settings-tab-btn-active {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.24), rgba(14, 165, 233, 0.14));
+  color: #e0f2fe;
+  box-shadow: 0 0 16px -6px rgba(56, 189, 248, 0.55);
+}
+
+.settings-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
 .settings-page-title {
   margin: 0;
   font-size: clamp(1.6rem, 3vw, 2.2rem);
@@ -183,6 +240,93 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.settings-avatar-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-avatar-current {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.settings-avatar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-avatar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
+  gap: 8px;
+}
+
+.settings-avatar-preset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  font-size: 1.35rem;
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+.settings-avatar-preset:hover {
+  transform: scale(1.08);
+}
+
+.settings-avatar-preset-selected {
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.55);
+  transform: scale(1.06);
+}
+
+.settings-mic-check-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: rgba(9, 13, 22, 0.62);
+}
+
+.settings-mic-check-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-mic-check-head strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.92rem;
+}
+
+.settings-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.settings-inline-check input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
 }
 
 .settings-mic-meter {

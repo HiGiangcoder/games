@@ -9,6 +9,7 @@ interface AuthUser {
   id: string;
   username: string;
   displayName: string | null;
+  avatar: string | null;
 }
 
 let cachedUser: AuthUser | null = null;
@@ -19,6 +20,7 @@ const profileListeners = new Set<(profile: AuthProfile) => void>();
 export interface AuthProfile {
   username: string | null;
   displayName: string | null;
+  avatar: string | null;
 }
 
 function getStoredDisplayName(): string | null {
@@ -34,10 +36,24 @@ function setStoredDisplayName(displayName: string | null): void {
   }
 }
 
+function getStoredAvatar(): string | null {
+  const value = authStorage.get<string | null>('avatar', null);
+  return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+function setStoredAvatar(avatar: string | null): void {
+  if (avatar && avatar.trim().length > 0) {
+    authStorage.set('avatar', avatar.trim());
+  } else {
+    authStorage.remove('avatar');
+  }
+}
+
 function getProfileSnapshot(): AuthProfile {
   return {
     username: cachedUser?.username ?? getAuthUsername(),
     displayName: cachedUser?.displayName ?? getStoredDisplayName(),
+    avatar: cachedUser?.avatar ?? getStoredAvatar(),
   };
 }
 
@@ -115,20 +131,29 @@ function setLocalUser(username: string): void {
 function clearLocalUser(): void {
   authStorage.remove('username');
   authStorage.remove('displayName');
+  authStorage.remove('avatar');
 }
 
 async function upsertProfile(
   userId: string,
   username: string,
   displayName?: string | null,
+  avatar?: string | null,
 ): Promise<void> {
   if (!supabase) return;
-  const row: { id: string; username: string; display_name?: string | null } = {
+  const baseRow: { id: string; username: string; display_name?: string | null } = {
     id: userId,
     username: username.trim(),
   };
-  if (displayName !== undefined) row.display_name = displayName?.trim() ? displayName.trim() : null;
-  await supabase.from('profiles').upsert(row);
+  if (displayName !== undefined) {
+    baseRow.display_name = displayName?.trim() ? displayName.trim() : null;
+  }
+  if (avatar !== undefined) {
+    const withAvatar = { ...baseRow, avatar_url: avatar?.trim() ? avatar.trim() : null };
+    const { error } = await supabase.from('profiles').upsert(withAvatar);
+    if (!error) return;
+  }
+  await supabase.from('profiles').upsert(baseRow);
 }
 
 /** Wire Supabase auth state into the cached user + localStorage mirror. */
@@ -136,11 +161,22 @@ export function initAuth(): void {
   if (initialized || !supabase) return;
   initialized = true;
 
-  const applySession = (userId: string | null, username: string | null, displayName: string | null = null) => {
+  const applySession = (
+    userId: string | null,
+    username: string | null,
+    displayName: string | null = null,
+    avatar: string | null = null,
+  ) => {
     if (userId && username) {
-      cachedUser = { id: userId, username, displayName: displayName ?? getStoredDisplayName() };
+      cachedUser = {
+        id: userId,
+        username,
+        displayName: displayName ?? getStoredDisplayName(),
+        avatar: avatar ?? getStoredAvatar(),
+      };
       setLocalUser(username);
       setStoredDisplayName(cachedUser.displayName);
+      setStoredAvatar(cachedUser.avatar);
     } else {
       cachedUser = null;
       clearLocalUser();
@@ -153,6 +189,11 @@ export function initAuth(): void {
     return typeof meta === 'string' && meta.trim().length > 0 ? meta : getStoredDisplayName();
   };
 
+  const resolveAvatar = (user: { user_metadata?: Record<string, unknown> }): string | null => {
+    const meta = user.user_metadata?.avatar ?? user.user_metadata?.avatar_url;
+    return typeof meta === 'string' && meta.trim().length > 0 ? meta : getStoredAvatar();
+  };
+
   supabase.auth.getSession().then(({ data }) => {
     const user = data.session?.user;
     if (user) {
@@ -160,7 +201,7 @@ export function initAuth(): void {
         (user.user_metadata?.username as string | undefined) ??
         user.email?.split('@')[0] ??
         getAuthUsername();
-      applySession(user.id, username ?? null, resolveDisplayName(user));
+      applySession(user.id, username ?? null, resolveDisplayName(user), resolveAvatar(user));
     }
   });
 
@@ -174,7 +215,7 @@ export function initAuth(): void {
       (user.user_metadata?.username as string | undefined) ??
       user.email?.split('@')[0] ??
       getAuthUsername();
-    applySession(user.id, username ?? null, resolveDisplayName(user));
+    applySession(user.id, username ?? null, resolveDisplayName(user), resolveAvatar(user));
   });
 }
 
@@ -192,21 +233,30 @@ export async function signIn(username: string, password: string): Promise<string
   if (!isOnlineEnabled || !supabase) {
     setLocalUser(name);
     await setLocalPasswordHash(password);
-    cachedUser = { id: `local:${name.toLowerCase()}`, username: name, displayName: getStoredDisplayName() };
+    cachedUser = {
+      id: `local:${name.toLowerCase()}`,
+      username: name,
+      displayName: getStoredDisplayName(),
+      avatar: getStoredAvatar(),
+    };
     notify();
     return null;
   }
 
   const email = deriveEmail(name);
   const savedDisplayName = getStoredDisplayName();
+  const savedAvatar = getStoredAvatar();
   const signedIn = await supabase.auth.signInWithPassword({ email, password });
   if (!signedIn.error && signedIn.data.user) {
     const metaName = signedIn.data.user.user_metadata?.displayName;
+    const metaAvatar = signedIn.data.user.user_metadata?.avatar;
     const displayName = typeof metaName === 'string' && metaName.trim().length > 0 ? metaName : savedDisplayName;
-    cachedUser = { id: signedIn.data.user.id, username: name, displayName };
+    const avatar = typeof metaAvatar === 'string' && metaAvatar.trim().length > 0 ? metaAvatar : savedAvatar;
+    cachedUser = { id: signedIn.data.user.id, username: name, displayName, avatar };
     setLocalUser(name);
     setStoredDisplayName(displayName);
-    await upsertProfile(signedIn.data.user.id, name, displayName);
+    setStoredAvatar(avatar);
+    await upsertProfile(signedIn.data.user.id, name, displayName, avatar);
     notify();
     return null;
   }
@@ -223,10 +273,11 @@ export async function signIn(username: string, password: string): Promise<string
       : 'Could not create this account. Try another username.';
   }
   if (signedUp.data.user) {
-    cachedUser = { id: signedUp.data.user.id, username: name, displayName: savedDisplayName };
+    cachedUser = { id: signedUp.data.user.id, username: name, displayName: savedDisplayName, avatar: savedAvatar };
     setLocalUser(name);
     setStoredDisplayName(savedDisplayName);
-    await upsertProfile(signedUp.data.user.id, name, savedDisplayName);
+    setStoredAvatar(savedAvatar);
+    await upsertProfile(signedUp.data.user.id, name, savedDisplayName, savedAvatar);
   }
   notify();
   return null;
@@ -251,7 +302,13 @@ export async function resolveUserId(): Promise<string | null> {
     const username =
       (data.user.user_metadata?.username as string | undefined) ?? getAuthUsername();
     if (username) {
-      cachedUser = { id: data.user.id, username, displayName: getStoredDisplayName() };
+      const metaAvatar = data.user.user_metadata?.avatar;
+      cachedUser = {
+        id: data.user.id,
+        username,
+        displayName: getStoredDisplayName(),
+        avatar: typeof metaAvatar === 'string' && metaAvatar.trim() ? metaAvatar : getStoredAvatar(),
+      };
       return cachedUser.id;
     }
   }
@@ -296,6 +353,25 @@ export async function updateDisplayName(displayName: string): Promise<string | n
   return null;
 }
 
+/** Update the user's avatar (preset id or compressed image data URL; null resets to default initial). */
+export async function updateAvatar(avatar: string | null): Promise<string | null> {
+  const username = cachedUser?.username ?? getAuthUsername();
+  if (!username) return 'Please sign in first.';
+  const clean = avatar?.trim() ? avatar.trim() : null;
+  setStoredAvatar(clean);
+  if (cachedUser) cachedUser = { ...cachedUser, avatar: clean };
+  if (supabase && isOnlineEnabled) {
+    const userId = await resolveUserId();
+    if (userId) {
+      const displayName = cachedUser?.displayName ?? getStoredDisplayName();
+      await supabase.auth.updateUser({ data: { username, displayName, avatar: clean } }).catch(() => undefined);
+      await upsertProfile(userId, username, displayName, clean).catch(() => undefined);
+    }
+  }
+  notify();
+  return null;
+}
+
 /**
  * Change the username (the login id). Online this also moves the derived
  * internal email, so the Supabase project must have email confirmation off
@@ -309,10 +385,11 @@ export async function updateUsername(newUsername: string): Promise<string | null
   if (!current) return 'Please sign in first.';
   if (name.toLowerCase() === current.toLowerCase()) return 'That is already your username.';
   const displayName = cachedUser?.displayName ?? getStoredDisplayName();
+  const avatar = cachedUser?.avatar ?? getStoredAvatar();
 
   if (!isOnlineEnabled || !supabase) {
     setLocalUser(name);
-    cachedUser = { id: `local:${name.toLowerCase()}`, username: name, displayName };
+    cachedUser = { id: `local:${name.toLowerCase()}`, username: name, displayName, avatar };
     notify();
     return null;
   }
@@ -328,11 +405,11 @@ export async function updateUsername(newUsername: string): Promise<string | null
   if (taken) return 'That username is already taken.';
   const { error } = await supabase.auth.updateUser({
     email: deriveEmail(name),
-    data: { username: name, displayName },
+    data: { username: name, displayName, avatar },
   });
   if (error) return `Could not change username: ${error.message}`;
-  await upsertProfile(userId, name, displayName);
-  cachedUser = { id: userId, username: name, displayName };
+  await upsertProfile(userId, name, displayName, avatar);
+  cachedUser = { id: userId, username: name, displayName, avatar };
   setLocalUser(name);
   notify();
   return null;

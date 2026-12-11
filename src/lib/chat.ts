@@ -11,6 +11,7 @@ export interface ChatPeer {
   username: string;
   userId?: string | null;
   displayName?: string | null;
+  avatar?: string | null;
 }
 
 export interface SavedChatPeer {
@@ -18,6 +19,7 @@ export interface SavedChatPeer {
   username: string;
   userId: string | null;
   displayName: string | null;
+  avatar?: string | null;
   addedAt: string;
 }
 
@@ -161,42 +163,70 @@ function purgeExpiredOnline(): void {
 export async function resolveChatPeer(peer: ChatPeer): Promise<ChatPeer | null> {
   const username = normalizeChatUsername(peer.username ?? '');
   if (!isChattableName(username)) return null;
-  if (peer.userId) {
+  if (peer.userId && peer.avatar !== undefined) {
     return {
       username,
       userId: peer.userId,
       displayName: peer.displayName ?? null,
+      avatar: peer.avatar ?? null,
     };
   }
   if (!supabase) {
-    return { username, userId: null, displayName: peer.displayName ?? null };
+    return {
+      username,
+      userId: peer.userId ?? null,
+      displayName: peer.displayName ?? null,
+      avatar: peer.avatar ?? null,
+    };
   }
 
   const pattern = escapeLikePattern(username);
-  const { data } = await supabase
+  let rows: Array<Record<string, unknown>> | null = null;
+  const withAvatar = await supabase
     .from('profiles')
-    .select('id, username, display_name')
+    .select('id, username, display_name, avatar_url')
     .ilike('username', pattern)
     .limit(5);
 
-  const exact = Array.isArray(data)
-    ? data.find(
-        (row) =>
-          typeof row.username === 'string' &&
-          row.username.toLowerCase() === username.toLowerCase(),
-      )
-    : null;
+  if (!withAvatar.error && Array.isArray(withAvatar.data)) {
+    rows = withAvatar.data as Array<Record<string, unknown>>;
+  } else {
+    const fallback = await supabase
+      .from('profiles')
+      .select('id, username, display_name')
+      .ilike('username', pattern)
+      .limit(5);
+    if (!fallback.error && Array.isArray(fallback.data)) {
+      rows = fallback.data as Array<Record<string, unknown>>;
+    }
+  }
+
+  const exact = rows?.find(
+    (row) =>
+      typeof row.username === 'string' &&
+      row.username.toLowerCase() === username.toLowerCase(),
+  );
 
   if (!exact) {
-    return { username, userId: null, displayName: null };
+    return {
+      username,
+      userId: peer.userId ?? null,
+      displayName: peer.displayName ?? null,
+      avatar: peer.avatar ?? null,
+    };
   }
 
   return {
     username: String(exact.username),
     userId: String(exact.id),
-    displayName: typeof exact.display_name === 'string' && exact.display_name.trim()
-      ? exact.display_name.trim()
-      : null,
+    displayName:
+      typeof exact.display_name === 'string' && exact.display_name.trim()
+        ? exact.display_name.trim()
+        : null,
+    avatar:
+      typeof exact.avatar_url === 'string' && exact.avatar_url.trim()
+        ? exact.avatar_url.trim()
+        : null,
   };
 }
 
@@ -214,19 +244,34 @@ export async function searchChatPeers(
   if (query.length < 1) return [];
 
   const escaped = escapeLikePattern(query);
-  const { data, error } = await supabase
+  let rows: Array<Record<string, unknown>> | null = null;
+  const withAvatar = await supabase
     .from('profiles')
-    .select('id, username, display_name')
+    .select('id, username, display_name, avatar_url')
     .ilike('username', `%${escaped}%`)
     .order('username', { ascending: true })
     .limit(limit + 3);
 
-  if (error || !Array.isArray(data)) return [];
+  if (!withAvatar.error && Array.isArray(withAvatar.data)) {
+    rows = withAvatar.data as Array<Record<string, unknown>>;
+  } else {
+    const fallback = await supabase
+      .from('profiles')
+      .select('id, username, display_name')
+      .ilike('username', `%${escaped}%`)
+      .order('username', { ascending: true })
+      .limit(limit + 3);
+    if (!fallback.error && Array.isArray(fallback.data)) {
+      rows = fallback.data as Array<Record<string, unknown>>;
+    }
+  }
+
+  if (!rows) return [];
   const excluded = excludeUsername?.trim().toLowerCase() ?? null;
   const qLower = query.toLowerCase();
 
-  return data
-    .filter((row): row is { id: string; username: string; display_name: string | null } => {
+  return rows
+    .filter((row) => {
       if (typeof row.id !== 'string' || typeof row.username !== 'string') return false;
       const lower = row.username.toLowerCase();
       if (!isChattableName(row.username)) return false;
@@ -234,16 +279,25 @@ export async function searchChatPeers(
       return true;
     })
     .sort((a, b) => {
-      const aStarts = a.username.toLowerCase().startsWith(qLower) ? 0 : 1;
-      const bStarts = b.username.toLowerCase().startsWith(qLower) ? 0 : 1;
+      const aName = String(a.username);
+      const bName = String(b.username);
+      const aStarts = aName.toLowerCase().startsWith(qLower) ? 0 : 1;
+      const bStarts = bName.toLowerCase().startsWith(qLower) ? 0 : 1;
       if (aStarts !== bStarts) return aStarts - bStarts;
-      return a.username.localeCompare(b.username);
+      return aName.localeCompare(bName);
     })
     .slice(0, limit)
     .map((row) => ({
-      username: row.username,
-      userId: row.id,
-      displayName: row.display_name?.trim() || null,
+      username: String(row.username),
+      userId: String(row.id),
+      displayName:
+        typeof row.display_name === 'string' && row.display_name.trim()
+          ? row.display_name.trim()
+          : null,
+      avatar:
+        typeof row.avatar_url === 'string' && row.avatar_url.trim()
+          ? row.avatar_url.trim()
+          : null,
     }));
 }
 
@@ -432,6 +486,7 @@ export function saveChatPeer(meUsername: string, peer: ChatPeer): SavedChatPeer[
     username,
     userId: peer.userId ?? existing?.userId ?? null,
     displayName: peer.displayName ?? existing?.displayName ?? null,
+    avatar: peer.avatar !== undefined ? peer.avatar : (existing?.avatar ?? null),
     addedAt: existing?.addedAt ?? new Date().toISOString(),
   };
 
