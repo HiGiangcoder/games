@@ -17,6 +17,7 @@ npm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
+.commandcode/taste
 
 # TypeScript build cache
 *.tsbuildinfo
