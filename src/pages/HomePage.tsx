@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { GameCard } from '@/components/GameCard';
+import { StarfieldFooter } from '@/components/StarfieldFooter';
+import { ZodiacMarquee } from '@/components/ZodiacMarquee';
 import { CATEGORY_LABELS, getAllGames, getAvailableCategories } from '@/games/registry';
 import type { GameCategory } from '@/games/types';
 import './HomePage.css';
@@ -35,13 +37,16 @@ export function HomePage() {
 
   return (
     <main className="container home-page">
-      <section className="hero">
-        <span className="hero-eyebrow">Browser Arcade</span>
-        <h1 className="hero-title">Pick a game. Play instantly.</h1>
-        <p className="hero-subtitle">
-          A growing collection of fast, lightweight web games built for desktop and mobile — no
-          installs, no accounts, just play.
-        </p>
+      <section className="hero-stage">
+        <ZodiacMarquee />
+        <div className="hero">
+          <span className="hero-eyebrow">Browser Arcade</span>
+          <h1 className="hero-title">Pick a game. Play instantly.</h1>
+          <p className="hero-subtitle">
+            A growing collection of fast, lightweight web games built for desktop and mobile — no
+            installs, no accounts, just play.
+          </p>
+        </div>
       </section>
 
       <section className="hub-toolbar" aria-label="Filter games">
@@ -118,6 +123,8 @@ export function HomePage() {
           </button>
         </div>
       )}
+
+      <StarfieldFooter />
     </main>
   );
 }

@@ -21,14 +21,16 @@ import { isOnlineEnabled } from '@/lib/supabase';
 import { playSfx, setMusicAutoMuted } from '@/lib/audioAssets';
 import { createGameStorage } from '@/lib/storage';
 import {
-  broadcastToGroupMembers,
   CHAT_MAX_LENGTH,
   createChatGroupRecord,
   createGroupMessageRecord,
+  deliverGroupMessage,
+  deliverGroupSync,
   getHiddenPeers,
   getReadMap,
   getSavedGroups,
   getSavedPeers,
+  GROUP_MSG_MAX_LENGTH,
   groupIdFromKey,
   groupKeyOf,
   hideChatPeer,
@@ -36,6 +38,7 @@ import {
   isGroupKey,
   listMyMessages,
   normalizeChatUsername,
+  parseGroupEnvelope,
   readGroupMessages,
   removeSavedGroup,
   removeSavedPeer,
@@ -48,6 +51,7 @@ import {
   subscribeToChat,
   unhideChatPeer,
   upsertSavedGroup,
+  verifyExistingUser,
   type ChatGroup,
   type ChatMessage,
   type ChatPeer,
@@ -452,6 +456,145 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     };
   }, [disposeAllVoice]);
 
+  /** Apply incoming `chat_messages` rows: separates real 1-1 DMs from `[[ORZ_GRP]]` group envelopes. */
+  const ingestRawMessages = useCallback(
+    (rawList: ChatMessage[], meUsername: string, realtime: boolean) => {
+      const meLower = meUsername.toLowerCase();
+      const dmIncoming: ChatMessage[] = [];
+      const syncedGroups: ChatGroup[] = [];
+      const incomingGroupMsgs: GroupMessage[] = [];
+
+      for (const raw of rawList) {
+        const parsed = parseGroupEnvelope(raw);
+        if (!parsed) {
+          dmIncoming.push(raw);
+          continue;
+        }
+        if (parsed.kind === 'sync') {
+          syncedGroups.push(parsed.group);
+        } else {
+          if (parsed.group) syncedGroups.push(parsed.group);
+          incomingGroupMsgs.push(parsed.message);
+        }
+      }
+
+      const newlyAddedGroups: ChatGroup[] = [];
+      if (syncedGroups.length > 0) {
+        const previousIds = new Set(groupsRef.current.map((g) => g.id));
+        let nextGroups = groupsRef.current;
+        for (const group of syncedGroups) {
+          if (!previousIds.has(group.id)) {
+            previousIds.add(group.id);
+            newlyAddedGroups.push(group);
+          }
+          nextGroups = upsertSavedGroup(meUsername, group);
+          const gKey = groupKeyOf(group.id);
+          if (realtime) {
+            setHiddenPeers(unhideChatPeer(meUsername, gKey));
+          }
+          const latestGroup = nextGroups.find((g) => g.id === group.id) ?? group;
+          setOpenChats((prev) =>
+            prev.map((chat) =>
+              chat.key === gKey
+                ? { ...chat, title: latestGroup.name, members: latestGroup.members }
+                : chat,
+            ),
+          );
+        }
+        groupsRef.current = nextGroups;
+        setGroups(nextGroups);
+
+        // When added to a new group live, pop open the group chat window so the user sees it right away.
+        if (realtime && newlyAddedGroups.length > 0) {
+          setOpenChats((prev) => {
+            let next: OpenChat[] = [...prev];
+            for (const g of newlyAddedGroups) {
+              const gKey = groupKeyOf(g.id);
+              const latest = nextGroups.find((item) => item.id === g.id) ?? g;
+              if (next.some((chat) => chat.key === gKey)) continue;
+              const added: OpenChat = {
+                key: gKey,
+                kind: 'group',
+                title: latest.name,
+                username: latest.name,
+                userId: null,
+                displayName: null,
+                avatar: null,
+                groupId: latest.id,
+                members: latest.members,
+                collapsed: false,
+                focusSeq: 0,
+              };
+              next = [...next, added];
+            }
+            return next.slice(-MAX_OPEN_CHATS);
+          });
+        }
+      }
+
+      if (incomingGroupMsgs.length > 0) {
+        for (const msg of incomingGroupMsgs) {
+          saveGroupMessageLocal(msg);
+          if (realtime) {
+            setHiddenPeers(unhideChatPeer(meUsername, groupKeyOf(msg.groupId)));
+          }
+        }
+        setGroupMessages((prev) => mergeById(prev, incomingGroupMsgs));
+        if (realtime && incomingGroupMsgs.some((m) => m.fromUsername.toLowerCase() !== meLower)) {
+          playSfx('bong');
+        }
+      } else if (realtime && newlyAddedGroups.length > 0) {
+        playSfx('open');
+      }
+
+      if (dmIncoming.length > 0) {
+        setMessages((prev) => mergeById(prev, dmIncoming));
+        if (realtime) {
+          for (const message of dmIncoming) {
+            if (message.fromUsername.toLowerCase() === meLower) continue;
+            const key = message.fromUsername.toLowerCase();
+            setHiddenPeers(unhideChatPeer(meUsername, key));
+            setSavedPeers(
+              saveChatPeer(meUsername, {
+                username: message.fromUsername,
+                userId: message.fromUserId,
+              }),
+            );
+            setOpenChats((prev) => {
+              const existing = prev.find((chat) => chat.key === key);
+              if (existing) {
+                return prev.map((chat) =>
+                  chat.key === key
+                    ? { ...chat, collapsed: false, userId: message.fromUserId ?? chat.userId }
+                    : chat,
+                );
+              }
+              const next: OpenChat[] = [
+                ...prev,
+                {
+                  key,
+                  kind: 'dm',
+                  title: message.fromUsername,
+                  username: message.fromUsername,
+                  userId: message.fromUserId,
+                  displayName: null,
+                  avatar: null,
+                  groupId: null,
+                  members: [],
+                  collapsed: false,
+                  focusSeq: 0,
+                },
+              ];
+              return next.slice(-MAX_OPEN_CHATS);
+            });
+            playSfx('bong');
+          }
+        }
+      }
+    },
+    [],
+  );
+
   const refresh = useCallback(async () => {
     if (!me) {
       setMessages([]);
@@ -461,8 +604,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const id = await resolveUserId();
     setMeId(id);
     const list = await listMyMessages(me, id);
-    setMessages((prev) => mergeById(prev, list));
-  }, [me]);
+    ingestRawMessages(list, me, false);
+  }, [ingestRawMessages, me]);
 
   useEffect(() => {
     void refresh();
@@ -471,67 +614,49 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!me) return;
     return subscribeToChat(me, (message) => {
-      setMessages((prev) =>
-        prev.some((item) => item.id === message.id) ? prev : [...prev, message].sort(byCreatedAt),
-      );
-      if (message.fromUsername.toLowerCase() === me.toLowerCase()) return;
-
-      const key = message.fromUsername.toLowerCase();
-      setHiddenPeers(unhideChatPeer(me, key));
-      setSavedPeers(
-        saveChatPeer(me, {
-          username: message.fromUsername,
-          userId: message.fromUserId,
-        }),
-      );
-
-      setOpenChats((prev) => {
-        const existing = prev.find((chat) => chat.key === key);
-        if (existing) {
-          return prev.map((chat) =>
-            chat.key === key
-              ? { ...chat, collapsed: false, userId: message.fromUserId ?? chat.userId }
-              : chat,
-          );
-        }
-        const next: OpenChat[] = [
-          ...prev,
-          {
-            key,
-            kind: 'dm',
-            title: message.fromUsername,
-            username: message.fromUsername,
-            userId: message.fromUserId,
-            displayName: null,
-            avatar: null,
-            groupId: null,
-            members: [],
-            collapsed: false,
-            focusSeq: 0,
-          },
-        ];
-        return next.slice(-MAX_OPEN_CHATS);
-      });
-      playSfx('bong');
+      ingestRawMessages([message], me, true);
     });
-  }, [me]);
+  }, [ingestRawMessages, me]);
 
   useEffect(() => {
     if (!me) return;
     const meLower = me.toLowerCase();
     return subscribeGroupInbox(me, (event) => {
+      const wasKnown = groupsRef.current.some((g) => g.id === event.group.id);
       const updatedGroups = upsertSavedGroup(me, event.group);
+      groupsRef.current = updatedGroups;
       setGroups(updatedGroups);
       const key = groupKeyOf(event.group.id);
+      const latest = updatedGroups.find((g) => g.id === event.group.id) ?? event.group;
       setHiddenPeers(unhideChatPeer(me, key));
 
-      setOpenChats((prev) =>
-        prev.map((chat) =>
-          chat.key === key
-            ? { ...chat, title: event.group.name, members: event.group.members }
-            : chat,
-        ),
-      );
+      setOpenChats((prev) => {
+        const exists = prev.some((chat) => chat.key === key);
+        if (exists) {
+          return prev.map((chat) =>
+            chat.key === key
+              ? { ...chat, title: latest.name, members: latest.members }
+              : chat,
+          );
+        }
+        if (!wasKnown) {
+          const added: OpenChat = {
+            key,
+            kind: 'group',
+            title: latest.name,
+            username: latest.name,
+            userId: null,
+            displayName: null,
+            avatar: null,
+            groupId: latest.id,
+            members: latest.members,
+            collapsed: false,
+            focusSeq: 0,
+          };
+          return [...prev, added].slice(-MAX_OPEN_CHATS);
+        }
+        return prev;
+      });
 
       if (event.type === 'group-message') {
         saveGroupMessageLocal(event.message);
@@ -539,7 +664,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (event.message.fromUsername.toLowerCase() !== meLower) {
           playSfx('bong');
         }
-      } else {
+      } else if (!wasKnown) {
         playSfx('open');
       }
     });
@@ -808,17 +933,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return { error: 'You cannot chat with this username.' };
       }
 
-      const resolved = await resolveChatPeer({ username });
-      if (!resolved || (isOnlineEnabled && !resolved.userId)) {
-        return {
-          error: isOnlineEnabled
-            ? `No account found for "@${username}".`
-            : 'Enter a valid username.',
-        };
+      const existing = await verifyExistingUser(username);
+      if (!existing) {
+        return { error: `User "@${username}" does not exist.` };
       }
 
-      await openChat(resolved);
-      return { peer: resolved };
+      await openChat(existing);
+      return { peer: existing };
     },
     [me, openChat],
   );
@@ -848,22 +969,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       for (const name of uniqueNames) {
         const err = validateUsername(name);
         if (err) return { error: `"${name}": ${err}` };
-        const peer = await resolveChatPeer({ username: name });
-        if (!peer || (isOnlineEnabled && !peer.userId)) {
-          return { error: `No account found for "@${name}".` };
+        const peer = await verifyExistingUser(name);
+        if (!peer) {
+          return { error: `User "@${name}" does not exist.` };
         }
         resolvedMembers.push({ username: peer.username, userId: peer.userId ?? null });
       }
 
+      const senderId = meId ?? (isOnlineEnabled ? await resolveUserId() : null);
+      if (senderId && !meId) setMeId(senderId);
+
       const group = createChatGroupRecord(
         cleanName,
-        { username: me, userId: meId },
+        { username: me, userId: senderId },
         resolvedMembers,
       );
       const updated = upsertSavedGroup(me, group);
       setGroups(updated);
       groupsRef.current = updated;
-      broadcastToGroupMembers(group, { type: 'group-sync', group }, me);
+      await deliverGroupSync(group, me, senderId);
       playSfx('confirmation');
       openGroupChat(group.id);
       return { group };
@@ -885,12 +1009,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return `@${name} is already in this group.`;
       }
 
-      const peer = await resolveChatPeer({ username: name });
-      if (!peer || (isOnlineEnabled && !peer.userId)) {
-        return isOnlineEnabled
-          ? `No account found for "@${name}".`
-          : 'Enter a valid username.';
+      const peer = await verifyExistingUser(name);
+      if (!peer) {
+        return `User "@${name}" does not exist.`;
       }
+
+      const senderId = meId ?? (isOnlineEnabled ? await resolveUserId() : null);
+      if (senderId && !meId) setMeId(senderId);
 
       const updatedGroup: ChatGroup = {
         ...group,
@@ -905,11 +1030,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           chat.key === groupKey ? { ...chat, members: updatedGroup.members } : chat,
         ),
       );
-      broadcastToGroupMembers(updatedGroup, { type: 'group-sync', group: updatedGroup }, me);
+      await deliverGroupSync(updatedGroup, me, senderId);
+      syncRingHeartbeat(groupKey);
       playSfx('confirmation');
       return null;
     },
-    [me],
+    [me, meId, syncRingHeartbeat],
   );
 
   const closeChat = useCallback(
@@ -1163,7 +1289,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     for (const group of groups) {
       const key = groupKeyOf(group.id);
       const latest = latestGroupMsg.get(group.id);
-      const lastAt = latest ? latest.createdAt : group.updatedAt || group.createdAt;
+      const groupUpdated = group.updatedAt || group.createdAt;
+      const lastAt = latest && latest.createdAt > groupUpdated ? latest.createdAt : groupUpdated;
       const hiddenAt = hiddenPeers[key];
       if (
         hiddenAt &&
@@ -1223,6 +1350,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
 
       if (isGroupKey(key)) {
+        if (text.length > GROUP_MSG_MAX_LENGTH) {
+          return `Group messages are limited to ${GROUP_MSG_MAX_LENGTH} characters.`;
+        }
         const gid = groupIdFromKey(key);
         const group = groupsRef.current.find((g) => g.id === gid);
         if (!group) return 'Group not found.';
@@ -1237,11 +1367,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setGroups(nextGroups);
         groupsRef.current = nextGroups;
         setHiddenPeers(unhideChatPeer(me, key));
-        broadcastToGroupMembers(
-          updatedGroup,
-          { type: 'group-message', group: updatedGroup, message },
-          me,
-        );
+        void deliverGroupMessage(updatedGroup, message, me, senderId);
         return null;
       }
 

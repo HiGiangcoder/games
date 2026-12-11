@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Constellation Canvas</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="header">
+      <div>
+        <p class="eyebrow">Tiny local web app • Astrology theme</p>
+        <h1 id="appTitle">Constellation Canvas</h1>
+        <p class="sub">Khám phá các chòm sao nổi tiếng, xem cách chúng nối với nhau, hoặc tự tạo chòm sao của riêng bạn trên bầu trời.</p>
+      </div>
+      <div class="badge" id="starCountBadge">0 sao</div>
+    </header>
+
+    <main class="layout">
+      <section class="canvas-card">
+        <div class="canvas-wrap">
+          <canvas id="sky" width="1100" height="680" aria-label="Bầu trời vẽ chòm sao" role="img"></canvas>
+          <div class="hint" id="hint">Click để thả sao ✨</div>
+        </div>
+        <div class="toolbar">
+          <button id="btnRandom" class="btn">Rải sao ngẫu nhiên</button>
+          <button id="btnBurst" class="btn">Bùng nổ</button>
+          <button id="btnSaveImage" class="btn">Lưu ảnh PNG</button>
+          <button id="btnClear" class="btn btn-danger">Xóa</button>
+        </div>
+      </section>
+
+      <aside class="panel">
+        <h2>Chòm sao nổi tiếng</h2>
+        <p class="panel-note">Chọn một chòm sao để hiển thị trên bầu trời. Bạn vẫn có thể click để thêm sao của riêng mình.</p>
+
+        <label class="field">
+          <span>Chọn chòm sao</span>
+          <select id="constellationSelect" class="select">
+            <option value="">— Tự do (vẽ của bạn) —</option>
+          </select>
+        </label>
+
+        <div class="constellation-info" id="constellationInfo">
+          <div class="constellation-name" id="constellationName">Chế độ tự do</div>
+          <div class="constellation-meta" id="constellationMeta">Tự tạo chòm sao của riêng bạn</div>
+          <p class="constellation-desc" id="constellationDesc">Click lên bầu trời để thả sao. Chọn một chòm sao nổi tiếng ở trên để xem hình dạng và thông tin.</p>
+          <div class="constellation-meaning-wrap">
+            <div class="meaning-label">Ý nghĩa & điểm nổi bật</div>
+            <p class="constellation-meaning" id="constellationMeaning">Chế độ tự do: bạn có thể tự nối sao và tạo câu chuyện riêng cho chòm sao của mình.</p>
+          </div>
+        </div>
+
+        <div class="panel-actions row">
+          <button id="btnShowConstellation" class="btn">Hiện chòm sao</button>
+          <button id="btnRandomConstellation" class="btn">Ngẫu nhiên</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <h2>Cài đặt</h2>
+        <p class="panel-note">Các cài đặt được lưu vào <code>config.json</code> trong thư mục dự án.</p>
+
+        <label class="field">
+          <span>Tên ứng dụng</span>
+          <input id="titleInput" type="text" maxlength="60" placeholder="Constellation Canvas" />
+        </label>
+
+        <label class="field">
+          <span>Màu sao</span>
+          <div class="color-row">
+            <input id="colorInput" type="color" value="#ffd86b" />
+            <span id="colorValue" class="color-value">#ffd86b</span>
+          </div>
+        </label>
+
+        <label class="field">
+          <span>Số sao tối đa: <strong id="maxStarsValue">120</strong></span>
+          <input id="maxStarsInput" type="range" min="10" max="300" value="120" />
+        </label>
+
+        <label class="field">
+          <span>Khoảng cách nối: <strong id="linkValue">140</strong>px</span>
+          <input id="linkInput" type="range" min="60" max="260" value="140" />
+        </label>
+
+        <div class="divider"></div>
+        <h3 class="section-title">Âm thanh (theme chiêm tinh)</h3>
+        <p class="panel-note small">Nhạc nền là drone vũ trụ tổng hợp bằng Web Audio (lưu trong code). Hiệu ứng dùng asset game miễn phí (Mixkit) lưu trong <code>static/audio/</code>.</p>
+
+        <label class="toggle-row">
+          <input id="bgmToggle" type="checkbox" />
+          <span>Nhạc nền vũ trụ (cosmic drone)</span>
+        </label>
+        <label class="toggle-row">
+          <input id="sfxToggle" type="checkbox" checked />
+          <span>Hiệu ứng đặt sao / bùng nổ chòm sao</span>
+        </label>
+
+        <label class="field">
+          <span>Âm lượng: <strong id="volumeValue">60</strong>%</span>
+          <input id="volumeInput" type="range" min="0" max="100" value="60" />
+        </label>
+
+        <div class="panel-actions">
+          <button id="btnSaveConfig" class="btn btn-primary">Lưu cài đặt vào folder</button>
+        </div>
+        <p id="status" class="status" aria-live="polite"></p>
+
+        <div class="tips">
+          <h3>Mẹo nhỏ</h3>
+          <ul>
+            <li>Giữ chuột và kéo để vẽ một dải sao.</li>
+            <li>Đổi màu rồi thêm sao để tạo chòm sao nhiều tầng.</li>
+            <li>Nhấn “Bùng nổ” để tạo hiệu ứng pháo hoa sao.</li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <span>Chạy local bằng Python stdlib • Mọi tài nguyên & cấu hình nằm trong thư mục này.</span>
+    </footer>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

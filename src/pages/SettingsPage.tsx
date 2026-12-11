@@ -16,14 +16,23 @@ import { AVATAR_PRESETS, presetValue, processAvatarUpload } from '@/lib/avatar';
 import { isOnlineEnabled } from '@/lib/supabase';
 import {
   getAudioSettings,
+  getCurrentPlayingTrackId,
+  getMusicTrackMeta,
   isMusicAutoMuted,
+  MUSIC_CATALOG,
+  nextMusicTrack,
   playSfx,
   resetAudioSettings,
   setMusicAutoMuted,
+  setMusicShuffle,
   setMusicVolume,
+  setSelectedMusicTrack,
   setSfxVolume,
+  subscribeAudioSettings,
   subscribeMusicAutoMuted,
+  subscribeNowPlaying,
   type AudioSettings,
+  type MusicTrackId,
 } from '@/lib/audioAssets';
 import { createProcessedMic, type ProcessedMicHandle } from '@/lib/voice';
 import {
@@ -64,6 +73,7 @@ export function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => tabFromHash(location.hash));
   const [profile, setProfile] = useState<AuthProfile>(getProfile);
   const [audio, setAudio] = useState<AudioSettings>(getAudioSettings);
+  const [nowPlayingId, setNowPlayingId] = useState<MusicTrackId>(getCurrentPlayingTrackId);
   const [voice, setVoice] = useState<VoiceSettings>(getVoiceSettings);
   const [musicMutedByVoice, setMusicMutedByVoice] = useState<boolean>(isMusicAutoMuted);
 
@@ -103,10 +113,14 @@ export function SettingsPage() {
       setVoice(next);
       micHandleRef.current?.updateSettings(next);
     });
+    const unsubscribeAudio = subscribeAudioSettings(setAudio);
+    const unsubscribeNowPlaying = subscribeNowPlaying(setNowPlayingId);
     const unsubscribeMusicMute = subscribeMusicAutoMuted(setMusicMutedByVoice);
     return () => {
       unsubscribe();
       unsubscribeVoice();
+      unsubscribeAudio();
+      unsubscribeNowPlaying();
       unsubscribeMusicMute();
       setMusicAutoMuted('mic-check', false);
       micHandleRef.current?.stop();
@@ -253,6 +267,27 @@ export function SettingsPage() {
   const handleSfxChange = (value: number) => {
     setSfxVolume(value / 100);
     setAudio(getAudioSettings());
+  };
+
+  const handleSelectMusicTrack = (trackId: MusicTrackId) => {
+    setSelectedMusicTrack(trackId);
+    setAudio(getAudioSettings());
+    setNowPlayingId(getCurrentPlayingTrackId());
+    playSfx('switch');
+  };
+
+  const handleToggleShuffle = (enabled: boolean) => {
+    setMusicShuffle(enabled);
+    setAudio(getAudioSettings());
+    setNowPlayingId(getCurrentPlayingTrackId());
+    playSfx('switch');
+  };
+
+  const handleNextTrack = () => {
+    nextMusicTrack();
+    setAudio(getAudioSettings());
+    setNowPlayingId(getCurrentPlayingTrackId());
+    playSfx('switch');
   };
 
   const handleVoicePatch = (patch: Partial<VoiceSettings>) => {
@@ -743,11 +778,84 @@ export function SettingsPage() {
           className="settings-panel-stack"
         >
           <section className="settings-card" aria-labelledby="settings-audio-title">
-            <h2 id="settings-audio-title">🔊 Game Sound</h2>
+            <h2 id="settings-audio-title">🌙 Celestial Music &amp; Game Sound</h2>
             <p className="settings-card-sub">
-              Music plays softly in the hub and switches to the game loop inside a game. Changes apply
-              right away.
+              Default soundtrack follows the starry astrology theme. Pick any track below or turn on
+              Shuffle to drift through the night-sky playlist.
             </p>
+
+            {/* Now Playing + Shuffle / Next controls */}
+            {(() => {
+              const currentMeta = getMusicTrackMeta(nowPlayingId);
+              return (
+                <div className="settings-music-player">
+                  <div className="settings-music-now">
+                    <span className="settings-music-badge" aria-hidden="true">
+                      ✦
+                    </span>
+                    <div className="settings-music-now-info">
+                      <span className="settings-music-now-kicker">
+                        {audio.musicShuffle ? 'Now Playing · Shuffle ON' : 'Now Playing'}
+                      </span>
+                      <strong className="settings-music-now-title">{currentMeta.title}</strong>
+                      <span className="settings-music-now-meta">
+                        {currentMeta.artist} · {currentMeta.duration}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="settings-music-controls">
+                    <button
+                      type="button"
+                      className={`btn settings-music-btn ${audio.musicShuffle ? 'btn-primary' : ''}`}
+                      aria-pressed={audio.musicShuffle}
+                      onClick={() => handleToggleShuffle(!audio.musicShuffle)}
+                    >
+                      🔀 {audio.musicShuffle ? 'Shuffle: On' : 'Shuffle'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn settings-music-btn"
+                      onClick={handleNextTrack}
+                    >
+                      ⏭ Next
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="settings-music-list" role="radiogroup" aria-label="Background music tracks">
+              {MUSIC_CATALOG.map((track) => {
+                const isPlaying = nowPlayingId === track.id;
+                const isPicked = !audio.musicShuffle && audio.musicTrackId === track.id;
+                return (
+                  <button
+                    key={track.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isPlaying || isPicked}
+                    className={`settings-music-track ${isPlaying ? 'settings-music-track-active' : ''}`}
+                    onClick={() => handleSelectMusicTrack(track.id)}
+                  >
+                    <span className="settings-music-track-icon" aria-hidden="true">
+                      {isPlaying ? '♪' : track.theme === 'astrology' ? '✦' : '🎮'}
+                    </span>
+                    <span className="settings-music-track-body">
+                      <span className="settings-music-track-top">
+                        <strong>{track.title}</strong>
+                        <span className="settings-music-track-time">{track.duration}</span>
+                      </span>
+                      <span className="settings-music-track-sub">
+                        {track.mood} · {track.artist}
+                      </span>
+                    </span>
+                    {isPlaying && <span className="settings-music-pill">Playing</span>}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="settings-divider" aria-hidden="true" />
 
             <label className="settings-field">
               <span className="settings-label">
@@ -794,6 +902,7 @@ export function SettingsPage() {
                 onClick={() => {
                   resetAudioSettings();
                   setAudio(getAudioSettings());
+                  setNowPlayingId(getCurrentPlayingTrackId());
                   playSfx('click');
                 }}
               >

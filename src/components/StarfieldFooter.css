@@ -1,0 +1,119 @@
+/* Tiny twinkling starfield strip displayed beneath the games showcase. */
+
+.sky-starfield-band {
+  position: relative;
+  width: 100%;
+  height: 140px;
+  margin-top: 4px;
+  border-radius: var(--radius-lg);
+  background: radial-gradient(
+    ellipse 85% 95% at 50% 55%,
+    rgba(19, 36, 82, 0.34) 0%,
+    rgba(6, 12, 32, 0.16) 62%,
+    transparent 100%
+  );
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.sky-constellation-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.sky-tiny-star {
+  position: absolute;
+  border-radius: 50%;
+  animation-name: sky-tiny-twinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.sky-tiny-star-white {
+  background: #ffffff;
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.85);
+}
+
+.sky-tiny-star-blue {
+  background: #bae6fd;
+  box-shadow: 0 0 6px rgba(125, 211, 252, 0.85);
+}
+
+.sky-tiny-star-ice {
+  background: #e0f2fe;
+  box-shadow: 0 0 6px rgba(186, 230, 253, 0.88);
+}
+
+/* Crisp miniature 4-point star sparkle */
+.sky-sparkle {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  clip-path: polygon(
+    50% 0%,
+    60% 40%,
+    100% 50%,
+    60% 60%,
+    50% 100%,
+    40% 60%,
+    0% 50%,
+    40% 40%
+  );
+  animation-name: sky-sparkle-pulse;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.sky-sparkle-white {
+  background: #f8fafc;
+  filter: drop-shadow(0 0 4px rgba(248, 250, 252, 0.85));
+}
+
+.sky-sparkle-blue {
+  background: #bae6fd;
+  filter: drop-shadow(0 0 4px rgba(125, 211, 252, 0.85));
+}
+
+.sky-sparkle-ice {
+  background: #e0f2fe;
+  filter: drop-shadow(0 0 5px rgba(186, 230, 253, 0.92));
+}
+
+@keyframes sky-tiny-twinkle {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+
+@keyframes sky-sparkle-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translate(-50%, -50%) scale(0.7);
+  }
+  50% {
+    opacity: 0.98;
+    transform: translate(-50%, -50%) scale(1.22);
+  }
+}
+
+@media (max-width: 640px) {
+  .sky-starfield-band {
+    height: 105px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sky-tiny-star,
+  .sky-sparkle {
+    animation: none;
+    opacity: 0.72;
+  }
+}

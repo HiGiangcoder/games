@@ -15,19 +15,22 @@ Sourced from Kenney.nl audio packs (CC0 1.0), mirrored on GitHub via
 - Sci-fi: `explosion`, `laser`, `boom`
 - RPG: `collect`, `metalClick`
 
-## Music
+## Music (`music/`)
 
-- `music/hub-loop.ogg` — soft ambient pad loop generated procedurally for the
-  arcade hub. CC0 1.0, safe to use and redistribute.
-- `music/bg-loop.ogg` — "Battle Theme I (loop)". CC0 1.0, from the OpenGameArt
-  CC0 collection (mirrored via `zuujis-cc0/opengameart-music`).
+Celestial / astrology soundtrack (all verified **CC0 1.0** from OpenGameArt.org,
+loudness-normalized to `-16 LUFS` stereo Ogg Vorbis):
 
-The hub loop plays on the home/hub pages; the game loop starts when a game is
-opened. Both use the volume saved in Settings (stored under
-`orz-games:settings:audio`).
+- `music/sparkling-cosmic-dust.ogg` *(Default)* — "Sparkling Cosmic Dust" by Zane Little Music (`opengameart.org/content/sparkling-cosmic-dust`)
+- `music/moongate.ogg` — "Moongate" by Tsorthan Grove (`opengameart.org/content/moongate`)
+- `music/alone-with-the-stars.ogg` — "Alone with the Stars" by Tsorthan Grove (`opengameart.org/content/alone-with-the-stars`)
+- `music/celestial-peace.ogg` — "The Chamber of Celestial Peace" by Tsorthan Grove (`opengameart.org/content/the-chamber-of-celestial-peace`)
+- `music/mystical-piano.ogg` — "Mystical Piano" by Indieteur (`opengameart.org/content/mystical-piano`)
+- `music/celestial-harmony.ogg` — "Celestial Harmony" by vitalezzz (`opengameart.org/content/celestial-harmony`)
 
-## Replacing assets
+Legacy / optional arcade loops:
 
-Drop a new file with the same name into `sfx/` or `music/`. Paths are defined
-in `src/lib/audioAssets.ts`; adding a new SFX means extending the `SfxName`
-union and `SFX_PATHS` map there.
+- `music/bg-loop.ogg` — "Battle Theme I (loop)", CC0 1.0 (`zuujis-cc0/opengameart-music`)
+- `music/hub-loop.ogg` — soft ambient pad loop generated procedurally (CC0 1.0)
+
+Users can switch tracks or enable **Shuffle** anytime in **Settings → Game Sound**
+(saved under `orz-games:settings:audio`).

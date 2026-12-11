@@ -1,0 +1,131 @@
+/* Large blue-white zodiac star constellations drifting left-to-right BEHIND the hero. */
+
+.zodiac-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  overflow: hidden;
+  user-select: none;
+}
+
+.zodiac-svg-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.zodiac-viewport {
+  width: 100%;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 7%, #000 93%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 7%, #000 93%, transparent 100%);
+}
+
+.zodiac-track {
+  display: flex;
+  align-items: flex-end;
+  width: max-content;
+  will-change: transform;
+  animation: zodiac-scroll-ltr 88s linear infinite;
+}
+
+.zodiac-track-group {
+  display: flex;
+  align-items: flex-end;
+  gap: 36px;
+  padding-right: 36px;
+}
+
+/* Uniform fixed baseline so EVERY zodiac name sits cleanly at the exact same level. */
+.zodiac-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 220px;
+  padding-bottom: 6px;
+  opacity: 0.84;
+}
+
+.zodiac-constellation-svg {
+  display: block;
+  width: 220px;
+  height: 148px;
+  overflow: visible;
+}
+
+.zodiac-star-node {
+  animation: zodiac-star-twinkle 3.6s ease-in-out infinite;
+}
+
+.zodiac-name {
+  display: block;
+  height: 18px;
+  line-height: 18px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(224, 242, 254, 0.88);
+  text-shadow: 0 0 12px rgba(125, 211, 252, 0.55);
+  white-space: nowrap;
+}
+
+/* Move continuously from LEFT to RIGHT */
+@keyframes zodiac-scroll-ltr {
+  0% {
+    transform: translateX(-50%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
+
+@keyframes zodiac-star-twinkle {
+  0%,
+  100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .zodiac-track-group {
+    gap: 20px;
+    padding-right: 20px;
+  }
+
+  .zodiac-item {
+    width: 156px;
+    gap: 6px;
+    opacity: 0.72;
+  }
+
+  .zodiac-constellation-svg {
+    width: 156px;
+    height: 106px;
+  }
+
+  .zodiac-name {
+    font-size: 0.66rem;
+    letter-spacing: 0.12em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zodiac-track {
+    animation: none;
+    transform: translateX(0);
+  }
+
+  .zodiac-star-node {
+    animation: none;
+  }
+}

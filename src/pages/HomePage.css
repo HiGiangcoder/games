@@ -1,15 +1,42 @@
 .home-page {
-  padding: 40px 0 64px;
+  padding-top: 24px;
+  padding-bottom: 32px;
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 28px;
+}
+
+.hero-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 236px;
+  padding: 26px 0 28px;
+  overflow: hidden;
 }
 
 .hero {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-width: 660px;
+  max-width: 640px;
+  text-shadow: 0 2px 18px rgba(4, 8, 23, 0.92);
+}
+
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: -24px -32px;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 78% 72% at 30% 50%,
+    rgba(5, 10, 28, 0.72) 0%,
+    rgba(5, 10, 28, 0.34) 55%,
+    transparent 100%
+  );
 }
 
 .hero-eyebrow {
@@ -19,12 +46,12 @@
   width: fit-content;
   padding: 4px 12px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(56, 189, 248, 0.28);
-  background: rgba(56, 189, 248, 0.08);
-  color: var(--accent-primary);
+  border: 1px solid rgba(252, 211, 77, 0.34);
+  background: rgba(252, 211, 77, 0.09);
+  color: var(--sky-gold);
   font-size: 0.78rem;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
@@ -34,6 +61,10 @@
   font-weight: 800;
   letter-spacing: -0.03em;
   line-height: 1.12;
+  background: linear-gradient(135deg, #ffffff 15%, #e0f2fe 58%, #fde68a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .hero-subtitle {
@@ -61,10 +92,11 @@
   padding: 10px 14px 10px 38px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  background: rgba(17, 24, 39, 0.85);
+  background: rgba(11, 20, 45, 0.78);
+  backdrop-filter: blur(8px);
   color: var(--text-primary);
   font-size: 0.92rem;
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
 
 .search-input::placeholder {
@@ -73,8 +105,9 @@
 
 .search-input:focus {
   outline: none;
-  border-color: var(--accent-primary);
-  background: var(--bg-surface);
+  border-color: rgba(125, 211, 252, 0.65);
+  background: rgba(14, 26, 58, 0.92);
+  box-shadow: 0 0 0 3px rgba(125, 211, 252, 0.14);
 }
 
 .search-icon {
@@ -97,7 +130,8 @@
   padding: 7px 14px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
-  background: rgba(17, 24, 39, 0.72);
+  background: rgba(11, 20, 45, 0.7);
+  backdrop-filter: blur(6px);
   color: var(--text-secondary);
   font-size: 0.85rem;
   font-weight: 500;
@@ -110,9 +144,9 @@
 }
 
 .pill-btn.active {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.55);
-  color: var(--accent-primary);
+  background: linear-gradient(135deg, rgba(125, 211, 252, 0.2), rgba(252, 211, 77, 0.16));
+  border-color: rgba(252, 211, 77, 0.55);
+  color: #fef3c7;
 }
 
 .games-grid {
@@ -131,8 +165,9 @@
   min-height: 220px;
   padding: 24px;
   border-radius: var(--radius-md);
-  border: 1px dashed var(--border-strong);
-  background: rgba(15, 23, 42, 0.35);
+  border: 1px dashed rgba(186, 214, 255, 0.28);
+  background: rgba(10, 19, 44, 0.42);
+  backdrop-filter: blur(6px);
   color: var(--text-muted);
 }
 

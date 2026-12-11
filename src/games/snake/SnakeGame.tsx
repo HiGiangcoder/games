@@ -59,6 +59,7 @@ interface EngineState {
   queues: Direction[][];
   foods: Point[];
   golden: GoldenCore | null;
+  nextGoldenAt: number;
   glitches: GlitchBlock[];
   scores: number[];
   alive: boolean[];
@@ -83,6 +84,7 @@ interface SharedSnapshot {
   snakes: number[][];
   foods: number[];
   goldenFood: number | null;
+  goldenSpawnedAt?: number | null;
   scores: number[];
   alive: boolean[];
   phase: 'playing' | 'over';
@@ -233,7 +235,7 @@ function mulberry32(seed: number): () => number {
 }
 
 // ---------------------------------------------------------------------------
-// Maze + spawning
+// Maze + fair spawning + unified arena tick
 // ---------------------------------------------------------------------------
 
 function buildObstacles(size: number, maze: MazeMode): Set<string> {
@@ -245,9 +247,9 @@ function buildObstacles(size: number, maze: MazeMode): Set<string> {
   if (maze === 'corners') {
     const blocks: Point[] = [
       { x: 3, y: 3 },
-      { x: size - 4, y: 3 },
-      { x: 3, y: size - 4 },
-      { x: size - 4, y: size - 4 },
+      { x: size - 5, y: 3 },
+      { x: 3, y: size - 5 },
+      { x: size - 5, y: size - 5 },
     ];
     for (const block of blocks) {
       for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) add(block.x + dx, block.y + dy);
@@ -257,7 +259,10 @@ function buildObstacles(size: number, maze: MazeMode): Set<string> {
       add(i, half);
       add(half, i);
     }
-    obstacles.delete(keyOf(half, half));
+    for (let d = -1; d <= 1; d++) {
+      obstacles.delete(keyOf(half + d, half));
+      obstacles.delete(keyOf(half, half + d));
+    }
   } else if (maze === 'corridors') {
     const rows = [Math.floor(size * 0.3), half, Math.floor(size * 0.7)];
     for (const y of rows) {
@@ -270,26 +275,37 @@ function buildObstacles(size: number, maze: MazeMode): Set<string> {
   return obstacles;
 }
 
-function createInitialSnake(size: number, index: number, total: number): Point[] {
+function createInitialSnake(size: number, index: number, total: number, maze: MazeMode = 'open'): Point[] {
   const mid = Math.floor(size / 2);
+  const centerBlocked = maze === 'cross' || maze === 'corridors';
   if (total === 1) {
+    if (centerBlocked) {
+      const row = 2;
+      return [
+        { x: 4, y: row },
+        { x: 3, y: row },
+        { x: 2, y: row },
+      ];
+    }
     return [
       { x: mid, y: mid },
       { x: mid - 1, y: mid },
       { x: mid - 2, y: mid },
     ];
   }
+  const row0 = centerBlocked ? 2 : mid;
+  const row1 = centerBlocked ? size - 3 : mid;
   if (index === 0) {
     return [
-      { x: 4, y: mid },
-      { x: 3, y: mid },
-      { x: 2, y: mid },
+      { x: 4, y: row0 },
+      { x: 3, y: row0 },
+      { x: 2, y: row0 },
     ];
   }
   return [
-    { x: size - 5, y: mid },
-    { x: size - 4, y: mid },
-    { x: size - 3, y: mid },
+    { x: size - 5, y: row1 },
+    { x: size - 4, y: row1 },
+    { x: size - 3, y: row1 },
   ];
 }
 
@@ -297,18 +313,56 @@ function initialDirections(total: number): Direction[] {
   return total === 1 ? ['RIGHT'] : ['RIGHT', 'LEFT'];
 }
 
+function wrapPoint(point: Point, size: number, walls: WallsMode): Point | null {
+  if (point.x >= 0 && point.x < size && point.y >= 0 && point.y < size) return point;
+  if (walls !== 'wrap') return null;
+  return {
+    x: ((point.x % size) + size) % size,
+    y: ((point.y % size) + size) % size,
+  };
+}
+
+function gridDistance(a: Point, b: Point, size: number, walls: WallsMode): number {
+  let dx = Math.abs(a.x - b.x);
+  let dy = Math.abs(a.y - b.y);
+  if (walls === 'wrap') {
+    dx = Math.min(dx, size - dx);
+    dy = Math.min(dy, size - dy);
+  }
+  return dx + dy;
+}
+
 function createEngine(config: SnakeConfig, snakeCount: number): EngineState {
   const snakes: Point[][] = [];
-  for (let i = 0; i < snakeCount; i++) snakes.push(createInitialSnake(config.gridSize, i, snakeCount));
+  for (let i = 0; i < snakeCount; i++) {
+    snakes.push(createInitialSnake(config.gridSize, i, snakeCount, config.maze));
+  }
+  const directions = initialDirections(snakeCount);
+  const obstacles = buildObstacles(config.gridSize, config.maze);
+
+  // Always guarantee every snake's spawn body + 4-cell forward runway is obstacle-free.
+  snakes.forEach((snake, index) => {
+    for (const seg of snake) obstacles.delete(keyOf(seg.x, seg.y));
+    const vec = DIR_VECTORS[directions[index]];
+    let cursor = snake[0];
+    for (let step = 1; step <= 4; step++) {
+      const next = wrapPoint({ x: cursor.x + vec.x, y: cursor.y + vec.y }, config.gridSize, config.walls);
+      if (!next) break;
+      obstacles.delete(keyOf(next.x, next.y));
+      cursor = next;
+    }
+  });
+
   return {
     size: config.gridSize,
     walls: config.walls,
-    obstacles: buildObstacles(config.gridSize, config.maze),
+    obstacles,
     snakes,
-    directions: initialDirections(snakeCount),
+    directions,
     queues: Array.from({ length: snakeCount }, () => []),
     foods: [],
     golden: null,
+    nextGoldenAt: 5,
     glitches: [],
     scores: Array.from({ length: snakeCount }, () => 0),
     alive: Array.from({ length: snakeCount }, () => true),
@@ -330,42 +384,151 @@ function occupiedKeys(state: EngineState, exceptSnake?: number): Set<string> {
   return occupied;
 }
 
-function spawnFoodWithRng(
-  state: EngineState,
-  index: number,
-  rand: () => number,
-  avoidNearHead?: Point,
-): Point | null {
+function openNeighborCount(point: Point, state: EngineState, blocked: Set<string>): number {
+  let open = 0;
+  for (const vec of Object.values(DIR_VECTORS)) {
+    const next = wrapPoint({ x: point.x + vec.x, y: point.y + vec.y }, state.size, state.walls);
+    if (next && !blocked.has(keyOf(next.x, next.y))) open++;
+  }
+  return open;
+}
+
+function minHeadDistance(point: Point, state: EngineState): number {
+  let min = Infinity;
+  state.snakes.forEach((snake, index) => {
+    if (!state.alive[index] || snake.length === 0) return;
+    const d = gridDistance(point, snake[0], state.size, state.walls);
+    if (d < min) min = d;
+  });
+  return min;
+}
+
+/**
+ * Append one newly spawned food orb to `state.foods` without disturbing any existing orbs.
+ * In 2-snake arenas, keeps spawns well-spaced from both heads, from the other orb, and out of dead-ends.
+ */
+function spawnFoodCell(state: EngineState, rand: () => number): Point | null {
   const occupied = occupiedKeys(state);
-  const available: Point[] = [];
+  const allFree: Point[] = [];
   for (let y = 0; y < state.size; y++) {
     for (let x = 0; x < state.size; x++) {
-      const key = keyOf(x, y);
-      if (occupied.has(key)) continue;
-      if (avoidNearHead) {
-        const head = state.snakes[avoidNearHead === state.snakes[1]?.[0] ? 1 : 0]?.[0];
-        if (head && Math.abs(head.x - x) + Math.abs(head.y - y) < 4) continue;
-      }
-      available.push({ x, y });
+      if (!occupied.has(keyOf(x, y))) allFree.push({ x, y });
     }
   }
-  if (available.length === 0) return null;
-  const point = available[Math.floor(rand() * available.length)];
-  state.foods[index] = point;
+  if (allFree.length === 0) return null;
+
+  const isDuel = state.snakes.length > 1;
+  let pool = allFree;
+
+  if (isDuel) {
+    const minFoodDist = (p: Point) =>
+      state.foods.length === 0
+        ? Infinity
+        : Math.min(...state.foods.map((f) => gridDistance(p, f, state.size, state.walls)));
+
+    const tier1 = allFree.filter(
+      (p) =>
+        minHeadDistance(p, state) >= 3 &&
+        minFoodDist(p) >= 4 &&
+        openNeighborCount(p, state, state.obstacles) >= 2,
+    );
+    const tier2 =
+      tier1.length > 0
+        ? tier1
+        : allFree.filter((p) => minHeadDistance(p, state) >= 3 && minFoodDist(p) >= 2);
+    const tier3 =
+      tier2.length > 0 ? tier2 : allFree.filter((p) => minHeadDistance(p, state) >= 2);
+    pool = tier3.length > 0 ? tier3 : allFree;
+  } else {
+    const preferred = allFree.filter(
+      (p) => minHeadDistance(p, state) >= 2 && openNeighborCount(p, state, state.obstacles) >= 2,
+    );
+    pool = preferred.length > 0 ? preferred : allFree;
+  }
+
+  const point = pool[Math.floor(rand() * pool.length)];
+  state.foods.push(point);
   return point;
+}
+
+/** Spawn initial orbs at round start (1 for Solo; 2 mirror-symmetric fair orbs for 2-snake arenas). */
+function spawnInitialFoods(state: EngineState, rand: () => number): void {
+  state.foods = [];
+  if (state.snakes.length <= 1) {
+    spawnFoodCell(state, rand);
+    return;
+  }
+
+  const occupied = occupiedKeys(state);
+  const pairs: [Point, Point][] = [];
+  for (let y = 0; y < state.size; y++) {
+    for (let x = 0; x < state.size; x++) {
+      const mx = state.size - 1 - x;
+      const my = state.size - 1 - y;
+      // Avoid counting each unordered pair twice (and skip center self-mirror).
+      if (y > my || (y === my && x >= mx)) continue;
+      if (occupied.has(keyOf(x, y)) || occupied.has(keyOf(mx, my))) continue;
+      const p: Point = { x, y };
+      const m: Point = { x: mx, y: my };
+      if (gridDistance(p, m, state.size, state.walls) < 4) continue;
+      if (minHeadDistance(p, state) < 3 || minHeadDistance(m, state) < 3) continue;
+      if (
+        openNeighborCount(p, state, state.obstacles) < 2 ||
+        openNeighborCount(m, state, state.obstacles) < 2
+      ) {
+        continue;
+      }
+      pairs.push([p, m]);
+    }
+  }
+
+  if (pairs.length > 0) {
+    const [p, m] = pairs[Math.floor(rand() * pairs.length)];
+    state.foods = [p, m];
+    return;
+  }
+
+  spawnFoodCell(state, rand);
+  spawnFoodCell(state, rand);
+}
+
+function replenishFoods(state: EngineState, rand: () => number, targetCount: number): void {
+  while (state.foods.length < targetCount) {
+    if (!spawnFoodCell(state, rand)) break;
+  }
 }
 
 function spawnGolden(state: EngineState, rand: () => number): boolean {
   const occupied = occupiedKeys(state);
-  const available: Point[] = [];
+  const allFree: Point[] = [];
   for (let y = 0; y < state.size; y++) {
     for (let x = 0; x < state.size; x++) {
-      if (!occupied.has(keyOf(x, y))) available.push({ x, y });
+      if (!occupied.has(keyOf(x, y))) allFree.push({ x, y });
     }
   }
-  if (available.length === 0) return false;
+  if (allFree.length === 0) return false;
+
+  let pool = allFree;
+  if (state.snakes.length > 1) {
+    const low = Math.floor(state.size * 0.2);
+    const high = Math.ceil(state.size * 0.8) - 1;
+    const centerSafe = allFree.filter(
+      (p) =>
+        p.x >= low &&
+        p.x <= high &&
+        p.y >= low &&
+        p.y <= high &&
+        minHeadDistance(p, state) >= 3,
+    );
+    const anySafe =
+      centerSafe.length > 0
+        ? centerSafe
+        : allFree.filter((p) => minHeadDistance(p, state) >= 3);
+    pool = anySafe.length > 0 ? anySafe : allFree;
+  }
+
   state.golden = {
-    point: available[Math.floor(rand() * available.length)],
+    point: pool[Math.floor(rand() * pool.length)],
     spawnedAt: Date.now(),
   };
   return true;
@@ -379,7 +542,7 @@ function spawnGlitches(state: EngineState, targetSnakeIndex: number, rand: () =>
     for (let x = 0; x < state.size; x++) {
       const key = keyOf(x, y);
       if (occupied.has(key)) continue;
-      if (head && Math.abs(head.x - x) + Math.abs(head.y - y) < 4) continue;
+      if (head && gridDistance(head, { x, y }, state.size, state.walls) < 4) continue;
       available.push({ x, y });
     }
   }
@@ -403,13 +566,202 @@ function shuffledCopy<T>(items: readonly T[], rand: () => number): T[] {
   return out;
 }
 
-function wrapPoint(point: Point, size: number, walls: WallsMode): Point | null {
-  if (point.x >= 0 && point.x < size && point.y >= 0 && point.y < size) return point;
-  if (walls !== 'wrap') return null;
-  return {
-    x: ((point.x % size) + size) % size,
-    y: ((point.y % size) + size) % size,
+interface ArenaTickOutcome {
+  prevSnakes: Point[][];
+  dead: boolean[];
+  deadReasons: string[];
+  ateFood: boolean[];
+  ateGolden: boolean[];
+}
+
+/**
+ * Advance a 1-snake or 2-snake arena by one logic tick.
+ * Advances ALL surviving snakes BEFORE removing eaten orbs and replenishing new ones so:
+ *  - Only the exact eaten orb is replaced (never teleporting the other orb or leaving ghosts).
+ *  - Newly spawned orbs never land on top of another snake's new head in the same tick.
+ *  - Golden Core spawns strictly once per 5 regular orbs eaten (never re-spawning infinitely on expiry).
+ */
+function stepArenaTick(
+  state: EngineState,
+  cfg: SnakeConfig,
+  rand: () => number,
+  nowMs: number,
+): ArenaTickOutcome {
+  if (state.golden && nowMs - state.golden.spawnedAt > GOLDEN_LIFETIME_MS) {
+    state.golden = null;
+  }
+  state.glitches = state.glitches.filter(
+    (glitch) => nowMs - (glitch.solidAt - GLITCH_TELEGRAPH_MS) <= GLITCH_LIFETIME_MS,
+  );
+
+  type PlannedMove = {
+    nextHead: Point;
+    eatenFoodIndex: number;
+    willEatGolden: boolean;
   };
+
+  const planned: PlannedMove[] = state.snakes.map((snake, index) => {
+    const queued = state.queues[index].shift();
+    if (queued && queued !== OPPOSITE[state.directions[index]]) {
+      state.directions[index] = queued;
+    }
+    const vector = DIR_VECTORS[state.directions[index]];
+    return {
+      nextHead: { x: snake[0].x + vector.x, y: snake[0].y + vector.y },
+      eatenFoodIndex: -1,
+      willEatGolden: false,
+    };
+  });
+
+  const wrappedHeads: (Point | null)[] = planned.map((move) =>
+    wrapPoint(move.nextHead, state.size, state.walls),
+  );
+  const dead: boolean[] = state.snakes.map(() => false);
+  const deadReasons: string[] = state.snakes.map(() => '');
+  let headSwapResolved = false;
+
+  planned.forEach((move, index) => {
+    const wrapped = wrappedHeads[index];
+    if (!wrapped) {
+      dead[index] = true;
+      deadReasons[index] = 'wall';
+      return;
+    }
+    if (state.obstacles.has(keyOf(wrapped.x, wrapped.y))) {
+      dead[index] = true;
+      deadReasons[index] = 'obstacle';
+      return;
+    }
+    const solidGlitch = state.glitches.some(
+      (glitch) =>
+        glitch.point.x === wrapped.x && glitch.point.y === wrapped.y && nowMs >= glitch.solidAt,
+    );
+    if (solidGlitch) {
+      dead[index] = true;
+      deadReasons[index] = 'glitch';
+      return;
+    }
+    move.eatenFoodIndex = state.foods.findIndex(
+      (food) => food.x === wrapped.x && food.y === wrapped.y,
+    );
+    move.willEatGolden =
+      state.golden !== null &&
+      state.golden.point.x === wrapped.x &&
+      state.golden.point.y === wrapped.y;
+  });
+
+  // Head-on collision (same target cell OR direct face-to-face head swap): longer snake wins.
+  if (wrappedHeads.length === 2 && wrappedHeads[0] && wrappedHeads[1]) {
+    const a = wrappedHeads[0];
+    const b = wrappedHeads[1];
+    const oldHeadA = state.snakes[0][0];
+    const oldHeadB = state.snakes[1][0];
+    const sameTarget = a.x === b.x && a.y === b.y;
+    const swappedHeads =
+      a.x === oldHeadB.x && a.y === oldHeadB.y && b.x === oldHeadA.x && b.y === oldHeadA.y;
+
+    if (sameTarget || swappedHeads) {
+      headSwapResolved = swappedHeads;
+      const lenA = state.snakes[0].length;
+      const lenB = state.snakes[1].length;
+      if (lenA > lenB) {
+        dead[1] = true;
+        deadReasons[1] = 'head-on';
+      } else if (lenB > lenA) {
+        dead[0] = true;
+        deadReasons[0] = 'head-on';
+      } else {
+        dead[0] = true;
+        dead[1] = true;
+        deadReasons[0] = 'head-on draw';
+        deadReasons[1] = 'head-on draw';
+      }
+    }
+  }
+
+  // Body collisions (tails vacate unless that snake is growing on this tick).
+  planned.forEach((move, index) => {
+    const wrapped = wrappedHeads[index];
+    if (!wrapped || dead[index]) return;
+    state.snakes.forEach((snake, otherIndex) => {
+      if (headSwapResolved && otherIndex !== index && dead[otherIndex]) return;
+      const otherMove = planned[otherIndex];
+      const otherGrows =
+        !dead[otherIndex] && (otherMove.eatenFoodIndex >= 0 || otherMove.willEatGolden);
+      const selfGrows = move.eatenFoodIndex >= 0 || move.willEatGolden;
+      const body =
+        otherIndex === index
+          ? selfGrows
+            ? snake
+            : snake.slice(0, -1)
+          : otherGrows
+            ? snake
+            : snake.slice(0, -1);
+      if (body.some((segment) => segment.x === wrapped.x && segment.y === wrapped.y)) {
+        dead[index] = true;
+        deadReasons[index] = otherIndex === index ? 'yourself' : 'opponent';
+      }
+    });
+  });
+
+  const prevSnakes = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
+  const ateFood = state.snakes.map(() => false);
+  const ateGolden = state.snakes.map(() => false);
+  const eatenFoodIndices = new Set<number>();
+
+  // Phase 1: Advance ALL surviving snakes first so new food never spawns onto another snake's new head.
+  state.snakes.forEach((snake, index) => {
+    const wrapped = wrappedHeads[index];
+    if (!wrapped || dead[index]) {
+      state.alive[index] = false;
+      return;
+    }
+    const move = planned[index];
+    const grows = move.eatenFoodIndex >= 0 || move.willEatGolden;
+    state.snakes[index] = [{ ...wrapped }, ...(grows ? snake : snake.slice(0, -1))];
+  });
+
+  // Phase 2: Award points & mark exact eaten orbs for surviving snakes.
+  const mult = SPEED_TABLE[cfg.difficulty].mult;
+  const goldenMult = mult >= 1.5 ? Math.round(mult) : 1;
+
+  state.snakes.forEach((_snake, index) => {
+    if (!state.alive[index]) return;
+    const move = planned[index];
+    if (move.willEatGolden && state.golden) {
+      const remaining = Math.max(0, state.golden.spawnedAt + GOLDEN_LIFETIME_MS - nowMs);
+      const bonus = Math.floor(3 + 5 * (remaining / GOLDEN_LIFETIME_MS));
+      state.scores[index] += bonus * goldenMult;
+      state.golden = null;
+      ateGolden[index] = true;
+    } else if (move.eatenFoodIndex >= 0 && !eatenFoodIndices.has(move.eatenFoodIndex)) {
+      eatenFoodIndices.add(move.eatenFoodIndex);
+      state.scores[index] += pointsForOrb(cfg);
+      state.orbsEaten[index]++;
+      if (nowMs <= state.streakExpiresAt[index]) state.streakCount[index]++;
+      else state.streakCount[index] = 1;
+      state.streakExpiresAt[index] = nowMs + 6000;
+      ateFood[index] = true;
+    }
+  });
+
+  // Phase 3: Remove ONLY the eaten orb(s) and replenish up to target count.
+  if (eatenFoodIndices.size > 0) {
+    state.foods = state.foods.filter((_food, foodIdx) => !eatenFoodIndices.has(foodIdx));
+  }
+  const targetFoods = state.snakes.length > 1 ? 2 : 1;
+  replenishFoods(state, rand, targetFoods);
+
+  // Phase 4: Spawn Golden Core strictly once per 5 regular orbs eaten (never loops on expiry).
+  const totalRegularOrbs = state.orbsEaten.reduce((sum, count) => sum + count, 0);
+  if (totalRegularOrbs >= state.nextGoldenAt) {
+    while (totalRegularOrbs >= state.nextGoldenAt) state.nextGoldenAt += 5;
+    if (cfg.bonusOrb && !state.golden) {
+      spawnGolden(state, rand);
+    }
+  }
+
+  return { prevSnakes, dead, deadReasons, ateFood, ateGolden };
 }
 
 // ---------------------------------------------------------------------------
@@ -506,11 +858,27 @@ function directionToward(from: Point, to: Point, size: number, walls: WallsMode)
   return dx > 0 ? 'RIGHT' : dx < 0 ? 'LEFT' : null;
 }
 
+function chooseAiTarget(state: EngineState, head: Point): Point | null {
+  const candidates: { point: Point; priority: number }[] = state.foods.map((food) => ({
+    point: food,
+    priority: gridDistance(head, food, state.size, state.walls),
+  }));
+  if (state.golden) {
+    candidates.push({
+      point: state.golden.point,
+      priority: gridDistance(head, state.golden.point, state.size, state.walls) - 2,
+    });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.priority - b.priority);
+  return candidates[0].point;
+}
+
 function chooseAiDirection(state: EngineState, snakeIndex: number, level: 'easy' | 'medium' | 'hard'): Direction {
   const snake = state.snakes[snakeIndex];
   const head = snake[0];
   const current = state.directions[snakeIndex];
-  const target = state.foods[0] ?? state.golden?.point ?? null;
+  const target = chooseAiTarget(state, head);
 
   const safeDirections = (Object.keys(DIR_VECTORS) as Direction[]).filter((dir) => {
     if (dir === OPPOSITE[current]) return false;
@@ -566,8 +934,8 @@ function chooseAiDirection(state: EngineState, snakeIndex: number, level: 'easy'
     let score = space;
     if (space < snake.length) score -= 10000;
     if (opponentHead && target) {
-      const myDist = Math.abs(next.x - target.x) + Math.abs(next.y - target.y);
-      const oppDist = Math.abs(opponentHead.x - target.x) + Math.abs(opponentHead.y - target.y);
+      const myDist = gridDistance(next, target, state.size, state.walls);
+      const oppDist = gridDistance(opponentHead, target, state.size, state.walls);
       if (myDist <= oppDist) score += 40;
     }
     if (score > bestScore) {
@@ -903,6 +1271,7 @@ function parseSharedSnapshot(raw: unknown): SharedSnapshot | null {
     snakes,
     foods: Array.isArray(raw.foods) ? raw.foods.filter((value): value is number => typeof value === 'number') : [],
     goldenFood: typeof raw.goldenFood === 'number' ? raw.goldenFood : null,
+    goldenSpawnedAt: typeof raw.goldenSpawnedAt === 'number' ? raw.goldenSpawnedAt : null,
     scores: Array.isArray(raw.scores) ? raw.scores.filter((value): value is number => typeof value === 'number') : [],
     alive: Array.isArray(raw.alive) ? raw.alive.map((value) => value !== false) : [],
     phase: raw.phase === 'over' ? 'over' : 'playing',
@@ -952,27 +1321,174 @@ function useHighScore(config: SnakeConfig) {
   return { best, setBest, key };
 }
 
+function useCountdown() {
+  const [label, setLabel] = useState<string | null>(null);
+  const labelRef = useRef<string | null>(null);
+  const timersRef = useRef<number[]>([]);
+
+  const cancel = useCallback(() => {
+    for (const id of timersRef.current) window.clearTimeout(id);
+    timersRef.current = [];
+    labelRef.current = null;
+    setLabel(null);
+  }, []);
+
+  const start = useCallback(
+    (onGo: () => void) => {
+      cancel();
+      const labels = ['3', '2', '1', 'GO!'];
+      labels.forEach((stepLabel, index) => {
+        const id = window.setTimeout(() => {
+          labelRef.current = stepLabel;
+          setLabel(stepLabel);
+          playSfx(index === labels.length - 1 ? 'start' : 'tick');
+          if (index === labels.length - 1) {
+            const doneId = window.setTimeout(() => {
+              labelRef.current = null;
+              setLabel(null);
+              timersRef.current = [];
+              onGo();
+            }, 340);
+            timersRef.current.push(doneId);
+          }
+        }, index * 600);
+        timersRef.current.push(id);
+      });
+    },
+    [cancel],
+  );
+
+  useEffect(() => cancel, [cancel]);
+
+  return { label, labelRef, start, cancel };
+}
+
 // ---------------------------------------------------------------------------
-// Left-column controls shared by every Snake screen
+// Left-column controls & board HUD shared by every Snake screen
 // ---------------------------------------------------------------------------
 
-function ModeButtons({
+function ModeSwitcher({
   mode,
-  onModeChange,
+  soloVariant,
+  versusKind,
   disabled = false,
+  onModeChange,
+  onSoloVariantChange,
+  onVersusKindChange,
+  hint,
 }: {
   mode: UiMode;
-  onModeChange: (mode: UiMode) => void;
+  soloVariant?: SoloVariant;
+  versusKind?: VersusKind;
   disabled?: boolean;
+  onModeChange: (mode: UiMode) => void;
+  onSoloVariantChange?: (variant: SoloVariant) => void;
+  onVersusKindChange?: (kind: VersusKind) => void;
+  hint: string;
 }) {
   return (
-    <div className="snake-mode-group">
-      <button type="button" className={`btn ${mode === 'solo' ? 'btn-primary' : ''}`} disabled={disabled} onClick={() => onModeChange('solo')}>
-        Solo
-      </button>
-      <button type="button" className={`btn ${mode === '1v1' ? 'btn-primary' : ''}`} disabled={disabled} onClick={() => onModeChange('1v1')}>
-        1v1
-      </button>
+    <div className="snake-mode-card">
+      <div className="snake-seg" role="tablist" aria-label="Game mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'solo'}
+          className={`snake-seg-btn ${mode === 'solo' ? 'snake-seg-active' : ''}`}
+          disabled={disabled}
+          onClick={() => onModeChange('solo')}
+        >
+          Solo
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === '1v1'}
+          className={`snake-seg-btn ${mode === '1v1' ? 'snake-seg-active' : ''}`}
+          disabled={disabled}
+          onClick={() => onModeChange('1v1')}
+        >
+          1v1
+        </button>
+      </div>
+      {mode === 'solo' && soloVariant && onSoloVariantChange && (
+        <div className="snake-subseg" role="tablist" aria-label="Solo sub-mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={soloVariant === 'classic'}
+            className={`snake-subseg-btn ${soloVariant === 'classic' ? 'snake-subseg-active' : ''}`}
+            disabled={disabled}
+            onClick={() => onSoloVariantChange('classic')}
+          >
+            Classic
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={soloVariant === 'vs-ai'}
+            className={`snake-subseg-btn ${soloVariant === 'vs-ai' ? 'snake-subseg-active' : ''}`}
+            disabled={disabled}
+            onClick={() => onSoloVariantChange('vs-ai')}
+          >
+            vs AI
+          </button>
+        </div>
+      )}
+      {mode === '1v1' && versusKind && onVersusKindChange && (
+        <div className="snake-subseg" role="tablist" aria-label="1v1 sub-mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={versusKind === 'local'}
+            className={`snake-subseg-btn ${versusKind === 'local' ? 'snake-subseg-active' : ''}`}
+            disabled={disabled}
+            onClick={() => onVersusKindChange('local')}
+          >
+            Local
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={versusKind === 'online'}
+            className={`snake-subseg-btn ${versusKind === 'online' ? 'snake-subseg-active' : ''}`}
+            disabled={disabled}
+            onClick={() => onVersusKindChange('online')}
+          >
+            Online
+          </button>
+        </div>
+      )}
+      <p className="snake-mode-hint">{hint}</p>
+    </div>
+  );
+}
+
+function ArenaHud({
+  leftLabel,
+  leftScore,
+  rightLabel,
+  rightScore,
+  centerText,
+}: {
+  leftLabel: string;
+  leftScore: number;
+  rightLabel: string;
+  rightScore: number;
+  centerText: string;
+}) {
+  return (
+    <div className="snake-hud" aria-label="Arena scoreboard">
+      <span className="snake-hud-side snake-hud-p1">
+        <span className="snake-hud-dot snake-hud-dot-p1" aria-hidden="true" />
+        <span className="snake-hud-name">{leftLabel}</span>
+        <strong className="snake-hud-score">{leftScore}</strong>
+      </span>
+      <span className="snake-hud-center">{centerText}</span>
+      <span className="snake-hud-side snake-hud-p2">
+        <strong className="snake-hud-score">{rightScore}</strong>
+        <span className="snake-hud-name">{rightLabel}</span>
+        <span className="snake-hud-dot snake-hud-dot-p2" aria-hidden="true" />
+      </span>
     </div>
   );
 }
@@ -982,12 +1498,26 @@ function ClassicPills({
   disabled,
   onChange,
   showGridOptions,
+  defaultOpen = true,
 }: {
   config: SnakeConfig;
   disabled: boolean;
   onChange: (config: SnakeConfig) => void;
   showGridOptions: number[];
+  defaultOpen?: boolean;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const diffLabel =
+    config.difficulty === 'easy'
+      ? 'Easy'
+      : config.difficulty === 'hard'
+        ? 'Hard'
+        : config.difficulty === 'insane'
+          ? 'Insane'
+          : 'Normal';
+  const wallLabel = config.walls === 'wrap' ? 'Wrap' : 'Solid';
+  const summary = `${diffLabel} · ${config.gridSize}×${config.gridSize} · ${wallLabel}`;
+
   const group = (
     label: string,
     options: { value: string; label: string }[],
@@ -1013,52 +1543,67 @@ function ClassicPills({
   );
 
   return (
-    <div className="snake-rules">
-      {group(
-        'Speed',
-        [
-          { value: 'easy', label: 'Easy' },
-          { value: 'normal', label: 'Normal' },
-          { value: 'hard', label: 'Hard' },
-          { value: 'insane', label: 'Insane' },
-        ],
-        config.difficulty,
-        (value) => onChange({ ...config, difficulty: value as Difficulty }),
-      )}
-      {group(
-        'Grid',
-        showGridOptions.map((size) => ({ value: String(size), label: `${size}×${size}` })),
-        String(config.gridSize),
-        (value) => onChange({ ...config, gridSize: Number(value) }),
-      )}
-      {group(
-        'Walls',
-        [
-          { value: 'solid', label: 'Solid' },
-          { value: 'wrap', label: 'Wrap' },
-        ],
-        config.walls,
-        (value) => onChange({ ...config, walls: value as WallsMode }),
-      )}
-      {group(
-        'Maze',
-        [
-          { value: 'open', label: 'Open' },
-          { value: 'corners', label: 'Corners' },
-          { value: 'cross', label: 'Cross' },
-          { value: 'corridors', label: 'Corridors' },
-        ],
-        config.maze,
-        (value) => onChange({ ...config, maze: value as MazeMode }),
-      )}
-      {group(
-        'Golden Core',
-        [
-          { value: 'on', label: 'On' },
-          { value: 'off', label: 'Off' },
-        ],
-        config.bonusOrb ? 'on' : 'off',
-        (value) => onChange({ ...config, bonusOrb: value === 'on' }),
+    <div className="snake-rules-section">
+      <button
+        type="button"
+        className="snake-rules-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="snake-rules-summary">{summary}</span>
+        <span className="snake-rules-caret" aria-hidden="true">
+          {open ? '▴' : '▾'}
+        </span>
+      </button>
+      {open && (
+        <div className="snake-rules">
+          {group(
+            'Speed',
+            [
+              { value: 'easy', label: 'Easy' },
+              { value: 'normal', label: 'Normal' },
+              { value: 'hard', label: 'Hard' },
+              { value: 'insane', label: 'Insane' },
+            ],
+            config.difficulty,
+            (value) => onChange({ ...config, difficulty: value as Difficulty }),
+          )}
+          {group(
+            'Grid',
+            showGridOptions.map((size) => ({ value: String(size), label: `${size}×${size}` })),
+            String(config.gridSize),
+            (value) => onChange({ ...config, gridSize: Number(value) }),
+          )}
+          {group(
+            'Walls',
+            [
+              { value: 'solid', label: 'Solid' },
+              { value: 'wrap', label: 'Wrap' },
+            ],
+            config.walls,
+            (value) => onChange({ ...config, walls: value as WallsMode }),
+          )}
+          {group(
+            'Maze',
+            [
+              { value: 'open', label: 'Open' },
+              { value: 'corners', label: 'Corners' },
+              { value: 'cross', label: 'Cross' },
+              { value: 'corridors', label: 'Corridors' },
+            ],
+            config.maze,
+            (value) => onChange({ ...config, maze: value as MazeMode }),
+          )}
+          {group(
+            'Golden Core',
+            [
+              { value: 'on', label: 'On' },
+              { value: 'off', label: 'Off' },
+            ],
+            config.bonusOrb ? 'on' : 'off',
+            (value) => onChange({ ...config, bonusOrb: value === 'on' }),
+          )}
+        </div>
       )}
     </div>
   );
@@ -1134,9 +1679,9 @@ const SNAKE_COLORS = [
 
 interface SoloProps {
   mode: UiMode;
-  versusKind: VersusKind;
+  variant: SoloVariant;
   onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
+  onVariantChange: (variant: SoloVariant) => void;
   onScoreChange?: (score: number) => void;
   onHighScoreChange?: (best: number) => void;
   onExtraStatsChange?: (stats: GameExtraStat[]) => void;
@@ -1144,20 +1689,19 @@ interface SoloProps {
 
 function SoloGame({
   mode,
-  versusKind,
+  variant,
   onModeChange,
-  onVersusKindChange,
+  onVariantChange,
   onScoreChange,
   onHighScoreChange,
   onExtraStatsChange,
 }: SoloProps) {
-  const [variant, setVariant] = useState<SoloVariant>('classic');
   const [config, setConfig] = useState<SnakeConfig>(defaultConfig);
   const [aiLevel, setAiLevel] = useState<'easy' | 'medium' | 'hard'>('medium');
+  const [aiFormat, setAiFormat] = useState<'bo3' | 'bo5'>('bo3');
   const [phase, setPhase] = useState<EnginePhase>('ready');
-  const [scoreUi, setScoreUi] = useState(0);
+  const [scoresUi, setScoresUi] = useState<[number, number]>([0, 0]);
   const [isNewRecord, setIsNewRecord] = useState(false);
-  const [countdown, setCountdown] = useState<string | null>(null);
   const [roundWins, setRoundWins] = useState<[number, number]>([0, 0]);
   const [roundResult, setRoundResult] = useState<string | null>(null);
 
@@ -1169,17 +1713,22 @@ function SoloGame({
   const configRef = useRef(config);
   const variantRef = useRef(variant);
   const aiLevelRef = useRef(aiLevel);
+  const aiFormatRef = useRef(aiFormat);
   const randRef = useRef<() => number>(mulberry32(Math.floor(Math.random() * 2_000_000_000) + 1));
   const lastTickRef = useRef(0);
   const roundWinsRef = useRef<[number, number]>([0, 0]);
 
+  const countdown = useCountdown();
   const { best, setBest, key: bestKey } = useHighScore(config);
+  const needWins = aiFormat === 'bo5' ? 3 : 2;
+  const matchOver = variant === 'vs-ai' && (roundWins[0] >= needWins || roundWins[1] >= needWins);
 
   useEffect(() => {
     configRef.current = config;
     variantRef.current = variant;
     aiLevelRef.current = aiLevel;
-  }, [aiLevel, config, variant]);
+    aiFormatRef.current = aiFormat;
+  }, [aiFormat, aiLevel, config, variant]);
 
   const syncPhase = useCallback((next: EnginePhase) => {
     phaseRef.current = next;
@@ -1187,74 +1736,83 @@ function SoloGame({
   }, []);
 
   const resetEngine = useCallback(
-    (nextConfig: SnakeConfig, nextVariant: SoloVariant, countdownMs = 0) => {
+    (nextConfig: SnakeConfig, nextVariant: SoloVariant, withCountdown = false) => {
+      countdown.cancel();
+      const clampedConfig =
+        nextVariant === 'vs-ai' && nextConfig.gridSize < 20
+          ? { ...nextConfig, gridSize: 20 }
+          : nextConfig;
       const count = nextVariant === 'classic' ? 1 : 2;
-      const state = createEngine(nextConfig, count);
+      const state = createEngine(clampedConfig, count);
       randRef.current = mulberry32(Math.floor(Math.random() * 2_000_000_000) + 1);
-      for (let i = 0; i < count; i++) spawnFoodWithRng(state, i, randRef.current);
+      spawnInitialFoods(state, randRef.current);
       stateRef.current = state;
       prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
       lastTickRef.current = performance.now();
-      setScoreUi(0);
+      setScoresUi([0, 0]);
       setIsNewRecord(false);
       setRoundResult(null);
       onScoreChange?.(0);
-      if (countdownMs > 0) {
+      if (withCountdown) {
         syncPhase('countdown');
-        const start = Date.now();
-        const labels = ['3', '2', '1', 'GO!'];
-        for (let i = 0; i < labels.length; i++) {
-          window.setTimeout(() => {
-            setCountdown(labels[i]);
-            playSfx(i === labels.length - 1 ? 'start' : 'tick');
-            if (i === labels.length - 1) {
-              window.setTimeout(() => {
-                setCountdown(null);
-                syncPhase('playing');
-                lastTickRef.current = performance.now();
-              }, 350);
-            }
-          }, (start - Date.now()) + i * 650);
-        }
+        countdown.start(() => {
+          syncPhase('playing');
+          lastTickRef.current = performance.now();
+        });
       } else {
         syncPhase('ready');
       }
     },
-    [onScoreChange, syncPhase],
+    [countdown, onScoreChange, syncPhase],
   );
 
   useEffect(() => {
-    resetEngine(config, variant);
+    const clamped = variant === 'vs-ai' && config.gridSize < 20 ? { ...config, gridSize: 20 } : config;
+    if (clamped.gridSize !== config.gridSize) setConfig(clamped);
+    roundWinsRef.current = [0, 0];
+    setRoundWins([0, 0]);
+    resetEngine(clamped, variant, false);
     // Only on mount / variant switch. Config changes go through applyConfig.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [variant]);
 
   const applyConfig = (nextConfig: SnakeConfig) => {
     setConfig(nextConfig);
-    resetEngine(nextConfig, variant);
+    resetEngine(nextConfig, variant, false);
     playSfx('switch');
   };
 
-  const applyVariant = (nextVariant: SoloVariant) => {
-    setVariant(nextVariant);
-    setRoundWins([0, 0]);
-    roundWinsRef.current = [0, 0];
-    resetEngine(config, nextVariant, nextVariant === 'vs-ai' ? 2400 : 0);
-    playSfx('switch');
-  };
-
-  const enqueue = useCallback((dir: Direction) => {
-    const state = stateRef.current;
-    if (!state) return;
-    if (phaseRef.current === 'ready') {
-      if (dir !== OPPOSITE[state.directions[0]]) state.queues[0] = [dir];
-      syncPhase('playing');
-      lastTickRef.current = performance.now();
-      return;
+  const startOrNextRound = useCallback(() => {
+    const cfg = configRef.current;
+    const v = variantRef.current;
+    const need = aiFormatRef.current === 'bo5' ? 3 : 2;
+    const isMatchDone = v === 'vs-ai' && (roundWinsRef.current[0] >= need || roundWinsRef.current[1] >= need);
+    if (isMatchDone) {
+      roundWinsRef.current = [0, 0];
+      setRoundWins([0, 0]);
     }
-    if (phaseRef.current !== 'playing') return;
-    enqueueDirection(state, 0, dir);
-  }, [syncPhase]);
+    resetEngine(cfg, v, v === 'vs-ai');
+  }, [resetEngine]);
+
+  const enqueue = useCallback(
+    (dir: Direction) => {
+      const state = stateRef.current;
+      if (!state) return;
+      if (phaseRef.current === 'ready') {
+        if (variantRef.current === 'vs-ai') {
+          resetEngine(configRef.current, 'vs-ai', true);
+          return;
+        }
+        if (dir !== OPPOSITE[state.directions[0]]) state.queues[0] = [dir];
+        syncPhase('playing');
+        lastTickRef.current = performance.now();
+        return;
+      }
+      if (phaseRef.current !== 'playing') return;
+      enqueueDirection(state, 0, dir);
+    },
+    [resetEngine, syncPhase],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1268,35 +1826,56 @@ function SoloGame({
       if (e.code === 'Space' || e.code === 'KeyP') {
         e.preventDefault();
         if (phaseRef.current === 'playing') syncPhase('paused');
-        else if (phaseRef.current === 'paused' || phaseRef.current === 'ready') {
+        else if (phaseRef.current === 'paused') {
           syncPhase('playing');
           lastTickRef.current = performance.now();
+        } else if (phaseRef.current === 'ready') {
+          if (variantRef.current === 'vs-ai') resetEngine(configRef.current, 'vs-ai', true);
+          else {
+            syncPhase('playing');
+            lastTickRef.current = performance.now();
+          }
         }
         return;
       }
       if (e.code === 'Enter') {
-        if (phaseRef.current === 'ready' || phaseRef.current === 'paused') {
+        if (phaseRef.current === 'ready') {
+          e.preventDefault();
+          if (variantRef.current === 'vs-ai') resetEngine(configRef.current, 'vs-ai', true);
+          else {
+            syncPhase('playing');
+            lastTickRef.current = performance.now();
+          }
+        } else if (phaseRef.current === 'paused') {
           e.preventDefault();
           syncPhase('playing');
           lastTickRef.current = performance.now();
         } else if (phaseRef.current === 'over') {
           e.preventDefault();
-          resetEngine(configRef.current, variantRef.current, variantRef.current === 'vs-ai' ? 2400 : 0);
+          startOrNextRound();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enqueue, resetEngine, syncPhase]);
+  }, [enqueue, resetEngine, startOrNextRound, syncPhase]);
 
   useSwipe(boardWrapRef, enqueue);
 
   useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Length', value: String(stateRef.current?.snakes[0]?.length ?? 3) },
-      { label: 'Speed', value: `${tickMsFor(config, scoreUi)}ms` },
-    ]);
-  }, [config, onExtraStatsChange, scoreUi]);
+    if (variant === 'vs-ai') {
+      onExtraStatsChange?.([
+        { label: 'You', value: String(scoresUi[0]) },
+        { label: 'AI', value: String(scoresUi[1]) },
+        { label: aiFormat.toUpperCase(), value: `${roundWins[0]} — ${roundWins[1]}` },
+      ]);
+    } else {
+      onExtraStatsChange?.([
+        { label: 'Length', value: String(stateRef.current?.snakes[0]?.length ?? 3) },
+        { label: 'Speed', value: `${tickMsFor(config, scoresUi[0])}ms` },
+      ]);
+    }
+  }, [aiFormat, config, onExtraStatsChange, roundWins, scoresUi, variant]);
 
   useEffect(
     () => () => {
@@ -1324,18 +1903,18 @@ function SoloGame({
     };
 
     const finishRound = (state: EngineState, winnerIndex: number | null, reason: string) => {
-      const wins = [...roundWinsRef.current] as [number, number];
-      if (winnerIndex !== null) wins[winnerIndex]++;
-      roundWinsRef.current = wins;
-      setRoundWins(wins);
+      if (variantRef.current === 'vs-ai') {
+        const wins = [...roundWinsRef.current] as [number, number];
+        if (winnerIndex !== null) wins[winnerIndex]++;
+        roundWinsRef.current = wins;
+        setRoundWins(wins);
+      }
       setRoundResult(reason);
       syncPhase('over');
       playSfx(winnerIndex === 0 ? 'win' : winnerIndex === 1 ? 'gameover' : 'bong');
       if (variantRef.current === 'classic') {
         const finalScore = state.scores[0];
-        if (storage.saveHighScore(finalScore)) {
-          // GameShell high score tracks the plain best; per-config best is below.
-        }
+        storage.saveHighScore(finalScore);
         const perConfig = storage.get<number>(bestStorageKey(configRef.current), 0);
         if (finalScore > perConfig) {
           storage.set(bestStorageKey(configRef.current), finalScore);
@@ -1345,160 +1924,56 @@ function SoloGame({
           playSfx('win');
         }
       }
-      if (variantRef.current === 'vs-ai' && (wins[0] >= 2 || wins[1] >= 2)) {
-        roundWinsRef.current = [0, 0];
-        setRoundWins([0, 0]);
-      }
     };
 
     const stepLogic = () => {
       const state = stateRef.current;
       const cfg = configRef.current;
       if (!state) return;
-      const nowMs = Date.now();
-      const rand = randRef.current;
-
-      if (cfg.bonusOrb && !state.golden && state.orbsEaten[0] > 0 && state.orbsEaten[0] % 5 === 0) {
-        spawnGolden(state, rand);
-      }
-      if (state.golden && nowMs - state.golden.spawnedAt > GOLDEN_LIFETIME_MS) state.golden = null;
-      state.glitches = state.glitches.filter((glitch) => nowMs - (glitch.solidAt - GLITCH_TELEGRAPH_MS) <= GLITCH_LIFETIME_MS);
 
       if (variantRef.current === 'vs-ai' && state.snakes.length > 1 && state.alive[1]) {
         const aiDir = chooseAiDirection(state, 1, aiLevelRef.current);
         enqueueDirection(state, 1, aiDir);
       }
 
-      type PlannedMove = { nextHead: Point; willEat: boolean; willEatGolden: boolean };
-      const planned: PlannedMove[] = state.snakes.map((snake, index) => {
-        const queued = state.queues[index].shift();
-        if (queued && queued !== OPPOSITE[state.directions[index]]) state.directions[index] = queued;
-        const vector = DIR_VECTORS[state.directions[index]];
-        return {
-          nextHead: { x: snake[0].x + vector.x, y: snake[0].y + vector.y },
-          willEat: false,
-          willEatGolden: false,
-        };
-      });
+      const outcome = stepArenaTick(state, cfg, randRef.current, Date.now());
+      prevRef.current = outcome.prevSnakes;
 
-      const wrappedHeads: (Point | null)[] = planned.map((move) => wrapPoint(move.nextHead, state.size, state.walls));
-      const dead: boolean[] = state.snakes.map(() => false);
-      const deadReason: string[] = state.snakes.map(() => '');
+      if (outcome.ateGolden.some(Boolean)) playSfx('bong');
+      else if (outcome.ateFood.some(Boolean)) playSfx('collect');
 
-      planned.forEach((move, index) => {
-        const wrapped = wrappedHeads[index];
-        if (!wrapped) {
-          dead[index] = true;
-          deadReason[index] = 'wall';
-          return;
-        }
-        if (state.obstacles.has(keyOf(wrapped.x, wrapped.y))) {
-          dead[index] = true;
-          deadReason[index] = 'obstacle';
-          return;
-        }
-        move.willEat = state.foods.some((food) => food.x === wrapped.x && food.y === wrapped.y);
-        move.willEatGolden = !!state.golden && state.golden.point.x === wrapped.x && state.golden.point.y === wrapped.y;
-        const solidGlitch = state.glitches.some(
-          (glitch) => glitch.point.x === wrapped.x && glitch.point.y === wrapped.y && nowMs >= glitch.solidAt,
-        );
-        if (solidGlitch) {
-          dead[index] = true;
-          deadReason[index] = 'glitch';
-        }
-      });
-
-      // Head-on: longer snake wins.
-      if (wrappedHeads.length === 2 && wrappedHeads[0] && wrappedHeads[1]) {
-        const a = wrappedHeads[0];
-        const b = wrappedHeads[1];
-        if (a.x === b.x && a.y === b.y) {
-          const lenA = state.snakes[0].length;
-          const lenB = state.snakes[1].length;
-          if (lenA > lenB) { dead[1] = true; deadReason[1] = 'head-on'; }
-          else if (lenB > lenA) { dead[0] = true; deadReason[0] = 'head-on'; }
-          else { dead[0] = true; dead[1] = true; deadReason[0] = 'head-on draw'; deadReason[1] = 'head-on draw'; }
+      if (outcome.ateFood.some(Boolean) || outcome.ateGolden.some(Boolean)) {
+        setScoresUi([state.scores[0] ?? 0, state.scores[1] ?? 0]);
+        onScoreChange?.(state.scores[0] ?? 0);
+        if (variantRef.current === 'classic') {
+          const perConfig = storage.get<number>(bestStorageKey(cfg), 0);
+          if (state.scores[0] > perConfig) {
+            storage.set(bestStorageKey(cfg), state.scores[0]);
+            setBest(state.scores[0]);
+          }
         }
       }
-
-      // Body collisions (tails vacate unless eating).
-      planned.forEach((move, index) => {
-        const wrapped = wrappedHeads[index];
-        if (!wrapped || dead[index]) return;
-        state.snakes.forEach((snake, otherIndex) => {
-          const eats = planned[otherIndex].willEat || planned[otherIndex].willEatGolden;
-          const body = otherIndex === index
-            ? (move.willEat || move.willEatGolden ? snake : snake.slice(0, -1))
-            : (eats ? snake : snake.slice(0, -1));
-          if (body.some((segment) => segment.x === wrapped.x && segment.y === wrapped.y)) {
-            dead[index] = true;
-            deadReason[index] = otherIndex === index ? 'yourself' : 'opponent';
-          }
-        });
-      });
-
-      prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
-
-      state.snakes.forEach((snake, index) => {
-        const wrapped = wrappedHeads[index];
-        if (!wrapped || dead[index]) {
-          state.alive[index] = false;
-          return;
-        }
-        const move = planned[index];
-        const nextSnake = [{ ...wrapped }, ...(move.willEat || move.willEatGolden ? snake : snake.slice(0, -1))];
-        state.snakes[index] = nextSnake;
-
-        if (move.willEatGolden && state.golden) {
-          const remaining = Math.max(0, state.golden.spawnedAt + GOLDEN_LIFETIME_MS - nowMs);
-          const bonus = Math.floor(3 + 5 * (remaining / GOLDEN_LIFETIME_MS));
-          state.scores[index] += bonus * (SPEED_TABLE[cfg.difficulty].mult >= 1.5 ? Math.round(SPEED_TABLE[cfg.difficulty].mult) : 1);
-          state.orbsEaten[index]++;
-          state.golden = null;
-          playSfx('bong');
-          if (index === 0) {
-            onScoreChange?.(state.scores[0]);
-            setScoreUi(state.scores[0]);
-          }
-        } else if (move.willEat) {
-          state.scores[index] += pointsForOrb(cfg);
-          state.orbsEaten[index]++;
-          // Speed streak: 3 orbs inside 6s.
-          if (nowMs <= state.streakExpiresAt[index]) state.streakCount[index]++;
-          else state.streakCount[index] = 1;
-          state.streakExpiresAt[index] = nowMs + 6000;
-          spawnFoodWithRng(state, index, rand);
-          playSfx('collect');
-          if (index === 0) {
-            onScoreChange?.(state.scores[0]);
-            setScoreUi(state.scores[0]);
-            const perConfig = storage.get<number>(bestStorageKey(cfg), 0);
-            if (state.scores[0] > perConfig) {
-              storage.set(bestStorageKey(cfg), state.scores[0]);
-              setBest(state.scores[0]);
-            }
-          }
-        }
-        // Replenish the second shared food in vs-AI / arena modes.
-        if (state.snakes.length > 1 && state.foods.length < 2) {
-          spawnFoodWithRng(state, state.foods.length, rand);
-        }
-      });
 
       // Death handling.
       const aliveCount = state.alive.filter(Boolean).length;
       if (variantRef.current === 'classic') {
-        if (dead[0] || state.snakes[0].length >= state.size * state.size) {
+        if (outcome.dead[0] || state.snakes[0].length >= state.size * state.size) {
           playSfx('boom');
-          finishRound(state, null, state.snakes[0].length >= state.size * state.size ? 'Board cleared!' : `Crashed into ${deadReason[0] || 'a wall'}.`);
+          finishRound(
+            state,
+            null,
+            state.snakes[0].length >= state.size * state.size
+              ? 'Board cleared!'
+              : `Crashed into ${outcome.deadReasons[0] || 'a wall'}.`,
+          );
         }
       } else if (aliveCount < state.snakes.length) {
         if (!state.alive[0] && !state.alive[1]) {
-          finishRound(state, null, 'Draw — both snakes crashed.');
+          finishRound(state, null, 'Draw round — both snakes crashed.');
         } else if (!state.alive[0]) {
-          finishRound(state, 1, `Your snake crashed (${deadReason[0]}).`);
+          finishRound(state, 1, `Your snake crashed (${outcome.deadReasons[0]}).`);
         } else {
-          finishRound(state, 0, `Machine snake crashed (${deadReason[1]}).`);
+          finishRound(state, 0, `AI snake crashed (${outcome.deadReasons[1]}).`);
         }
       } else if (state.snakes[0].length >= state.size * state.size) {
         finishRound(state, 0, 'Board cleared!');
@@ -1516,17 +1991,31 @@ function SoloGame({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          const tickMs = tickMsFor(cfg, state.scores[0] ?? 0);
+          const tickMs = tickMsFor(
+            cfg,
+            variantRef.current === 'vs-ai'
+              ? Math.max(state.scores[0] ?? 0, state.scores[1] ?? 0)
+              : (state.scores[0] ?? 0),
+          );
           const nowPerf = performance.now();
-          if (phaseRef.current === 'playing') {
-            if (nowPerf - lastTickRef.current >= tickMs) {
-              stepLogic();
-              lastTickRef.current = nowPerf;
-            }
+          if (phaseRef.current === 'playing' && nowPerf - lastTickRef.current >= tickMs) {
+            stepLogic();
+            lastTickRef.current = nowPerf;
           }
           const elapsed = Math.min(tickMs, Math.max(0, nowPerf - lastTickRef.current));
           const alpha = phaseRef.current === 'playing' ? elapsed / tickMs : 0;
-          drawBoardScene(ctx, width, height, state, prevRef.current, alpha, cfg, SNAKE_COLORS, countdown, Date.now());
+          drawBoardScene(
+            ctx,
+            width,
+            height,
+            state,
+            prevRef.current,
+            alpha,
+            cfg,
+            SNAKE_COLORS,
+            countdown.labelRef.current,
+            Date.now(),
+          );
         }
       }
       raf = window.requestAnimationFrame(loop);
@@ -1537,76 +2026,127 @@ function SoloGame({
       cancelled = true;
       window.cancelAnimationFrame(raf);
     };
-    // countdown changes re-subscribe the loop; harmless and keeps cleanup simple.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [countdown, onScoreChange, setBest]);
+  }, [onScoreChange, setBest]);
 
   const togglePause = () => {
     if (phase === 'playing') syncPhase('paused');
-    else if (phase === 'paused' || phase === 'ready') {
+    else if (phase === 'paused') {
       syncPhase('playing');
       lastTickRef.current = performance.now();
+    } else if (phase === 'ready') {
+      if (variant === 'vs-ai') resetEngine(config, 'vs-ai', true);
+      else {
+        syncPhase('playing');
+        lastTickRef.current = performance.now();
+      }
     }
   };
 
   const snakeLen = stateRef.current?.snakes[0]?.length ?? 3;
-  const speedLevel = Math.min(10, 1 + Math.floor(scoreUi / 4));
+  const speedLevel = Math.min(10, 1 + Math.floor(scoresUi[0] / 4));
+  const aiLabel = aiLevel === 'easy' ? 'Easy' : aiLevel === 'hard' ? 'Hard' : 'Med';
 
   return (
     <div className="snake-root">
       <aside className="snake-left">
-        <ModeButtons mode={mode} onModeChange={onModeChange} />
-        <div className="snake-mode-group">
-          <button type="button" className={`btn ${versusKind === 'online' ? 'btn-primary' : ''}`} onClick={() => onVersusKindChange('online')}>
-            1v1 Online
-          </button>
-          <button type="button" className={`btn ${versusKind === 'local' ? 'btn-primary' : ''}`} onClick={() => onVersusKindChange('local')}>
-            1v1 Local
-          </button>
-        </div>
+        <ModeSwitcher
+          mode={mode}
+          soloVariant={variant}
+          disabled={phase === 'playing' || phase === 'countdown'}
+          onModeChange={onModeChange}
+          onSoloVariantChange={onVariantChange}
+          hint={
+            variant === 'classic'
+              ? 'Endless solo run · beat your personal best.'
+              : '2 snakes on 1 arena · crash loses, longer wins head-on.'
+          }
+        />
+
         <div className="snake-panel">
-          <span className="snake-stat-label">Solo mode</span>
-          <div className="snake-pills">
-            <button type="button" className={`btn snake-pill ${variant === 'classic' ? 'btn-primary' : ''}`} onClick={() => applyVariant('classic')}>
-              Classic Endless
-            </button>
-            <button type="button" className={`btn snake-pill ${variant === 'vs-ai' ? 'btn-primary' : ''}`} onClick={() => applyVariant('vs-ai')}>
-              vs AI · BO3
-            </button>
-          </div>
           {variant === 'vs-ai' && (
-            <div className="snake-pills">
-              {(['easy', 'medium', 'hard'] as const).map((level) => (
-                <button
-                  key={level}
-                  type="button"
-                  className={`btn snake-pill ${aiLevel === level ? 'btn-primary' : ''}`}
-                  onClick={() => {
-                    setAiLevel(level);
-                    playSfx('switch');
-                  }}
-                >
-                  {level === 'easy' ? 'Easy AI' : level === 'medium' ? 'Medium AI' : 'Hard AI'}
-                </button>
-              ))}
+            <div className="snake-rules snake-mode-extras">
+              <div className="snake-pill-row">
+                <span className="snake-pill-label">AI Skill</span>
+                <span className="snake-pills">
+                  {(['easy', 'medium', 'hard'] as const).map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      className={`btn snake-pill ${aiLevel === level ? 'btn-primary' : ''}`}
+                      disabled={phase === 'playing' || phase === 'countdown'}
+                      onClick={() => {
+                        setAiLevel(level);
+                        playSfx('switch');
+                      }}
+                    >
+                      {level === 'easy' ? 'Easy' : level === 'medium' ? 'Medium' : 'Hard'}
+                    </button>
+                  ))}
+                </span>
+              </div>
+              <div className="snake-pill-row">
+                <span className="snake-pill-label">Match</span>
+                <span className="snake-pills">
+                  {(['bo3', 'bo5'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      className={`btn snake-pill ${aiFormat === fmt ? 'btn-primary' : ''}`}
+                      disabled={phase === 'playing' || phase === 'countdown'}
+                      onClick={() => {
+                        setAiFormat(fmt);
+                        roundWinsRef.current = [0, 0];
+                        setRoundWins([0, 0]);
+                        resetEngine(config, 'vs-ai', false);
+                        playSfx('switch');
+                      }}
+                    >
+                      {fmt.toUpperCase()}
+                    </button>
+                  ))}
+                </span>
+              </div>
             </div>
           )}
-          <ClassicPills config={config} disabled={phase === 'playing'} onChange={applyConfig} showGridOptions={variant === 'classic' ? [15, 20, 26] : [20, 26]} />
+
+          <ClassicPills
+            config={config}
+            disabled={phase === 'playing' || phase === 'countdown'}
+            onChange={applyConfig}
+            showGridOptions={variant === 'classic' ? [15, 20, 26] : [20, 26]}
+          />
         </div>
+
         <div className="snake-panel">
           <span className="snake-stat-label">Status</span>
           <span className="snake-stat-value">
-            {phase === 'ready' ? 'Ready' : phase === 'countdown' ? 'Get ready…' : phase === 'paused' ? 'Paused' : phase === 'over' ? (roundResult ?? 'Game over') : variant === 'vs-ai' ? `You ${roundWins[0]} — ${roundWins[1]} Machine` : 'Playing'}
+            {phase === 'ready'
+              ? 'Ready'
+              : phase === 'countdown'
+                ? 'Get ready…'
+                : phase === 'paused'
+                  ? 'Paused'
+                  : phase === 'over'
+                    ? matchOver
+                      ? roundWins[0] > roundWins[1]
+                        ? `You win ${roundWins[0]}–${roundWins[1]}!`
+                        : `AI wins ${roundWins[1]}–${roundWins[0]}`
+                      : (roundResult ?? 'Game over')
+                    : variant === 'vs-ai'
+                      ? `Round ${roundWins[0]} — ${roundWins[1]}`
+                      : 'Playing'}
           </span>
           <p className="snake-detail">
-            Length {snakeLen} · Speed Lv.{speedLevel} · Best {best}
-            {variant === 'vs-ai' ? ` · Score ${stateRef.current?.scores.join(' — ') ?? '0 — 0'}` : ''}
+            {variant === 'classic'
+              ? `Length ${snakeLen} · Speed Lv.${speedLevel} · Best ${best}`
+              : `You ${scoresUi[0]} — ${scoresUi[1]} AI (${aiLabel}) · ${aiFormat.toUpperCase()}`}
           </p>
           {isNewRecord && <span className="snake-badge">★ New Personal Best</span>}
           <div className="snake-actions">
             {phase === 'ready' && (
-              <button type="button" className="btn btn-primary" onClick={() => { syncPhase('playing'); lastTickRef.current = performance.now(); }}>
-                Start
+              <button type="button" className="btn btn-primary" onClick={togglePause}>
+                {variant === 'vs-ai' ? 'Start Duel' : 'Start'}
               </button>
             )}
             {phase === 'paused' && (
@@ -1620,11 +2160,19 @@ function SoloGame({
               </button>
             )}
             {phase === 'over' && (
-              <button type="button" className="btn btn-primary" onClick={() => resetEngine(config, variant, variant === 'vs-ai' ? 2400 : 0)}>
-                Play Again
+              <button type="button" className="btn btn-primary" onClick={startOrNextRound}>
+                {variant === 'vs-ai' ? (matchOver ? 'New Match' : 'Next Round') : 'Play Again'}
               </button>
             )}
-            <button type="button" className="btn" onClick={() => resetEngine(config, variant)}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                roundWinsRef.current = [0, 0];
+                setRoundWins([0, 0]);
+                resetEngine(config, variant, false);
+              }}
+            >
               Reset
             </button>
           </div>
@@ -1632,6 +2180,15 @@ function SoloGame({
       </aside>
 
       <div className="snake-play">
+        {variant === 'vs-ai' && (
+          <ArenaHud
+            leftLabel="You"
+            leftScore={scoresUi[0]}
+            rightLabel={`AI (${aiLabel})`}
+            rightScore={scoresUi[1]}
+            centerText={`${aiFormat.toUpperCase()} · ${roundWins[0]} – ${roundWins[1]}`}
+          />
+        )}
         <div className="snake-board-wrap" ref={boardWrapRef}>
           <canvas ref={canvasRef} className="snake-canvas" aria-label="Neon Snake board" />
           {phase === 'paused' && (
@@ -1643,10 +2200,21 @@ function SoloGame({
           {phase === 'over' && (
             <div className="snake-overlay">
               {isNewRecord && <span className="snake-badge">★ New Personal Best</span>}
-              <h2 className="snake-overlay-title">{variant === 'vs-ai' ? (roundWins[0] > roundWins[1] ? 'You win the match!' : 'Match over') : 'Game Over'}</h2>
-              <p className="snake-overlay-sub">{roundResult}</p>
-              <button type="button" className="btn btn-primary" onClick={() => resetEngine(config, variant, variant === 'vs-ai' ? 2400 : 0)}>
-                Play Again
+              <h2 className="snake-overlay-title">
+                {variant === 'vs-ai'
+                  ? matchOver
+                    ? roundWins[0] > roundWins[1]
+                      ? 'You win the match!'
+                      : 'AI wins the match'
+                    : 'Round Over'
+                  : 'Game Over'}
+              </h2>
+              <p className="snake-overlay-sub">
+                {roundResult}
+                {variant === 'vs-ai' ? ` · ${roundWins[0]} – ${roundWins[1]}` : ''}
+              </p>
+              <button type="button" className="btn btn-primary" onClick={startOrNextRound}>
+                {variant === 'vs-ai' ? (matchOver ? 'New Match' : 'Next Round') : 'Play Again'}
               </button>
             </div>
           )}
@@ -1679,12 +2247,11 @@ function LocalGame({
   onExtraStatsChange,
 }: LocalProps) {
   const [config, setConfig] = useState<SnakeConfig>({ ...defaultConfig(), gridSize: 22 });
-  const [formatWins, setFormatWins] = useState<WinCondition>('bo3');
+  const [formatWins, setFormatWins] = useState<'bo3' | 'bo5'>('bo3');
   const [phase, setPhase] = useState<EnginePhase>('ready');
   const [scoreUi, setScoreUi] = useState<[number, number]>([0, 0]);
   const [wins, setWins] = useState<[number, number]>([0, 0]);
   const [roundResult, setRoundResult] = useState<string | null>(null);
-  const [countdown, setCountdown] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const boardWrapRef = useRef<HTMLDivElement | null>(null);
@@ -1697,6 +2264,10 @@ function LocalGame({
   const randRef = useRef<() => number>(mulberry32(Math.floor(Math.random() * 2_000_000_000) + 1));
   const lastTickRef = useRef(0);
 
+  const countdown = useCountdown();
+  const needWins = formatWins === 'bo5' ? 3 : 2;
+  const matchOver = wins[0] >= needWins || wins[1] >= needWins;
+
   useEffect(() => {
     configRef.current = config;
     formatRef.current = formatWins;
@@ -1707,14 +2278,12 @@ function LocalGame({
     setPhase(next);
   }, []);
 
-  const needWins = formatWins === 'bo5' ? 3 : 2;
-
   const resetRound = useCallback(
     (nextConfig: SnakeConfig, startCountdown = true) => {
+      countdown.cancel();
       const state = createEngine(nextConfig, 2);
       randRef.current = mulberry32(Math.floor(Math.random() * 2_000_000_000) + 1);
-      spawnFoodWithRng(state, 0, randRef.current);
-      spawnFoodWithRng(state, 1, randRef.current);
+      spawnInitialFoods(state, randRef.current);
       stateRef.current = state;
       prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
       lastTickRef.current = performance.now();
@@ -1723,25 +2292,15 @@ function LocalGame({
       setRoundResult(null);
       if (startCountdown) {
         syncPhase('countdown');
-        const labels = ['3', '2', '1', 'GO!'];
-        labels.forEach((label, index) => {
-          window.setTimeout(() => {
-            setCountdown(label);
-            playSfx(index === labels.length - 1 ? 'start' : 'tick');
-            if (index === labels.length - 1) {
-              window.setTimeout(() => {
-                setCountdown(null);
-                syncPhase('playing');
-                lastTickRef.current = performance.now();
-              }, 350);
-            }
-          }, index * 650);
+        countdown.start(() => {
+          syncPhase('playing');
+          lastTickRef.current = performance.now();
         });
       } else {
         syncPhase('ready');
       }
     },
-    [onScoreChange, syncPhase],
+    [countdown, onScoreChange, syncPhase],
   );
 
   useEffect(() => {
@@ -1756,20 +2315,27 @@ function LocalGame({
     playSfx('switch');
   };
 
+  const startNextOrRematch = useCallback(() => {
+    const need = formatRef.current === 'bo5' ? 3 : 2;
+    if (winsRef.current[0] >= need || winsRef.current[1] >= need) {
+      winsRef.current = [0, 0];
+      setWins([0, 0]);
+    }
+    resetRound(configRef.current, true);
+  }, [resetRound]);
+
   const enqueue = useCallback(
     (snakeIndex: number, dir: Direction) => {
       const state = stateRef.current;
       if (!state) return;
       if (phaseRef.current === 'ready') {
-        if (dir !== OPPOSITE[state.directions[snakeIndex]]) state.queues[snakeIndex] = [dir];
-        syncPhase('countdown');
         resetRound(configRef.current, true);
         return;
       }
       if (phaseRef.current !== 'playing') return;
       enqueueDirection(state, snakeIndex, dir);
     },
-    [resetRound, syncPhase],
+    [resetRound],
   );
 
   useEffect(() => {
@@ -1795,14 +2361,19 @@ function LocalGame({
         }
         return;
       }
-      if (e.code === 'Enter' && phaseRef.current === 'ready') {
-        e.preventDefault();
-        resetRound(configRef.current, true);
+      if (e.code === 'Enter') {
+        if (phaseRef.current === 'ready') {
+          e.preventDefault();
+          resetRound(configRef.current, true);
+        } else if (phaseRef.current === 'over') {
+          e.preventDefault();
+          startNextOrRematch();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enqueue, resetRound, syncPhase]);
+  }, [enqueue, resetRound, startNextOrRematch, syncPhase]);
 
   useSwipe(boardWrapRef, (dir) => enqueue(0, dir));
 
@@ -1810,9 +2381,9 @@ function LocalGame({
     onExtraStatsChange?.([
       { label: 'P1', value: String(scoreUi[0]) },
       { label: 'P2', value: String(scoreUi[1]) },
-      { label: 'Round', value: `${wins[0]} — ${wins[1]}` },
+      { label: formatWins.toUpperCase(), value: `${wins[0]} — ${wins[1]}` },
     ]);
-  }, [onExtraStatsChange, scoreUi, wins]);
+  }, [formatWins, onExtraStatsChange, scoreUi, wins]);
 
   useEffect(
     () => () => {
@@ -1824,7 +2395,7 @@ function LocalGame({
   useEffect(() => {
     let raf = 0;
     let cancelled = false;
-    const finishRound = (state: EngineState, winnerIndex: number | null, reason: string) => {
+    const finishRound = (winnerIndex: number | null, reason: string) => {
       const nextWins = [...winsRef.current] as [number, number];
       if (winnerIndex !== null) nextWins[winnerIndex]++;
       winsRef.current = nextWins;
@@ -1832,7 +2403,6 @@ function LocalGame({
       setRoundResult(reason);
       syncPhase('over');
       playSfx(winnerIndex === null ? 'bong' : 'win');
-      void state;
     };
     const loop = () => {
       if (cancelled) return;
@@ -1856,76 +2426,35 @@ function LocalGame({
           const nowPerf = performance.now();
           if (phaseRef.current === 'playing' && nowPerf - lastTickRef.current >= tickMs) {
             lastTickRef.current = nowPerf;
-            const rand = randRef.current;
-            const now = Date.now();
-            if (cfg.bonusOrb && !state.golden && (state.orbsEaten[0] + state.orbsEaten[1]) > 0 && (state.orbsEaten[0] + state.orbsEaten[1]) % 5 === 0) {
-              spawnGolden(state, rand);
-            }
-            if (state.golden && now - state.golden.spawnedAt > GOLDEN_LIFETIME_MS) state.golden = null;
+            const outcome = stepArenaTick(state, cfg, randRef.current, Date.now());
+            prevRef.current = outcome.prevSnakes;
 
-            type Planned = { nextHead: Point; willEat: boolean; willEatGolden: boolean };
-            const planned: Planned[] = state.snakes.map((snake, index) => {
-              const queued = state.queues[index].shift();
-              if (queued && queued !== OPPOSITE[state.directions[index]]) state.directions[index] = queued;
-              const vector = DIR_VECTORS[state.directions[index]];
-              return { nextHead: { x: snake[0].x + vector.x, y: snake[0].y + vector.y }, willEat: false, willEatGolden: false };
-            });
-            const wrapped = planned.map((move) => wrapPoint(move.nextHead, state.size, state.walls));
-            const dead = [false, false];
-            const reasons = ['', ''];
-            planned.forEach((move, index) => {
-              const head = wrapped[index];
-              if (!head) { dead[index] = true; reasons[index] = 'wall'; return; }
-              if (state.obstacles.has(keyOf(head.x, head.y))) { dead[index] = true; reasons[index] = 'obstacle'; return; }
-              move.willEat = state.foods.some((food) => food.x === head.x && food.y === head.y);
-              move.willEatGolden = !!state.golden && state.golden.point.x === head.x && state.golden.point.y === head.y;
-            });
-            if (wrapped[0] && wrapped[1] && wrapped[0].x === wrapped[1].x && wrapped[0].y === wrapped[1].y) {
-              if (state.snakes[0].length > state.snakes[1].length) { dead[1] = true; reasons[1] = 'head-on'; }
-              else if (state.snakes[1].length > state.snakes[0].length) { dead[0] = true; reasons[0] = 'head-on'; }
-              else { dead[0] = true; dead[1] = true; reasons[0] = 'head-on draw'; reasons[1] = 'head-on draw'; }
+            if (outcome.ateGolden.some(Boolean)) playSfx('bong');
+            else if (outcome.ateFood.some(Boolean)) playSfx('collect');
+
+            if (outcome.ateFood.some(Boolean) || outcome.ateGolden.some(Boolean)) {
+              setScoreUi([state.scores[0], state.scores[1]]);
+              onScoreChange?.(Math.max(state.scores[0], state.scores[1]));
             }
-            planned.forEach((move, index) => {
-              const head = wrapped[index];
-              if (!head || dead[index]) return;
-              state.snakes.forEach((snake, otherIndex) => {
-                const eats = planned[otherIndex].willEat || planned[otherIndex].willEatGolden;
-                const body = otherIndex === index ? (move.willEat || move.willEatGolden ? snake : snake.slice(0, -1)) : (eats ? snake : snake.slice(0, -1));
-                if (body.some((segment) => segment.x === head.x && segment.y === head.y)) {
-                  dead[index] = true;
-                  reasons[index] = otherIndex === index ? 'yourself' : 'opponent';
-                }
-              });
-            });
-            prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
-            state.snakes.forEach((snake, index) => {
-              const head = wrapped[index];
-              if (!head || dead[index]) { state.alive[index] = false; return; }
-              const move = planned[index];
-              state.snakes[index] = [{ ...head }, ...(move.willEat || move.willEatGolden ? snake : snake.slice(0, -1))];
-              if (move.willEatGolden && state.golden) {
-                const remaining = Math.max(0, state.golden.spawnedAt + GOLDEN_LIFETIME_MS - now);
-                state.scores[index] += Math.floor(3 + 5 * (remaining / GOLDEN_LIFETIME_MS));
-                state.orbsEaten[index]++;
-                state.golden = null;
-                playSfx('bong');
-              } else if (move.willEat) {
-                state.scores[index] += pointsForOrb(cfg);
-                state.orbsEaten[index]++;
-                spawnFoodWithRng(state, index, rand);
-                playSfx('collect');
-              }
-              while (state.foods.length < 2) spawnFoodWithRng(state, state.foods.length, rand);
-            });
-            setScoreUi([state.scores[0], state.scores[1]]);
-            onScoreChange?.(Math.max(state.scores[0], state.scores[1]));
-            if (!state.alive[0] && !state.alive[1]) finishRound(state, null, 'Draw round — both crashed.');
-            else if (!state.alive[0]) finishRound(state, 1, `Player 1 crashed (${reasons[0]}).`);
-            else if (!state.alive[1]) finishRound(state, 0, `Player 2 crashed (${reasons[1]}).`);
+
+            if (!state.alive[0] && !state.alive[1]) finishRound(null, 'Draw round — both crashed.');
+            else if (!state.alive[0]) finishRound(1, `Player 1 crashed (${outcome.deadReasons[0]}).`);
+            else if (!state.alive[1]) finishRound(0, `Player 2 crashed (${outcome.deadReasons[1]}).`);
           }
           const tickMsNow = tickMsFor(cfg, Math.max(state.scores[0], state.scores[1]));
           const elapsed = Math.min(tickMsNow, Math.max(0, nowPerf - lastTickRef.current));
-          drawBoardScene(ctx, width, height, state, prevRef.current, phaseRef.current === 'playing' ? elapsed / tickMsNow : 0, cfg, SNAKE_COLORS, countdown, Date.now());
+          drawBoardScene(
+            ctx,
+            width,
+            height,
+            state,
+            prevRef.current,
+            phaseRef.current === 'playing' ? elapsed / tickMsNow : 0,
+            cfg,
+            SNAKE_COLORS,
+            countdown.labelRef.current,
+            Date.now(),
+          );
         }
       }
       raf = window.requestAnimationFrame(loop);
@@ -1935,88 +2464,151 @@ function LocalGame({
       cancelled = true;
       window.cancelAnimationFrame(raf);
     };
-  }, [countdown, onScoreChange]);
-
-  const matchOver = wins[0] >= needWins || wins[1] >= needWins;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onScoreChange]);
 
   return (
     <div className="snake-root">
       <aside className="snake-left">
-        <ModeButtons mode={mode} onModeChange={onModeChange} />
-        <div className="snake-mode-group">
-          <button type="button" className={`btn ${versusKind === 'online' ? 'btn-primary' : ''}`} onClick={() => onVersusKindChange('online')}>
-            1v1 Online
-          </button>
-          <button type="button" className={`btn ${versusKind === 'local' ? 'btn-primary' : ''}`} onClick={() => onVersusKindChange('local')}>
-            1v1 Local
-          </button>
-        </div>
+        <ModeSwitcher
+          mode={mode}
+          versusKind={versusKind}
+          disabled={phase === 'playing' || phase === 'countdown'}
+          onModeChange={onModeChange}
+          onVersusKindChange={onVersusKindChange}
+          hint="2 snakes on 1 keyboard · P1 WASD vs P2 Arrows."
+        />
+
         <div className="snake-panel">
-          <span className="snake-stat-label">Shared arena · same keyboard</span>
-          <div className="snake-pills">
-            <button type="button" className={`btn snake-pill ${formatWins === 'bo3' ? 'btn-primary' : ''}`} onClick={() => { setFormatWins('bo3'); formatRef.current = 'bo3'; }}>
-              BO3
-            </button>
-            <button type="button" className={`btn snake-pill ${formatWins === 'bo5' ? 'btn-primary' : ''}`} onClick={() => { setFormatWins('bo5'); formatRef.current = 'bo5'; }}>
-              BO5
-            </button>
+          <div className="snake-rules snake-mode-extras">
+            <div className="snake-pill-row">
+              <span className="snake-pill-label">Match</span>
+              <span className="snake-pills">
+                {(['bo3', 'bo5'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    className={`btn snake-pill ${formatWins === fmt ? 'btn-primary' : ''}`}
+                    disabled={phase === 'playing' || phase === 'countdown'}
+                    onClick={() => {
+                      setFormatWins(fmt);
+                      formatRef.current = fmt;
+                      winsRef.current = [0, 0];
+                      setWins([0, 0]);
+                      resetRound(config, false);
+                      playSfx('switch');
+                    }}
+                  >
+                    {fmt.toUpperCase()}
+                  </button>
+                ))}
+              </span>
+            </div>
           </div>
-          <ClassicPills config={config} disabled={phase === 'playing'} onChange={applyConfig} showGridOptions={[22, 26]} />
-          <p className="snake-detail">P1 (emerald) uses WASD · P2 (rose) uses arrow keys. Head-on: longer snake wins.</p>
+
+          <ClassicPills
+            config={config}
+            disabled={phase === 'playing' || phase === 'countdown'}
+            onChange={applyConfig}
+            showGridOptions={[22, 26]}
+          />
         </div>
+
         <div className="snake-panel">
           <span className="snake-stat-label">Status</span>
           <span className="snake-stat-value">
-            {phase === 'ready' ? 'Ready — press a key' : phase === 'countdown' ? 'Get ready…' : phase === 'paused' ? 'Paused' : phase === 'over' ? (matchOver ? `${wins[0] > wins[1] ? 'Player 1' : 'Player 2'} wins ${wins[0]}–${wins[1]}!` : (roundResult ?? 'Round over')) : `P1 ${wins[0]} — ${wins[1]} P2`}
+            {phase === 'ready'
+              ? 'Ready — press Start'
+              : phase === 'countdown'
+                ? 'Get ready…'
+                : phase === 'paused'
+                  ? 'Paused'
+                  : phase === 'over'
+                    ? matchOver
+                      ? `${wins[0] > wins[1] ? 'Player 1' : 'Player 2'} wins ${wins[0]}–${wins[1]}!`
+                      : (roundResult ?? 'Round over')
+                    : `P1 ${wins[0]} — ${wins[1]} P2`}
           </span>
+          <p className="snake-detail">Head-on collision: longer snake wins · equal length draws.</p>
           <div className="snake-actions">
+            {phase === 'ready' && (
+              <button type="button" className="btn btn-primary" onClick={() => resetRound(config, true)}>
+                Start Duel
+              </button>
+            )}
             {phase === 'over' && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  if (matchOver) {
-                    winsRef.current = [0, 0];
-                    setWins([0, 0]);
-                  }
-                  resetRound(config, true);
-                }}
-              >
+              <button type="button" className="btn btn-primary" onClick={startNextOrRematch}>
                 {matchOver ? 'New Match' : 'Next Round'}
               </button>
             )}
             {phase === 'playing' && (
-              <button type="button" className="btn" onClick={() => syncPhase('paused')}>Pause</button>
+              <button type="button" className="btn" onClick={() => syncPhase('paused')}>
+                Pause
+              </button>
             )}
             {phase === 'paused' && (
-              <button type="button" className="btn btn-primary" onClick={() => { syncPhase('playing'); lastTickRef.current = performance.now(); }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  syncPhase('playing');
+                  lastTickRef.current = performance.now();
+                }}
+              >
                 Resume
               </button>
             )}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                winsRef.current = [0, 0];
+                setWins([0, 0]);
+                resetRound(config, false);
+              }}
+            >
+              Reset
+            </button>
           </div>
         </div>
       </aside>
+
       <div className="snake-play">
+        <ArenaHud
+          leftLabel="P1 · WASD"
+          leftScore={scoreUi[0]}
+          rightLabel="P2 · Arrows"
+          rightScore={scoreUi[1]}
+          centerText={`${formatWins.toUpperCase()} · ${wins[0]} – ${wins[1]}`}
+        />
         <div className="snake-board-wrap" ref={boardWrapRef}>
           <canvas ref={canvasRef} className="snake-canvas" aria-label="Local 1v1 Snake arena" />
           {phase === 'paused' && (
             <div className="snake-overlay">
               <h2 className="snake-overlay-title">Paused</h2>
-              <button type="button" className="btn btn-primary" onClick={() => { syncPhase('playing'); lastTickRef.current = performance.now(); }}>Resume</button>
-            </div>
-          )}
-          {phase === 'over' && (
-            <div className="snake-overlay">
-              <h2 className="snake-overlay-title">{matchOver ? 'Match Over' : 'Round Over'}</h2>
-              <p className="snake-overlay-sub">{roundResult} · P1 {wins[0]} — {wins[1]} P2</p>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={() => {
-                  if (matchOver) { winsRef.current = [0, 0]; setWins([0, 0]); }
-                  resetRound(config, true);
+                  syncPhase('playing');
+                  lastTickRef.current = performance.now();
                 }}
               >
+                Resume
+              </button>
+            </div>
+          )}
+          {phase === 'over' && (
+            <div className="snake-overlay">
+              <h2 className="snake-overlay-title">
+                {matchOver
+                  ? `${wins[0] > wins[1] ? 'Player 1' : 'Player 2'} wins!`
+                  : 'Round Over'}
+              </h2>
+              <p className="snake-overlay-sub">
+                {roundResult} · P1 {wins[0]} – {wins[1]} P2
+              </p>
+              <button type="button" className="btn btn-primary" onClick={startNextOrRematch}>
                 {matchOver ? 'New Match' : 'Next Round'}
               </button>
             </div>
@@ -2063,6 +2655,7 @@ function OnlineGame({
   const [joinError, setJoinError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [localScore, setLocalScore] = useState(0);
+  const [sharedScoresUi, setSharedScoresUi] = useState<[number, number]>([0, 0]);
   const [localAlive, setLocalAlive] = useState(true);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -2084,13 +2677,13 @@ function OnlineGame({
   const respawnAtRef = useRef<number | null>(null);
   const seqRef = useRef(0);
   const lastTickRef = useRef(0);
-  const countdownRef = useRef<string | null>(null);
-  const [countdownUi, setCountdownUi] = useState<string | null>(null);
   const prevSharedRef = useRef<Point[][]>([]);
   const sharedStateRef = useRef<EngineState | null>(null);
   const guestSeqRef = useRef(0);
   const handledGuestSeqRef = useRef(0);
   const hostTickRef = useRef(0);
+
+  const countdown = useCountdown();
 
   const rules = lobby?.rules ?? rulesPick;
   const running = lobby?.phase === 'running';
@@ -2115,7 +2708,15 @@ function OnlineGame({
         const opponent = otherRole(myRole);
         setOpponentSnap(parsed.players[opponent] ?? null);
       }
-      if (parsed.shared) setSharedSnap(parsed.shared);
+      if (parsed.shared) {
+        setSharedSnap(parsed.shared);
+        const s0 = parsed.shared.scores[0] ?? 0;
+        const s1 = parsed.shared.scores[1] ?? 0;
+        setSharedScoresUi([s0, s1]);
+        if (myRole === 'guest') {
+          setLocalScore(s1);
+        }
+      }
     },
     [claimFirstPlayer],
   );
@@ -2157,55 +2758,47 @@ function OnlineGame({
     return () => unsub();
   }, [matchId, applyMatch]);
 
-  const startLocalRun = useCallback((nextRules: LobbyRules, seed: number) => {
-    seedRef.current = seed;
-    randRef.current = mulberry32(seed);
-    sabotageSentRef.current = 0;
-    streakRef.current = { count: 0, expiresAt: 0 };
-    respawnAtRef.current = null;
-    finishedLocalRef.current = false;
-    startedLocalRef.current = true;
-    seqRef.current = 0;
-    handledGuestSeqRef.current = 0;
-    guestSeqRef.current = 0;
-    hostTickRef.current = 0;
+  const startLocalRun = useCallback(
+    (nextRules: LobbyRules, seed: number) => {
+      countdown.cancel();
+      seedRef.current = seed;
+      randRef.current = mulberry32(seed);
+      sabotageSentRef.current = 0;
+      streakRef.current = { count: 0, expiresAt: 0 };
+      respawnAtRef.current = null;
+      finishedLocalRef.current = false;
+      startedLocalRef.current = true;
+      seqRef.current = 0;
+      handledGuestSeqRef.current = 0;
+      guestSeqRef.current = 0;
+      hostTickRef.current = 0;
 
-    if (nextRules.variant === 'mirror-race') {
-      const state = createEngine(nextRules, 1);
-      spawnFoodWithRng(state, 0, randRef.current);
-      engineRef.current = state;
-      prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
-    } else {
-      const state = createEngine(nextRules, 2);
-      spawnFoodWithRng(state, 0, randRef.current);
-      spawnFoodWithRng(state, 1, randRef.current);
-      sharedStateRef.current = state;
-      engineRef.current = state;
-      prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
-      prevSharedRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
-    }
-    lastTickRef.current = performance.now() + 2400;
-    phaseRef.current = 'countdown';
-    const labels = ['3', '2', '1', 'GO!'];
-    labels.forEach((label, index) => {
-      window.setTimeout(() => {
-        countdownRef.current = label;
-        setCountdownUi(label);
-        playSfx(index === labels.length - 1 ? 'start' : 'tick');
-        if (index === labels.length - 1) {
-          window.setTimeout(() => {
-            countdownRef.current = null;
-            setCountdownUi(null);
-            phaseRef.current = 'playing';
-            lastTickRef.current = performance.now();
-          }, 350);
-        }
-      }, index * 650);
-    });
-    setLocalScore(0);
-    setLocalAlive(true);
-    onScoreChange?.(0);
-  }, [onScoreChange]);
+      if (nextRules.variant === 'mirror-race') {
+        const state = createEngine(nextRules, 1);
+        spawnInitialFoods(state, randRef.current);
+        engineRef.current = state;
+        prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
+      } else {
+        const state = createEngine(nextRules, 2);
+        spawnInitialFoods(state, randRef.current);
+        sharedStateRef.current = state;
+        engineRef.current = state;
+        prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
+        prevSharedRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
+      }
+      lastTickRef.current = performance.now() + 2400;
+      phaseRef.current = 'countdown';
+      countdown.start(() => {
+        phaseRef.current = 'playing';
+        lastTickRef.current = performance.now();
+      });
+      setLocalScore(0);
+      setSharedScoresUi([0, 0]);
+      setLocalAlive(true);
+      onScoreChange?.(0);
+    },
+    [countdown, onScoreChange],
+  );
 
   // Auto-start when both ready.
   useEffect(() => {
@@ -2250,13 +2843,24 @@ function OnlineGame({
 
   const setRulesOnline = useCallback(
     (nextRules: LobbyRules) => {
-      setRulesPick(nextRules);
+      // Keep gridSize aligned with valid choices for each format.
+      const normalized: LobbyRules =
+        nextRules.variant === 'shared-arena'
+          ? {
+              ...nextRules,
+              gridSize: nextRules.gridSize === 26 ? 26 : 22,
+            }
+          : {
+              ...nextRules,
+              gridSize: nextRules.gridSize === 15 || nextRules.gridSize === 26 ? nextRules.gridSize : 20,
+            };
+      setRulesPick(normalized);
       const id = matchIdRef.current;
       if (!id || roleRef.current !== 'host' || lobbyRef.current?.phase !== 'lobby') return;
       void mergeMatchState(id, (state) => {
         const lb = parseLobby(state.lobby, claimFirstPlayer);
         if (lb.phase !== 'lobby') return state;
-        return { ...state, lobby: { ...lb, rules: nextRules, ready: { host: false, guest: false } } };
+        return { ...state, lobby: { ...lb, rules: normalized, ready: { host: false, guest: false } } };
       });
       playSfx('switch');
     },
@@ -2284,14 +2888,24 @@ function OnlineGame({
   }, []);
 
   const publishResult = useCallback(
-    async (winner: Role | 'draw', reason: LobbyState['result'] extends infer R ? (R extends { reason: infer X } ? X : never) : never) => {
+    async (
+      winner: Role | 'draw',
+      reason: LobbyState['result'] extends infer R ? (R extends { reason: infer X } ? X : never) : never,
+    ) => {
       const id = matchIdRef.current;
       if (!id || finishedLocalRef.current) return;
       finishedLocalRef.current = true;
-      const myScore = engineRef.current?.scores[0] ?? localScore;
-      const opponentScore = opponentSnap?.score ?? 0;
-      const hostScore = roleRef.current === 'host' ? myScore : opponentScore;
-      const guestScore = roleRef.current === 'host' ? opponentScore : myScore;
+      let hostScore = 0;
+      let guestScore = 0;
+      if (rulesRef.current.variant === 'shared-arena' && sharedStateRef.current) {
+        hostScore = sharedStateRef.current.scores[0] ?? 0;
+        guestScore = sharedStateRef.current.scores[1] ?? 0;
+      } else {
+        const myScore = engineRef.current?.scores[0] ?? localScore;
+        const opponentScore = opponentSnap?.score ?? 0;
+        hostScore = roleRef.current === 'host' ? myScore : opponentScore;
+        guestScore = roleRef.current === 'host' ? opponentScore : myScore;
+      }
       await mergeMatchState(id, (state) => {
         const lb = parseLobby(state.lobby, claimFirstPlayer);
         if (lb.phase !== 'running') return state;
@@ -2304,7 +2918,6 @@ function OnlineGame({
           },
         };
       });
-      void mergeMatchState;
     },
     [claimFirstPlayer, localScore, opponentSnap],
   );
@@ -2319,28 +2932,25 @@ function OnlineGame({
     [publishResult],
   );
 
-  const enqueueLocal = useCallback(
-    (dir: Direction) => {
-      const state = engineRef.current;
-      const r = roleRef.current;
-      const currentRules = rulesRef.current;
-      if (!state || !r || phaseRef.current !== 'playing') return;
-      if (currentRules.variant === 'mirror-race') {
-        enqueueDirection(state, 0, dir);
-        return;
-      }
-      // Shared arena: host applies both inputs locally; guest sends input.
-      if (r === 'host') {
-        enqueueDirection(state, 0, dir);
-      } else {
-        guestSeqRef.current++;
-        const id = matchIdRef.current;
-        if (!id) return;
-        void mergeMatchState(id, (rawState) => ({ ...rawState, guestInput: { dir, seq: guestSeqRef.current } }));
-      }
-    },
-    [],
-  );
+  const enqueueLocal = useCallback((dir: Direction) => {
+    const state = engineRef.current;
+    const r = roleRef.current;
+    const currentRules = rulesRef.current;
+    if (!state || !r || phaseRef.current !== 'playing') return;
+    if (currentRules.variant === 'mirror-race') {
+      enqueueDirection(state, 0, dir);
+      return;
+    }
+    // Shared arena: host applies both inputs locally; guest sends input.
+    if (r === 'host') {
+      enqueueDirection(state, 0, dir);
+    } else {
+      guestSeqRef.current++;
+      const id = matchIdRef.current;
+      if (!id) return;
+      void mergeMatchState(id, (rawState) => ({ ...rawState, guestInput: { dir, seq: guestSeqRef.current } }));
+    }
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2373,6 +2983,7 @@ function OnlineGame({
         snakes: state.snakes.map((snake) => snake.map((point) => encodePoint(point, state.size))),
         foods: state.foods.map((food) => encodePoint(food, state.size)),
         goldenFood: state.golden ? encodePoint(state.golden.point, state.size) : null,
+        goldenSpawnedAt: state.golden ? state.golden.spawnedAt : null,
         scores: [...state.scores],
         alive: [...state.alive],
         phase: phaseValue,
@@ -2384,7 +2995,6 @@ function OnlineGame({
     const stepMirror = (state: EngineState, nowMs: number) => {
       const cfg = rulesRef.current;
       const rand = randRef.current;
-      if (cfg.bonusOrb && !state.golden && state.orbsEaten[0] > 0 && state.orbsEaten[0] % 5 === 0) spawnGolden(state, rand);
       if (state.golden && nowMs - state.golden.spawnedAt > GOLDEN_LIFETIME_MS) state.golden = null;
       state.glitches = state.glitches.filter((glitch) => nowMs - (glitch.solidAt - GLITCH_TELEGRAPH_MS) <= GLITCH_LIFETIME_MS);
 
@@ -2399,7 +3009,10 @@ function OnlineGame({
 
       let crashed = false;
       if (!next || state.obstacles.has(keyOf(next.x, next.y))) crashed = true;
-      const willEat = !!next && state.foods[0]?.x === next.x && state.foods[0]?.y === next.y;
+      const eatenFoodIndex = next
+        ? state.foods.findIndex((food) => food.x === next.x && food.y === next.y)
+        : -1;
+      const willEat = eatenFoodIndex >= 0;
       const willEatGolden = !!next && state.golden?.point.x === next.x && state.golden?.point.y === next.y;
       if (next && !crashed) {
         const body = willEat || willEatGolden ? snake : snake.slice(0, -1);
@@ -2419,19 +3032,17 @@ function OnlineGame({
           setLocalScore(state.scores[0]);
           onScoreChange?.(state.scores[0]);
           respawnAtRef.current = nowMs + RESPAWN_MS;
-          state.snakes[0] = createInitialSnake(state.size, 0, 1);
+          state.snakes[0] = createInitialSnake(state.size, 0, 1, cfg.maze);
           state.directions[0] = 'RIGHT';
           state.queues[0] = [];
           state.alive[0] = true;
-          spawnFoodWithRng(state, 0, rand);
+          spawnInitialFoods(state, rand);
           playSfx('boom');
           setNotice('Crashed! −5 pts, respawning…');
           return;
         }
-        const opponentScore = opponentSnap?.score ?? 0;
         const iAmHost = myRole === 'host';
         const winner: Role = iAmHost ? 'guest' : 'host';
-        void opponentScore;
         finishMirrorLocal(winner, 'crash');
         return;
       }
@@ -2450,7 +3061,6 @@ function OnlineGame({
         const remaining = Math.max(0, state.golden.spawnedAt + GOLDEN_LIFETIME_MS - nowMs);
         const bonus = Math.floor(3 + 5 * (remaining / GOLDEN_LIFETIME_MS));
         state.scores[0] += bonus * Math.round(SPEED_TABLE[cfg.difficulty].mult);
-        state.orbsEaten[0]++;
         state.golden = null;
         sabotageNow = true;
         playSfx('bong');
@@ -2461,8 +3071,13 @@ function OnlineGame({
         else streakRef.current.count = 1;
         streakRef.current.expiresAt = nowMs + 6000;
         if (streakRef.current.count >= 3) sabotageNow = true;
-        spawnFoodWithRng(state, 0, rand);
+        state.foods.splice(eatenFoodIndex, 1);
+        replenishFoods(state, rand, 1);
         playSfx('collect');
+        if (state.orbsEaten[0] >= state.nextGoldenAt) {
+          while (state.orbsEaten[0] >= state.nextGoldenAt) state.nextGoldenAt += 5;
+          if (cfg.bonusOrb && !state.golden) spawnGolden(state, rand);
+        }
       }
       if (sabotageNow && cfg.sabotage) {
         sabotageSentRef.current++;
@@ -2488,68 +3103,19 @@ function OnlineGame({
 
     const stepSharedHost = (state: EngineState, nowMs: number) => {
       const cfg = rulesRef.current;
-      const rand = randRef.current;
-      if (cfg.bonusOrb && !state.golden && (state.orbsEaten[0] + state.orbsEaten[1]) > 0 && (state.orbsEaten[0] + state.orbsEaten[1]) % 5 === 0) {
-        spawnGolden(state, rand);
+      const outcome = stepArenaTick(state, cfg, randRef.current, nowMs);
+      prevSharedRef.current = outcome.prevSnakes;
+
+      if (outcome.ateGolden.some(Boolean)) playSfx('bong');
+      else if (outcome.ateFood.some(Boolean)) playSfx('collect');
+
+      if (outcome.ateFood.some(Boolean) || outcome.ateGolden.some(Boolean)) {
+        setSharedScoresUi([state.scores[0], state.scores[1]]);
+        const myRole = roleRef.current as Role;
+        const myScore = state.scores[myRole === 'host' ? 0 : 1];
+        setLocalScore(myScore);
+        onScoreChange?.(myScore);
       }
-      if (state.golden && nowMs - state.golden.spawnedAt > GOLDEN_LIFETIME_MS) state.golden = null;
-
-      const queued0 = state.queues[0].shift();
-      if (queued0 && queued0 !== OPPOSITE[state.directions[0]]) state.directions[0] = queued0;
-      const queued1 = state.queues[1].shift();
-      if (queued1 && queued1 !== OPPOSITE[state.directions[1]]) state.directions[1] = queued1;
-
-      type Planned = { nextHead: Point; willEat: boolean; willEatGolden: boolean };
-      const planned: Planned[] = state.snakes.map((snake, index) => {
-        const vector = DIR_VECTORS[state.directions[index]];
-        return { nextHead: { x: snake[0].x + vector.x, y: snake[0].y + vector.y }, willEat: false, willEatGolden: false };
-      });
-      const wrapped = planned.map((move) => wrapPoint(move.nextHead, state.size, state.walls));
-      const dead = [false, false];
-      planned.forEach((move, index) => {
-        const head = wrapped[index];
-        if (!head || state.obstacles.has(keyOf(head.x, head.y))) { dead[index] = true; return; }
-        move.willEat = state.foods.some((food) => food.x === head.x && food.y === head.y);
-        move.willEatGolden = !!state.golden && state.golden.point.x === head.x && state.golden.point.y === head.y;
-      });
-      if (wrapped[0] && wrapped[1] && wrapped[0].x === wrapped[1].x && wrapped[0].y === wrapped[1].y) {
-        if (state.snakes[0].length > state.snakes[1].length) dead[1] = true;
-        else if (state.snakes[1].length > state.snakes[0].length) dead[0] = true;
-        else { dead[0] = true; dead[1] = true; }
-      }
-      planned.forEach((move, index) => {
-        const head = wrapped[index];
-        if (!head || dead[index]) return;
-        state.snakes.forEach((snake, otherIndex) => {
-          const eats = planned[otherIndex].willEat || planned[otherIndex].willEatGolden;
-          const body = otherIndex === index ? (move.willEat || move.willEatGolden ? snake : snake.slice(0, -1)) : (eats ? snake : snake.slice(0, -1));
-          if (body.some((segment) => segment.x === head.x && segment.y === head.y)) dead[index] = true;
-        });
-      });
-      prevSharedRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
-      state.snakes.forEach((snake, index) => {
-        const head = wrapped[index];
-        if (!head || dead[index]) { state.alive[index] = false; return; }
-        const move = planned[index];
-        state.snakes[index] = [{ ...head }, ...(move.willEat || move.willEatGolden ? snake : snake.slice(0, -1))];
-        if (move.willEatGolden && state.golden) {
-          const remaining = Math.max(0, state.golden.spawnedAt + GOLDEN_LIFETIME_MS - nowMs);
-          state.scores[index] += Math.floor(3 + 5 * (remaining / GOLDEN_LIFETIME_MS));
-          state.orbsEaten[index]++;
-          state.golden = null;
-          playSfx('bong');
-        } else if (move.willEat) {
-          state.scores[index] += pointsForOrb(cfg);
-          state.orbsEaten[index]++;
-          spawnFoodWithRng(state, Math.min(index, state.foods.length - 1), rand);
-          playSfx('collect');
-        }
-        while (state.foods.length < 2) spawnFoodWithRng(state, state.foods.length, rand);
-      });
-
-      const myRole = roleRef.current as Role;
-      setLocalScore(state.scores[myRole === 'host' ? 0 : 1]);
-      onScoreChange?.(state.scores[myRole === 'host' ? 0 : 1]);
 
       if (!state.alive[0] || !state.alive[1]) {
         const winner: Role | 'draw' = !state.alive[0] && !state.alive[1] ? 'draw' : !state.alive[0] ? 'guest' : 'host';
@@ -2594,14 +3160,18 @@ function OnlineGame({
                 }
               }
               const elapsed = Math.min(tickMs, Math.max(0, nowPerf - lastTickRef.current));
-              drawBoardScene(ctx, width, height, state, prevRef.current, phaseRef.current === 'playing' ? elapsed / tickMs : 0, currentRules, SNAKE_COLORS, countdownRef.current, nowMs);
-              // Apply incoming sabotage glitches from opponent snapshots.
-              const opp: PlayerSnapshot | null = opponentSnap;
-              if (opp && opp.sabotageSentCount > sabotageSentRef.current) {
-                // Opponent sabotage is represented locally by our own counter
-                // mirror: spawn glitches on OUR board when their count rises.
-                // (Tracked via a dedicated ref below.)
-              }
+              drawBoardScene(
+                ctx,
+                width,
+                height,
+                state,
+                prevRef.current,
+                phaseRef.current === 'playing' ? elapsed / tickMs : 0,
+                currentRules,
+                SNAKE_COLORS,
+                null,
+                nowMs,
+              );
             }
           } else if (isHost) {
             const state = sharedStateRef.current;
@@ -2616,22 +3186,46 @@ function OnlineGame({
                 }
               }
               const elapsed = Math.min(tickMs, Math.max(0, nowPerf - lastTickRef.current));
-              drawBoardScene(ctx, width, height, state, prevSharedRef.current, phaseRef.current === 'playing' ? elapsed / tickMs : 0, currentRules, SNAKE_COLORS, countdownRef.current, nowMs);
+              drawBoardScene(
+                ctx,
+                width,
+                height,
+                state,
+                prevSharedRef.current,
+                phaseRef.current === 'playing' ? elapsed / tickMs : 0,
+                currentRules,
+                SNAKE_COLORS,
+                null,
+                nowMs,
+              );
             }
           } else {
             // Guest shared arena: render latest authoritative snapshot.
             const snap = sharedSnap;
             if (snap && snap.snakes.length > 0) {
               const size = currentRules.gridSize;
+              const decodedSnakes = snap.snakes.map((snake) => snake.map((code) => decodePoint(code, size)));
+              const dir0 =
+                decodedSnakes[0]?.[0] && decodedSnakes[0]?.[1]
+                  ? (directionToward(decodedSnakes[0][1], decodedSnakes[0][0], size, currentRules.walls) ?? 'RIGHT')
+                  : 'RIGHT';
+              const dir1 =
+                decodedSnakes[1]?.[0] && decodedSnakes[1]?.[1]
+                  ? (directionToward(decodedSnakes[1][1], decodedSnakes[1][0], size, currentRules.walls) ?? 'LEFT')
+                  : 'LEFT';
               const displayState: EngineState = {
                 size,
                 walls: currentRules.walls,
                 obstacles: buildObstacles(size, currentRules.maze),
-                snakes: snap.snakes.map((snake) => snake.map((code) => decodePoint(code, size))),
-                directions: ['RIGHT', 'LEFT'],
+                snakes: decodedSnakes,
+                directions: [dir0, dir1],
                 queues: [[], []],
                 foods: snap.foods.map((code) => decodePoint(code, size)),
-                golden: snap.goldenFood !== null && snap.goldenFood !== undefined ? { point: decodePoint(snap.goldenFood, size), spawnedAt: nowMs } : null,
+                golden:
+                  snap.goldenFood !== null && snap.goldenFood !== undefined
+                    ? { point: decodePoint(snap.goldenFood, size), spawnedAt: snap.goldenSpawnedAt ?? nowMs }
+                    : null,
+                nextGoldenAt: 5,
                 glitches: [],
                 scores: snap.scores,
                 alive: snap.alive,
@@ -2639,11 +3233,18 @@ function OnlineGame({
                 streakCount: [0, 0],
                 streakExpiresAt: [0, 0],
               };
-              const myIndex = roleRef.current === 'host' ? 0 : 1;
-              if (displayState.snakes[myIndex]?.[0] && displayState.snakes[0]?.[1]) {
-                displayState.directions[0] = directionToward(displayState.snakes[0][1], displayState.snakes[0][0], size, currentRules.walls) ?? 'RIGHT';
-              }
-              drawBoardScene(ctx, width, height, displayState, prevSharedRef.current, 0, currentRules, SNAKE_COLORS, countdownRef.current, nowMs);
+              drawBoardScene(
+                ctx,
+                width,
+                height,
+                displayState,
+                prevSharedRef.current,
+                0,
+                currentRules,
+                SNAKE_COLORS,
+                null,
+                nowMs,
+              );
               prevSharedRef.current = displayState.snakes.map((snake) => snake.map((p) => ({ ...p })));
               if (snap.phase === 'over' && snap.winner && phaseRef.current !== 'over') {
                 phaseRef.current = 'over';
@@ -2679,6 +3280,7 @@ function OnlineGame({
             queues: [[]],
             foods: opponentSnap.food !== undefined ? [decodePoint(opponentSnap.food, size)] : [],
             golden: opponentSnap.goldenFood !== null && opponentSnap.goldenFood !== undefined ? { point: decodePoint(opponentSnap.goldenFood, size), spawnedAt: Date.now() } : null,
+            nextGoldenAt: 5,
             glitches: [],
             scores: [opponentSnap.score],
             alive: [opponentSnap.alive],
@@ -2698,10 +3300,9 @@ function OnlineGame({
       cancelled = true;
       window.cancelAnimationFrame(raf);
     };
-    // opponentSnap/sharedSnap are read through refs/state at loop time via closure capture;
-    // re-subscribing on snapshot change keeps mini/guest views fresh.
+    // opponentSnap/sharedSnap are read through closure capture; re-subscribing keeps views fresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [countdownUi, opponentSnap, sharedSnap, onScoreChange, publishMirror, finishMirrorLocal]);
+  }, [opponentSnap, sharedSnap, onScoreChange, publishMirror, finishMirrorLocal]);
 
   // Incoming sabotage: opponent snapshot count rises -> spawn telegraphed glitches locally.
   const lastOpponentSabotageRef = useRef(0);
@@ -2747,15 +3348,20 @@ function OnlineGame({
     : null;
   const opponentUserId = matchRow && role ? (role === 'host' ? matchRow.guestUserId : matchRow.hostUserId) : null;
   const elapsedMs = lobby?.startedAt ? Math.max(0, Date.now() - lobby.startedAt) : 0;
-  const timeLeftMs = rules.winCondition === 'time-90' ? Math.max(0, 90_000 - elapsedMs) : rules.winCondition === 'last-standing' ? Math.max(0, 120_000 - elapsedMs) : null;
+  const timeLeftMs =
+    rules.variant === 'mirror-race' && rules.winCondition === 'time-90'
+      ? Math.max(0, 90_000 - elapsedMs)
+      : rules.variant === 'mirror-race' && rules.winCondition === 'last-standing'
+        ? Math.max(0, 120_000 - elapsedMs)
+        : null;
 
   const lobbyStatus = !matchId
     ? 'Share the invite link to open the lobby.'
     : !matchRow?.guestUsername
-      ? 'Waiting for the opponent to join the lobby…'
+      ? 'Waiting for opponent to join…'
       : running
         ? 'Match in progress.'
-        : 'Both players press Ready — the race starts together.';
+        : 'Both players press Ready to start together.';
 
   useEffect(() => {
     if (role) onScoreChange?.(localScore);
@@ -2764,9 +3370,9 @@ function OnlineGame({
   useEffect(() => {
     const elapsed = lobby?.startedAt ? Math.max(0, Date.now() - lobby.startedAt) : 0;
     const timerText =
-      rules.winCondition === 'time-90'
+      rules.variant === 'mirror-race' && rules.winCondition === 'time-90'
         ? `${Math.max(0, Math.ceil((90_000 - elapsed) / 1000))}s`
-        : rules.winCondition === 'last-standing'
+        : rules.variant === 'mirror-race' && rules.winCondition === 'last-standing'
           ? `${Math.max(0, Math.ceil((120_000 - elapsed) / 1000))}s`
           : '—';
     onExtraStatsChange?.([
@@ -2776,7 +3382,7 @@ function OnlineGame({
     if (done && lobby?.result?.winner === role && localScore > 0 && storage.saveHighScore(localScore)) {
       onHighScoreChange?.(localScore);
     }
-  }, [done, lobby, localScore, onExtraStatsChange, onHighScoreChange, role, rules.winCondition, running]);
+  }, [done, lobby, localScore, onExtraStatsChange, onHighScoreChange, role, rules.variant, rules.winCondition, running]);
 
   useEffect(
     () => () => {
@@ -2785,8 +3391,15 @@ function OnlineGame({
     [onExtraStatsChange],
   );
 
+  const rivalLiveScore =
+    rules.variant === 'shared-arena'
+      ? role === 'host'
+        ? sharedScoresUi[1]
+        : sharedScoresUi[0]
+      : (opponentSnap?.score ?? 0);
+
   let statusTitle = '1v1 Online';
-  let statusDetail = 'Create an invite link, or open one, to race a friend.';
+  let statusDetail = 'Invite a friend by username or link to open a lobby.';
   if (joinError) {
     statusTitle = 'Match unavailable';
     statusDetail = joinError;
@@ -2796,7 +3409,10 @@ function OnlineGame({
     statusDetail = `Score ${lobby.result.hostScore} — ${lobby.result.guestScore} · ${lobby.result.reason}.`;
   } else if (running) {
     statusTitle = rules.variant === 'mirror-race' ? 'Mirror Race' : 'Shared Arena';
-    statusDetail = timeLeftMs !== null ? `Time left ${Math.ceil(timeLeftMs / 1000)}s · You ${localScore} — ${opponentSnap?.score ?? 0} rival` : `You ${localScore} — ${opponentSnap?.score ?? 0} rival`;
+    statusDetail =
+      timeLeftMs !== null
+        ? `${Math.ceil(timeLeftMs / 1000)}s left · You ${localScore} — ${rivalLiveScore} rival`
+        : `You ${localScore} — ${rivalLiveScore} rival`;
   } else if (matchId && lobby) {
     statusTitle = 'Lobby';
     statusDetail = lobbyStatus;
@@ -2805,6 +3421,7 @@ function OnlineGame({
   const backToLobby = useCallback(async () => {
     const id = matchIdRef.current;
     if (!id || lobbyRef.current?.phase !== 'done') return;
+    countdown.cancel();
     const fresh = await getMatch(id);
     if (!fresh) return;
     const parsed = readOnlineState(fresh, claimFirstPlayer);
@@ -2828,6 +3445,7 @@ function OnlineGame({
     setOpponentSnap(null);
     setSharedSnap(null);
     setLocalScore(0);
+    setSharedScoresUi([0, 0]);
     setNotice(null);
     playSfx('switch');
     await updateMatchState(id, {
@@ -2835,20 +3453,26 @@ function OnlineGame({
       status: 'playing',
       winnerUserId: null,
     });
-  }, [applyMatch, claimFirstPlayer]);
+  }, [applyMatch, claimFirstPlayer, countdown]);
+
+  const hostLabel = matchRow?.hostUsername ?? 'Host';
+  const guestLabel = matchRow?.guestUsername ?? 'Guest';
 
   return (
     <div className="snake-root">
       <aside className="snake-left">
-        <ModeButtons mode={mode} onModeChange={onModeChange} disabled={Boolean(running)} />
-        <div className="snake-mode-group">
-          <button type="button" className={`btn ${versusKind === 'online' ? 'btn-primary' : ''}`} disabled={Boolean(running)} onClick={() => onVersusKindChange('online')}>
-            1v1 Online
-          </button>
-          <button type="button" className={`btn ${versusKind === 'local' ? 'btn-primary' : ''}`} disabled={Boolean(running)} onClick={() => onVersusKindChange('local')}>
-            1v1 Local
-          </button>
-        </div>
+        <ModeSwitcher
+          mode={mode}
+          versusKind={versusKind}
+          disabled={Boolean(running)}
+          onModeChange={onModeChange}
+          onVersusKindChange={onVersusKindChange}
+          hint={
+            rules.variant === 'shared-arena'
+              ? 'Online duel · 2 snakes on 1 shared arena.'
+              : 'Online race · synced boards with same seed.'
+          }
+        />
 
         {role !== 'guest' && (
           <InvitePanel
@@ -2883,61 +3507,89 @@ function OnlineGame({
               </span>
               <span className={opponentReady ? 'snake-ready-yes' : ''}>{opponentReady ? '✓ Ready' : '…'}</span>
             </div>
-            <p className="snake-detail">
-              Round {lobby.round} · {lobby.firstPlayer === 'host' ? 'Host' : 'Guest'} advantage: none — simultaneous start.
-            </p>
-            <div className="snake-rules">
+
+            <div className="snake-rules snake-mode-extras">
               <div className="snake-pill-row">
-                <span className="snake-pill-label">Format</span>
+                <span className="snake-pill-label">Arena Format</span>
                 <span className="snake-pills">
-                  <button type="button" className={`btn snake-pill ${rulesPick.variant === 'mirror-race' ? 'btn-primary' : ''}`} disabled={role !== 'host' || lobby.phase !== 'lobby'} onClick={() => setRulesOnline({ ...rulesPick, variant: 'mirror-race' })}>
+                  <button
+                    type="button"
+                    className={`btn snake-pill ${rulesPick.variant === 'mirror-race' ? 'btn-primary' : ''}`}
+                    disabled={role !== 'host' || lobby.phase !== 'lobby'}
+                    onClick={() => setRulesOnline({ ...rulesPick, variant: 'mirror-race' })}
+                  >
                     Mirror Race
                   </button>
-                  <button type="button" className={`btn snake-pill ${rulesPick.variant === 'shared-arena' ? 'btn-primary' : ''}`} disabled={role !== 'host' || lobby.phase !== 'lobby'} onClick={() => setRulesOnline({ ...rulesPick, variant: 'shared-arena' })}>
+                  <button
+                    type="button"
+                    className={`btn snake-pill ${rulesPick.variant === 'shared-arena' ? 'btn-primary' : ''}`}
+                    disabled={role !== 'host' || lobby.phase !== 'lobby'}
+                    onClick={() => setRulesOnline({ ...rulesPick, variant: 'shared-arena' })}
+                  >
                     Shared Arena
                   </button>
                 </span>
               </div>
-              <div className="snake-pill-row">
-                <span className="snake-pill-label">Win condition</span>
-                <span className="snake-pills">
-                  {(
-                    [
-                      { value: 'time-90', label: '90s Race' },
-                      { value: 'last-standing', label: 'Last Standing' },
-                      { value: 'first-25', label: 'First to 25' },
-                    ] as { value: WinCondition; label: string }[]
-                  ).map((option) => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      className={`btn snake-pill ${rulesPick.winCondition === option.value ? 'btn-primary' : ''}`}
-                      disabled={role !== 'host' || lobby.phase !== 'lobby' || rulesPick.variant === 'shared-arena'}
-                      onClick={() => setRulesOnline({ ...rulesPick, winCondition: option.value })}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </span>
-              </div>
-              <div className="snake-pill-row">
-                <span className="snake-pill-label">Sabotage (Mirror)</span>
-                <span className="snake-pills">
-                  <button type="button" className={`btn snake-pill ${rulesPick.sabotage ? 'btn-primary' : ''}`} disabled={role !== 'host' || lobby.phase !== 'lobby'} onClick={() => setRulesOnline({ ...rulesPick, sabotage: true })}>
-                    On
-                  </button>
-                  <button type="button" className={`btn snake-pill ${!rulesPick.sabotage ? 'btn-primary' : ''}`} disabled={role !== 'host' || lobby.phase !== 'lobby'} onClick={() => setRulesOnline({ ...rulesPick, sabotage: false })}>
-                    Off
-                  </button>
-                </span>
-              </div>
+
+              {rulesPick.variant === 'mirror-race' ? (
+                <>
+                  <div className="snake-pill-row">
+                    <span className="snake-pill-label">Win Rule</span>
+                    <span className="snake-pills">
+                      {(
+                        [
+                          { value: 'time-90', label: '90s Race' },
+                          { value: 'last-standing', label: 'Survival' },
+                          { value: 'first-25', label: 'First 25' },
+                        ] as { value: WinCondition; label: string }[]
+                      ).map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          className={`btn snake-pill ${rulesPick.winCondition === option.value ? 'btn-primary' : ''}`}
+                          disabled={role !== 'host' || lobby.phase !== 'lobby'}
+                          onClick={() => setRulesOnline({ ...rulesPick, winCondition: option.value })}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </span>
+                  </div>
+                  <div className="snake-pill-row">
+                    <span className="snake-pill-label">Sabotage Blocks</span>
+                    <span className="snake-pills">
+                      <button
+                        type="button"
+                        className={`btn snake-pill ${rulesPick.sabotage ? 'btn-primary' : ''}`}
+                        disabled={role !== 'host' || lobby.phase !== 'lobby'}
+                        onClick={() => setRulesOnline({ ...rulesPick, sabotage: true })}
+                      >
+                        On
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn snake-pill ${!rulesPick.sabotage ? 'btn-primary' : ''}`}
+                        disabled={role !== 'host' || lobby.phase !== 'lobby'}
+                        onClick={() => setRulesOnline({ ...rulesPick, sabotage: false })}
+                      >
+                        Off
+                      </button>
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <p className="snake-detail">Crash loses · Head-on: longer snake wins.</p>
+              )}
             </div>
+
             <ClassicPills
               config={rulesPick}
               disabled={role !== 'host' || lobby.phase !== 'lobby'}
-              onChange={(config) => setRulesOnline({ ...rulesPick, ...config })}
+              onChange={(cfg) => setRulesOnline({ ...rulesPick, ...cfg })}
               showGridOptions={rulesPick.variant === 'shared-arena' ? [22, 26] : [15, 20, 26]}
+              defaultOpen={false}
             />
+
             <button
               type="button"
               className={`btn ${myReady ? 'btn-primary' : ''}`}
@@ -2963,17 +3615,25 @@ function OnlineGame({
               Back to Lobby
             </button>
           )}
-          {done && <p className="snake-detail">Next round starts with the other player seeded first.</p>}
         </div>
       </aside>
 
       <div className="snake-play">
+        {rules.variant === 'shared-arena' && (running || done) && (
+          <ArenaHud
+            leftLabel={role === 'host' ? `${hostLabel} (you)` : hostLabel}
+            leftScore={sharedScoresUi[0]}
+            rightLabel={role === 'guest' ? `${guestLabel} (you)` : guestLabel}
+            rightScore={sharedScoresUi[1]}
+            centerText={`Round ${lobby?.round ?? 1}`}
+          />
+        )}
         <div className="snake-battle">
           <div className="snake-board-wrap" ref={boardWrapRef}>
             <canvas ref={canvasRef} className="snake-canvas" aria-label="Neon Snake online arena" />
-            {countdownUi && (
+            {countdown.label && (
               <div className="snake-overlay snake-overlay-countdown">
-                <span className="snake-countdown">{countdownUi}</span>
+                <span className="snake-countdown">{countdown.label}</span>
               </div>
             )}
           </div>
@@ -3022,7 +3682,11 @@ export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraSta
     const { matchId, mode: urlMode } = parseMatchParams();
     return matchId && urlMode === 'online' ? '1v1' : 'solo';
   });
-  const [versusKind, setVersusKind] = useState<VersusKind>('online');
+  const [soloVariant, setSoloVariant] = useState<SoloVariant>('classic');
+  const [versusKind, setVersusKind] = useState<VersusKind>(() => {
+    const { matchId, mode: urlMode } = parseMatchParams();
+    return matchId && urlMode === 'online' ? 'online' : 'local';
+  });
   const [firstPlayer, setFirstPlayer] = useState<Role>(() => nextSnakeFirstPlayer);
   const starterSettledRef = useRef(false);
 
@@ -3037,11 +3701,19 @@ export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraSta
   }, []);
 
   const handleModeChange = (next: UiMode) => {
+    if (next === mode) return;
     setMode(next);
     playSfx('switch');
   };
 
+  const handleSoloVariantChange = (next: SoloVariant) => {
+    if (next === soloVariant) return;
+    setSoloVariant(next);
+    playSfx('switch');
+  };
+
   const handleVersusKindChange = (kind: VersusKind) => {
+    if (kind === versusKind && mode === '1v1') return;
     setVersusKind(kind);
     setMode('1v1');
     playSfx('switch');
@@ -3051,9 +3723,9 @@ export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraSta
     return (
       <SoloGame
         mode={mode}
-        versusKind={versusKind}
+        variant={soloVariant}
         onModeChange={handleModeChange}
-        onVersusKindChange={handleVersusKindChange}
+        onVariantChange={handleSoloVariantChange}
         onScoreChange={onScoreChange}
         onHighScoreChange={onHighScoreChange}
         onExtraStatsChange={onExtraStatsChange}

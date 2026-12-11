@@ -1,0 +1,211 @@
+/* Fixed celestial night-sky background with dense blue-white stars & meteor showers. */
+
+.sky-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 90% 55% at 50% -10%, rgba(56, 189, 248, 0.16), transparent 68%),
+    radial-gradient(ellipse 65% 48% at 15% 18%, rgba(129, 140, 248, 0.14), transparent 65%),
+    radial-gradient(ellipse 55% 45% at 88% 12%, rgba(96, 165, 250, 0.1), transparent 62%),
+    linear-gradient(180deg, #030612 0%, #070d24 44%, #0c1738 82%, #11214a 100%);
+}
+
+.sky-nebula {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(72px);
+}
+
+.sky-nebula-top {
+  top: -14%;
+  left: 22%;
+  width: 56vw;
+  height: 36vh;
+  background: radial-gradient(circle, rgba(96, 165, 250, 0.15), rgba(167, 139, 250, 0.09) 55%, transparent 75%);
+}
+
+.sky-nebula-horizon {
+  bottom: -18%;
+  left: 8%;
+  width: 84vw;
+  height: 38vh;
+  background: radial-gradient(ellipse at 50% 60%, rgba(56, 189, 248, 0.13), rgba(147, 197, 253, 0.06) 50%, transparent 74%);
+}
+
+.sky-ambient-stars {
+  position: absolute;
+  inset: 0;
+}
+
+.sky-ambient-star {
+  position: absolute;
+  border-radius: 50%;
+  animation-name: sky-star-twinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.sky-ambient-star-white {
+  background: #ffffff;
+  box-shadow: 0 0 6px rgba(240, 249, 255, 0.78);
+}
+
+.sky-ambient-star-ice {
+  background: #e0f2fe;
+  box-shadow: 0 0 7px rgba(186, 230, 253, 0.82);
+}
+
+.sky-ambient-star-blue {
+  background: #93c5fd;
+  box-shadow: 0 0 8px rgba(96, 165, 250, 0.82);
+}
+
+.sky-ambient-sparkle {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  clip-path: polygon(
+    50% 0%,
+    59% 41%,
+    100% 50%,
+    59% 59%,
+    50% 100%,
+    41% 59%,
+    0% 50%,
+    41% 41%
+  );
+  animation-name: sky-sparkle-twinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.sky-ambient-sparkle-white {
+  background: #ffffff;
+  filter: drop-shadow(0 0 5px rgba(224, 242, 254, 0.9));
+}
+
+.sky-ambient-sparkle-ice {
+  background: #e0f2fe;
+  filter: drop-shadow(0 0 6px rgba(125, 211, 252, 0.9));
+}
+
+.sky-ambient-sparkle-blue {
+  background: #bae6fd;
+  filter: drop-shadow(0 0 6px rgba(96, 165, 250, 0.9));
+}
+
+/* Meteor shower streaks */
+.sky-meteors {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.sky-meteor-anchor {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.sky-meteor-streak {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(125, 211, 252, 0) 0%,
+    rgba(147, 197, 253, 0.45) 55%,
+    rgba(224, 242, 254, 0.88) 88%,
+    #ffffff 100%
+  );
+  box-shadow: 0 0 8px rgba(186, 230, 253, 0.72);
+  will-change: transform, opacity;
+  animation-name: sky-meteor-fly;
+  animation-timing-function: cubic-bezier(0.18, 0.62, 0.35, 1);
+  animation-fill-mode: forwards;
+}
+
+.sky-meteor-streak::after {
+  content: '';
+  position: absolute;
+  right: -1px;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: #ffffff;
+  box-shadow:
+    0 0 8px 2px rgba(224, 242, 254, 0.95),
+    0 0 14px 3px rgba(125, 211, 252, 0.75);
+}
+
+.sky-meteor-streak-bright {
+  box-shadow:
+    0 0 10px rgba(224, 242, 254, 0.85),
+    0 0 18px rgba(96, 165, 250, 0.55);
+}
+
+.sky-meteor-streak-bright::after {
+  width: 5px;
+  height: 5px;
+  box-shadow:
+    0 0 10px 3px rgba(255, 255, 255, 0.95),
+    0 0 18px 4px rgba(125, 211, 252, 0.85);
+}
+
+@keyframes sky-star-twinkle {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 0.96;
+    transform: scale(1.2);
+  }
+}
+
+@keyframes sky-sparkle-twinkle {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translate(-50%, -50%) scale(0.7);
+  }
+  50% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1.18);
+  }
+}
+
+@keyframes sky-meteor-fly {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scaleX(0.35);
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(calc(var(--meteor-travel, 340px) * 0.14), 0, 0) scaleX(1);
+  }
+  75% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--meteor-travel, 340px), 0, 0) scaleX(0.75);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sky-ambient-star,
+  .sky-ambient-sparkle {
+    animation: none;
+  }
+
+  .sky-meteors {
+    display: none;
+  }
+}

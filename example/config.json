@@ -1,0 +1,10 @@
+{
+  "host": "127.0.0.1",
+  "port": 5000,
+  "app_title": "Constellation Canvas",
+  "default_star_color": "#ffd86b",
+  "max_stars": 120,
+  "bgm_enabled": false,
+  "sfx_enabled": true,
+  "volume": 0.6
+}

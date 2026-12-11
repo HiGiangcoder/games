@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase';
-import { resolveUserId } from '@/lib/auth';
+import { findLocalProfile, listLocalProfiles, resolveUserId } from '@/lib/auth';
 import { createGameStorage } from '@/lib/storage';
 import { createBroadcastTransport } from '@/lib/voice';
 
@@ -63,6 +63,12 @@ export type GroupInboxEvent =
   | { type: 'group-message'; group: ChatGroup; message: GroupMessage };
 
 export const GROUP_KEY_PREFIX = 'group:';
+export const GROUP_ENVELOPE_PREFIX = '[[ORZ_GRP]]';
+export const GROUP_MSG_MAX_LENGTH = 700;
+
+export type ParsedGroupEnvelope =
+  | { kind: 'sync'; group: ChatGroup }
+  | { kind: 'message'; group: ChatGroup | null; message: GroupMessage };
 
 export function groupKeyOf(groupId: string): string {
   return `${GROUP_KEY_PREFIX}${groupId}`;
@@ -157,26 +163,22 @@ function purgeExpiredOnline(): void {
 }
 
 /**
- * Resolve a username (case-insensitively) to its Supabase profile id and
- * canonical username. Returns `userId: null` when offline or not found.
+ * Strictly check whether a user with `rawUsername` exists (case-insensitively).
+ * Online: queries Supabase `profiles`. Offline: checks locally registered profiles.
+ * Returns the canonical ChatPeer if found, or `null` if the user does NOT exist.
  */
-export async function resolveChatPeer(peer: ChatPeer): Promise<ChatPeer | null> {
-  const username = normalizeChatUsername(peer.username ?? '');
+export async function verifyExistingUser(rawUsername: string): Promise<ChatPeer | null> {
+  const username = normalizeChatUsername(rawUsername);
   if (!isChattableName(username)) return null;
-  if (peer.userId && peer.avatar !== undefined) {
-    return {
-      username,
-      userId: peer.userId,
-      displayName: peer.displayName ?? null,
-      avatar: peer.avatar ?? null,
-    };
-  }
+
   if (!supabase) {
+    const local = findLocalProfile(username);
+    if (!local) return null;
     return {
-      username,
-      userId: peer.userId ?? null,
-      displayName: peer.displayName ?? null,
-      avatar: peer.avatar ?? null,
+      username: local.username,
+      userId: `local:${local.username.toLowerCase()}`,
+      displayName: local.displayName,
+      avatar: local.avatar,
     };
   }
 
@@ -206,19 +208,11 @@ export async function resolveChatPeer(peer: ChatPeer): Promise<ChatPeer | null> 
       typeof row.username === 'string' &&
       row.username.toLowerCase() === username.toLowerCase(),
   );
-
-  if (!exact) {
-    return {
-      username,
-      userId: peer.userId ?? null,
-      displayName: peer.displayName ?? null,
-      avatar: peer.avatar ?? null,
-    };
-  }
+  if (!exact || typeof exact.id !== 'string') return null;
 
   return {
     username: String(exact.username),
-    userId: String(exact.id),
+    userId: exact.id,
     displayName:
       typeof exact.display_name === 'string' && exact.display_name.trim()
         ? exact.display_name.trim()
@@ -231,17 +225,68 @@ export async function resolveChatPeer(peer: ChatPeer): Promise<ChatPeer | null> 
 }
 
 /**
- * Search registered usernames starting with or containing `rawQuery` (online only).
- * Used for lightweight autocomplete when starting a new 1-1 chat.
+ * Resolve a username (case-insensitively) to its profile id, canonical username,
+ * display name and avatar. Returns `userId: null` if not found.
+ */
+export async function resolveChatPeer(peer: ChatPeer): Promise<ChatPeer | null> {
+  const username = normalizeChatUsername(peer.username ?? '');
+  if (!isChattableName(username)) return null;
+  if (peer.userId && peer.avatar !== undefined) {
+    return {
+      username,
+      userId: peer.userId,
+      displayName: peer.displayName ?? null,
+      avatar: peer.avatar ?? null,
+    };
+  }
+
+  const verified = await verifyExistingUser(username);
+  if (verified) return verified;
+
+  return {
+    username,
+    userId: peer.userId ?? null,
+    displayName: peer.displayName ?? null,
+    avatar: peer.avatar ?? null,
+  };
+}
+
+/**
+ * Search existing registered users starting with or containing `rawQuery`.
+ * Online queries Supabase `profiles`; offline searches locally registered accounts.
  */
 export async function searchChatPeers(
   rawQuery: string,
   excludeUsername?: string | null,
   limit = 5,
 ): Promise<ChatPeer[]> {
-  if (!supabase) return [];
   const query = normalizeChatUsername(rawQuery);
   if (query.length < 1) return [];
+  const excluded = excludeUsername?.trim().toLowerCase() ?? null;
+  const qLower = query.toLowerCase();
+
+  if (!supabase) {
+    return listLocalProfiles()
+      .filter((profile) => {
+        const lower = profile.username.toLowerCase();
+        if (!isChattableName(profile.username)) return false;
+        if (excluded && lower === excluded) return false;
+        return lower.includes(qLower);
+      })
+      .sort((a, b) => {
+        const aStarts = a.username.toLowerCase().startsWith(qLower) ? 0 : 1;
+        const bStarts = b.username.toLowerCase().startsWith(qLower) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        return a.username.localeCompare(b.username);
+      })
+      .slice(0, limit)
+      .map((profile) => ({
+        username: profile.username,
+        userId: `local:${profile.username.toLowerCase()}`,
+        displayName: profile.displayName,
+        avatar: profile.avatar,
+      }));
+  }
 
   const escaped = escapeLikePattern(query);
   let rows: Array<Record<string, unknown>> | null = null;
@@ -267,8 +312,6 @@ export async function searchChatPeers(
   }
 
   if (!rows) return [];
-  const excluded = excludeUsername?.trim().toLowerCase() ?? null;
-  const qLower = query.toLowerCase();
 
   return rows
     .filter((row) => {
@@ -645,6 +688,216 @@ export function createGroupMessageRecord(
   };
 }
 
+/** Parse a `[[ORZ_GRP]]` control envelope stored in `chat_messages` (returns null for normal 1-1 DMs). */
+export function parseGroupEnvelope(rawMessage: ChatMessage): ParsedGroupEnvelope | null {
+  if (!rawMessage.body.startsWith(GROUP_ENVELOPE_PREFIX)) return null;
+  try {
+    const data = JSON.parse(rawMessage.body.slice(GROUP_ENVELOPE_PREFIX.length)) as Record<string, unknown>;
+    if (!data || typeof data !== 'object') return null;
+
+    if (data.t === 's') {
+      const id = typeof data.id === 'string' ? data.id : '';
+      const name = typeof data.n === 'string' ? data.n.trim() : '';
+      const rawMembers = Array.isArray(data.m) ? data.m : [];
+      if (!id || !name || rawMembers.length === 0) return null;
+      const fromLower = rawMessage.fromUsername.toLowerCase();
+      const toLower = rawMessage.toUsername.toLowerCase();
+      const members: GroupMember[] = rawMembers
+        .filter((u): u is string => typeof u === 'string' && isChattableName(u))
+        .map((username) => {
+          const clean = username.trim();
+          const lower = clean.toLowerCase();
+          return {
+            username: clean,
+            userId:
+              lower === fromLower
+                ? rawMessage.fromUserId
+                : lower === toLower
+                  ? rawMessage.toUserId
+                  : null,
+          };
+        });
+      if (members.length === 0) return null;
+      const createdAt = typeof data.at === 'string' ? data.at : rawMessage.createdAt;
+      const createdBy =
+        typeof data.by === 'string' && data.by.trim() ? data.by.trim() : rawMessage.fromUsername;
+      return {
+        kind: 'sync',
+        group: {
+          id,
+          name,
+          createdBy,
+          members,
+          createdAt,
+          updatedAt: rawMessage.createdAt,
+        },
+      };
+    }
+
+    if (data.t === 'm') {
+      const gid = typeof data.gid === 'string' ? data.gid : '';
+      const msgId = typeof data.id === 'string' ? data.id : rawMessage.id;
+      const body = typeof data.b === 'string' ? data.b : '';
+      if (!gid || !body) return null;
+
+      let group: ChatGroup | null = null;
+      if (typeof data.n === 'string' && data.n.trim() && Array.isArray(data.m)) {
+        const fromLower = rawMessage.fromUsername.toLowerCase();
+        const toLower = rawMessage.toUsername.toLowerCase();
+        const members: GroupMember[] = data.m
+          .filter((u): u is string => typeof u === 'string' && isChattableName(u))
+          .map((username) => {
+            const clean = username.trim();
+            const lower = clean.toLowerCase();
+            return {
+              username: clean,
+              userId:
+                lower === fromLower
+                  ? rawMessage.fromUserId
+                  : lower === toLower
+                    ? rawMessage.toUserId
+                    : null,
+            };
+          });
+        if (members.length > 0) {
+          group = {
+            id: gid,
+            name: data.n.trim(),
+            createdBy: rawMessage.fromUsername,
+            members,
+            createdAt: rawMessage.createdAt,
+            updatedAt: rawMessage.createdAt,
+          };
+        }
+      }
+
+      return {
+        kind: 'message',
+        group,
+        message: {
+          id: msgId,
+          groupId: gid,
+          fromUserId: rawMessage.fromUserId,
+          fromUsername: rawMessage.fromUsername,
+          body,
+          createdAt: rawMessage.createdAt,
+          expiresAt: rawMessage.expiresAt,
+        },
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function encodeGroupSyncEnvelope(group: ChatGroup): string {
+  const full = `${GROUP_ENVELOPE_PREFIX}${JSON.stringify({
+    t: 's' as const,
+    id: group.id,
+    n: group.name.slice(0, 32),
+    by: group.createdBy,
+    at: group.createdAt,
+    m: group.members.map((m) => m.username),
+  })}`;
+  if (full.length <= CHAT_MAX_LENGTH) return full;
+
+  // Fallback for very large groups: trim optional metadata so row always obeys DB length check.
+  const members: string[] = [];
+  for (const m of group.members) {
+    const candidate = `${GROUP_ENVELOPE_PREFIX}${JSON.stringify({
+      t: 's' as const,
+      id: group.id,
+      n: group.name.slice(0, 32),
+      m: [...members, m.username],
+    })}`;
+    if (candidate.length > CHAT_MAX_LENGTH) break;
+    members.push(m.username);
+  }
+  return `${GROUP_ENVELOPE_PREFIX}${JSON.stringify({
+    t: 's' as const,
+    id: group.id,
+    n: group.name.slice(0, 32),
+    m: members,
+  })}`;
+}
+
+function encodeGroupMessageEnvelope(group: ChatGroup, message: GroupMessage): string {
+  const full = `${GROUP_ENVELOPE_PREFIX}${JSON.stringify({
+    t: 'm' as const,
+    gid: group.id,
+    n: group.name.slice(0, 32),
+    m: group.members.map((m) => m.username),
+    id: message.id,
+    b: message.body,
+  })}`;
+  if (full.length <= CHAT_MAX_LENGTH) return full;
+
+  return `${GROUP_ENVELOPE_PREFIX}${JSON.stringify({
+    t: 'm' as const,
+    gid: group.id,
+    id: message.id,
+    b: message.body.slice(0, GROUP_MSG_MAX_LENGTH),
+  })}`;
+}
+
+/**
+ * Persist and deliver a group sync (creation or member addition) to every other member
+ * via BOTH `chat_messages` (persistent for 24h + realtime postgres_changes, works even
+ * when the added user logs in later!) AND live Broadcast fallback.
+ */
+export async function deliverGroupSync(
+  group: ChatGroup,
+  meUsername: string,
+  meUserId: string | null,
+): Promise<void> {
+  const meLower = meUsername.trim().toLowerCase();
+  const envelope = encodeGroupSyncEnvelope(group);
+  const targets = group.members.filter((m) => m.username.trim().toLowerCase() !== meLower);
+
+  await Promise.all(
+    targets.map(async (member) => {
+      await sendChatMessage(
+        { username: member.username, userId: member.userId },
+        envelope,
+        meUsername,
+        meUserId,
+      ).catch(() => undefined);
+    }),
+  );
+
+  // Also broadcast for immediate sub-100ms delivery in case realtime DB listener is warming up.
+  broadcastToGroupMembers(group, { type: 'group-sync', group }, meUsername);
+}
+
+/**
+ * Persist and deliver a group message to every other member via BOTH `chat_messages`
+ * (24h persistence + realtime) AND live Broadcast.
+ */
+export async function deliverGroupMessage(
+  group: ChatGroup,
+  message: GroupMessage,
+  meUsername: string,
+  meUserId: string | null,
+): Promise<void> {
+  const meLower = meUsername.trim().toLowerCase();
+  const envelope = encodeGroupMessageEnvelope(group, message);
+  const targets = group.members.filter((m) => m.username.trim().toLowerCase() !== meLower);
+
+  await Promise.all(
+    targets.map(async (member) => {
+      await sendChatMessage(
+        { username: member.username, userId: member.userId },
+        envelope,
+        meUsername,
+        meUserId,
+      ).catch(() => undefined);
+    }),
+  );
+
+  broadcastToGroupMembers(group, { type: 'group-message', group, message }, meUsername);
+}
+
 function groupInboxTopic(username: string): string {
   return `group-inbox:${username.trim().toLowerCase()}`;
 }
@@ -662,6 +915,11 @@ export function subscribeGroupInbox(
   return () => transport.close();
 }
 
+const groupInboxSenders = new Map<
+  string,
+  { transport: ReturnType<typeof createBroadcastTransport<GroupInboxEvent>>; timer: number }
+>();
+
 /** Deliver a group sync or group message event to every other member's live inbox channel. */
 export function broadcastToGroupMembers(
   group: ChatGroup,
@@ -672,13 +930,27 @@ export function broadcastToGroupMembers(
   for (const member of group.members) {
     const lower = member.username.trim().toLowerCase();
     if (!lower || lower === excluded) continue;
-    const transport = createBroadcastTransport<GroupInboxEvent>(
-      groupInboxTopic(member.username),
-      'group',
-      () => undefined,
-    );
-    transport.send(event);
-    // Keep channel open briefly so queued broadcast flushes after SUBSCRIBED, then clean up.
-    window.setTimeout(() => transport.close(), 2500);
+    const topic = groupInboxTopic(member.username);
+    let entry = groupInboxSenders.get(topic);
+    if (!entry) {
+      const transport = createBroadcastTransport<GroupInboxEvent>(
+        topic,
+        'group',
+        () => undefined,
+      );
+      entry = { transport, timer: 0 };
+      groupInboxSenders.set(topic, entry);
+    } else {
+      window.clearTimeout(entry.timer);
+    }
+    entry.transport.send(event);
+    // Keep cached sender open briefly across rapid sends, then release cleanly on idle.
+    const currentEntry = entry;
+    entry.timer = window.setTimeout(() => {
+      if (groupInboxSenders.get(topic) === currentEntry) {
+        currentEntry.transport.close();
+        groupInboxSenders.delete(topic);
+      }
+    }, 15_000);
   }
 }

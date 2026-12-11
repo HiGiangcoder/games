@@ -1,0 +1,5 @@
+# Không cần cài package bên ngoài.
+# App này dùng Python standard library.
+# Nếu bạn muốn tự tạo môi trường riêng trong thư mục dự án:
+#   python3 -m venv .venv
+#   source .venv/bin/activate

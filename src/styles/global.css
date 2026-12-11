@@ -1,31 +1,33 @@
 :root {
-  --bg-base: #090d16;
-  --bg-surface: #111827;
-  --bg-surface-elevated: #172033;
-  --bg-surface-hover: #1e293b;
-  --border-subtle: rgba(148, 163, 184, 0.14);
-  --border-strong: rgba(148, 163, 184, 0.28);
+  --bg-base: #040817;
+  --bg-surface: #0b142d;
+  --bg-surface-elevated: #111e40;
+  --bg-surface-hover: #182a57;
+  --border-subtle: rgba(186, 214, 255, 0.15);
+  --border-strong: rgba(186, 214, 255, 0.3);
 
   --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-secondary: #b4c6e7;
+  --text-muted: #7b90b8;
 
-  --accent-primary: #38bdf8;
-  --accent-secondary: #a855f7;
+  --accent-primary: #7dd3fc;
+  --accent-secondary: #c4b5fd;
   --accent-success: #34d399;
-  --accent-warning: #fbbf24;
+  --accent-warning: #fcd34d;
   --accent-danger: #f87171;
+  --sky-gold: #fcd34d;
+  --sky-gold-glow: rgba(252, 211, 77, 0.35);
 
   --radius-sm: 8px;
   --radius-md: 14px;
   --radius-lg: 20px;
   --radius-pill: 999px;
 
-  --shadow-card: 0 12px 32px -12px rgba(2, 6, 23, 0.7);
+  --shadow-card: 0 16px 38px -16px rgba(2, 6, 23, 0.85);
   --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --max-width: 100%;
+  --max-width: 1320px;
 }
 
 *,
@@ -40,10 +42,6 @@ body {
   padding: 0;
   min-height: 100%;
   background-color: var(--bg-base);
-  background-image:
-    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(56, 189, 248, 0.14), transparent),
-    radial-gradient(ellipse 60% 40% at 85% 15%, rgba(168, 85, 247, 0.09), transparent);
-  background-attachment: fixed;
   color: var(--text-primary);
   font-family: var(--font-sans);
   line-height: 1.5;
@@ -51,9 +49,17 @@ body {
 }
 
 #root {
+  position: relative;
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+}
+
+#root > header,
+#root > main,
+#root > footer {
+  position: relative;
+  z-index: 2;
 }
 
 a {
@@ -80,7 +86,8 @@ button {
   width: 100%;
   max-width: var(--max-width);
   margin: 0 auto;
-  padding: 0 clamp(16px, 2.2vw, 48px);
+  padding-left: clamp(24px, 4.2vw, 64px);
+  padding-right: clamp(24px, 4.2vw, 64px);
 }
 
 .btn {
@@ -159,8 +166,9 @@ button {
 
 .site-footer {
   margin-top: auto;
-  padding: 28px 0;
-  border-top: 1px solid var(--border-subtle);
+  padding: 24px 0 32px;
+  border-top: 1px solid rgba(186, 214, 255, 0.14);
+  background: linear-gradient(180deg, rgba(6, 12, 32, 0.18), rgba(4, 8, 22, 0.65));
   color: var(--text-muted);
   font-size: 0.85rem;
 }

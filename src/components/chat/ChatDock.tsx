@@ -2,6 +2,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
   type PointerEvent,
@@ -9,7 +10,18 @@ import {
 import { createPortal } from 'react-dom';
 import { AuthModal } from '@/components/AuthModal';
 import { UserAvatar } from '@/components/UserAvatar';
-import { normalizeChatUsername, searchChatPeers, type ChatPeer } from '@/lib/chat';
+import {
+  normalizeChatUsername,
+  searchChatPeers,
+  verifyExistingUser,
+  type ChatPeer,
+} from '@/lib/chat';
+import { validateUsername } from '@/lib/auth';
+import {
+  getPresenceSnapshot,
+  subscribePresence,
+  type PresenceSnapshot,
+} from '@/lib/presence';
 import { createGameStorage } from '@/lib/storage';
 import { useChat, type OpenChat } from './ChatProvider';
 import './Chat.css';
@@ -18,7 +30,7 @@ const chatUiStorage = createGameStorage('chat');
 const RAIL_TOP_KEY = 'railTop';
 const DEFAULT_RAIL_TOP = 76;
 const MIN_RAIL_TOP = 72;
-const RAIL_BTN_HEIGHT = 56;
+const RAIL_BTN_HEIGHT = 68;
 const RAIL_BOTTOM_MARGIN = 12;
 const DRAG_THRESHOLD_PX = 6;
 
@@ -27,6 +39,16 @@ function clampRailTop(value: number): number {
   const maxTop = Math.max(MIN_RAIL_TOP, window.innerHeight - RAIL_BTN_HEIGHT - RAIL_BOTTOM_MARGIN);
   if (!Number.isFinite(value)) return DEFAULT_RAIL_TOP;
   return Math.round(Math.min(maxTop, Math.max(MIN_RAIL_TOP, value)));
+}
+
+/** Higher moon position = brighter golden light (1.0); lower = dimmer (0.14). */
+function computeMoonBrightness(railTop: number, viewportHeight: number): number {
+  const maxTop = Math.max(
+    MIN_RAIL_TOP + 1,
+    viewportHeight - RAIL_BTN_HEIGHT - RAIL_BOTTOM_MARGIN,
+  );
+  const t = Math.min(1, Math.max(0, (railTop - MIN_RAIL_TOP) / (maxTop - MIN_RAIL_TOP)));
+  return Number((1 - Math.pow(t, 0.9) * 0.86).toFixed(3));
 }
 
 function formatClock(iso: string): string {
@@ -86,6 +108,325 @@ function VolumeSliderIcon({ size = 16 }: { size?: number }) {
   );
 }
 
+/** Warm golden Full Moon paired with an unmistakable mini chat bubble (chat CLOSED). */
+function FullMoonChatIcon() {
+  return (
+    <svg
+      className="chat-moon-svg chat-moon-svg-full"
+      width="32"
+      height="32"
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <radialGradient id="orz-lunar-full-grad" cx="35%" cy="30%" r="70%">
+          <stop offset="0%" stopColor="#fffef4" />
+          <stop offset="44%" stopColor="#fde68a" />
+          <stop offset="82%" stopColor="#f59e0b" />
+          <stop offset="100%" stopColor="#d97706" />
+        </radialGradient>
+      </defs>
+      {/* Golden Full Moon with subtle lunar maria craters */}
+      <circle cx="17" cy="14" r="10.2" fill="url(#orz-lunar-full-grad)" />
+      <ellipse cx="13.5" cy="10.6" rx="2.4" ry="2" fill="#92400e" opacity="0.24" />
+      <circle cx="20.4" cy="15.8" r="2.7" fill="#92400e" opacity="0.2" />
+      <circle cx="19.5" cy="9.2" r="1.4" fill="#92400e" opacity="0.22" />
+      <circle cx="15.6" cy="17.6" r="1.5" fill="#92400e" opacity="0.2" />
+      <circle cx="17" cy="14" r="10.2" stroke="#fef9c3" strokeOpacity="0.72" strokeWidth="0.85" />
+
+      {/* Unmistakable speech bubble with 3 chat dots nestled at bottom-left */}
+      <path
+        d="M4.5 16.5C4.5 14.3 6.5 12.6 9.3 12.6H12.7C15.5 12.6 17.5 14.3 17.5 16.5C17.5 18.7 15.5 20.4 12.7 20.4H9.4L6.2 22.8L6.8 20.1C5.4 19.4 4.5 18.1 4.5 16.5Z"
+        fill="#0b1533"
+        stroke="#fde68a"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+      <circle cx="8.4" cy="16.5" r="1" fill="#fef3c7" />
+      <circle cx="11" cy="16.5" r="1" fill="#fef3c7" />
+      <circle cx="13.6" cy="16.5" r="1" fill="#fef3c7" />
+    </svg>
+  );
+}
+
+/** Warm golden Crescent Moon paired with a mini chat bubble (chat OPEN). */
+function CrescentMoonChatIcon() {
+  return (
+    <svg
+      className="chat-moon-svg chat-moon-svg-crescent"
+      width="32"
+      height="32"
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id="orz-lunar-crescent-grad" x1="9" y1="4" x2="26" y2="23" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#fffef2" />
+          <stop offset="55%" stopColor="#fde68a" />
+          <stop offset="100%" stopColor="#f59e0b" />
+        </linearGradient>
+      </defs>
+      {/* Graceful golden crescent moon */}
+      <path
+        d="M23 17.4A8.8 8.8 0 0 1 13.4 7.8a8.8 8.8 0 0 1 .7-3.4A9.8 9.8 0 1 0 26.4 16.7a8.8 8.8 0 0 1-3.4.7Z"
+        fill="url(#orz-lunar-crescent-grad)"
+      />
+      {/* Tiny blue-white star tucked inside the crescent curve */}
+      <path
+        d="M22.2 7L22.7 8.4L24.1 8.9L22.7 9.4L22.2 10.8L21.7 9.4L20.3 8.9L21.7 8.4Z"
+        fill="#e0f2fe"
+      />
+
+      {/* Matching chat speech bubble with 3 dots */}
+      <path
+        d="M4.5 16.5C4.5 14.3 6.5 12.6 9.3 12.6H12.7C15.5 12.6 17.5 14.3 17.5 16.5C17.5 18.7 15.5 20.4 12.7 20.4H9.4L6.2 22.8L6.8 20.1C5.4 19.4 4.5 18.1 4.5 16.5Z"
+        fill="#0b1533"
+        stroke="#fde68a"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+      <circle cx="8.4" cy="16.5" r="1" fill="#fef3c7" />
+      <circle cx="11" cy="16.5" r="1" fill="#fef3c7" />
+      <circle cx="13.6" cy="16.5" r="1" fill="#fef3c7" />
+    </svg>
+  );
+}
+
+interface MoonLightBeam {
+  id: number;
+  angle: number;
+  spreadDeg: number;
+  lengthVmax: number;
+  alpha: number;
+  breatheMs: number;
+  phaseMs: number;
+  showDelayMs: number;
+  hideDelayMs: number;
+  warm: boolean;
+}
+
+interface MoonAuraLayer {
+  id: number;
+  originY: number;
+  fadingOut: boolean;
+  beams: MoonLightBeam[];
+}
+
+const MOON_BEAM_SPECS: ReadonlyArray<{
+  angle: number;
+  spreadDeg: number;
+  lengthVmax: number;
+  alpha: number;
+  breatheMs: number;
+  warm: boolean;
+}> = [
+  { angle: 102, spreadDeg: 5.4, lengthVmax: 76, alpha: 0.29, breatheMs: 6_600, warm: true },
+  { angle: 115, spreadDeg: 4.1, lengthVmax: 88, alpha: 0.38, breatheMs: 5_600, warm: false },
+  { angle: 127, spreadDeg: 6.6, lengthVmax: 72, alpha: 0.27, breatheMs: 8_200, warm: true },
+  { angle: 141, spreadDeg: 3.9, lengthVmax: 94, alpha: 0.4, breatheMs: 6_100, warm: false },
+  { angle: 153, spreadDeg: 6.1, lengthVmax: 84, alpha: 0.3, breatheMs: 8_900, warm: true },
+  { angle: 166, spreadDeg: 4.4, lengthVmax: 96, alpha: 0.42, breatheMs: 5_400, warm: false },
+  { angle: 179, spreadDeg: 6.8, lengthVmax: 90, alpha: 0.31, breatheMs: 9_600, warm: true },
+  { angle: 193, spreadDeg: 4.0, lengthVmax: 94, alpha: 0.4, breatheMs: 6_400, warm: false },
+  { angle: 205, spreadDeg: 5.8, lengthVmax: 82, alpha: 0.3, breatheMs: 7_900, warm: true },
+  { angle: 219, spreadDeg: 4.2, lengthVmax: 86, alpha: 0.36, breatheMs: 5_900, warm: false },
+  { angle: 232, spreadDeg: 6.2, lengthVmax: 74, alpha: 0.28, breatheMs: 9_100, warm: true },
+  { angle: 246, spreadDeg: 4.1, lengthVmax: 70, alpha: 0.34, breatheMs: 6_900, warm: false },
+  { angle: 258, spreadDeg: 5.5, lengthVmax: 64, alpha: 0.26, breatheMs: 7_600, warm: true },
+];
+
+const MOON_BEAM_REVEAL_ORDER = [6, 3, 9, 1, 11, 5, 8, 2, 10, 4, 7, 0, 12] as const;
+
+function buildMoonAuraLayer(id: number, originY: number): MoonAuraLayer {
+  const rankByIndex = new Map<number, number>();
+  MOON_BEAM_REVEAL_ORDER.forEach((beamIndex, rank) => {
+    rankByIndex.set(beamIndex, rank);
+  });
+
+  const beams: MoonLightBeam[] = MOON_BEAM_SPECS.map((spec, idx) => {
+    const rank = rankByIndex.get(idx) ?? idx;
+    const angleJitter = Number(((Math.random() - 0.5) * 2.8).toFixed(2));
+    return {
+      id: idx,
+      angle: Number((spec.angle + angleJitter).toFixed(2)),
+      spreadDeg: spec.spreadDeg,
+      lengthVmax: spec.lengthVmax,
+      alpha: spec.alpha,
+      breatheMs: spec.breatheMs,
+      phaseMs: -Math.round(((idx * 0.61803398875) % 1) * spec.breatheMs),
+      showDelayMs: rank * 52,
+      hideDelayMs: (MOON_BEAM_SPECS.length - 1 - rank) * 44,
+      warm: spec.warm,
+    };
+  });
+
+  return { id, originY, fadingOut: false, beams };
+}
+
+/**
+ * Feather-soft, translucent golden moonlight beams radiating calmly across the
+ * entire night sky from the closed Full Moon (submerged at z-index: 1).
+ *
+ * - Soft diffused shafts of atmospheric light (no harsh streaks or shooting motion).
+ * - Each light layer locks its own spawn Y, so dragging the moon button up/down
+ *   never pulls existing light beams across the screen.
+ * - Blooms in and dissolves softly one beam at a time when closing/opening chat.
+ */
+function MoonRaysBackdrop({
+  railTop,
+  visible,
+  dragging,
+  brightness,
+}: {
+  railTop: number;
+  visible: boolean;
+  dragging: boolean;
+  brightness: number;
+}) {
+  const [layers, setLayers] = useState<MoonAuraLayer[]>([]);
+  const layerSeqRef = useRef(0);
+  const activeLayerIdRef = useRef<number | null>(null);
+  const activeOriginYRef = useRef<number | null>(null);
+  const cleanupTimersRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const timers = cleanupTimersRef.current;
+    return () => {
+      for (const id of timers) window.clearTimeout(id);
+      timers.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      activeLayerIdRef.current = null;
+      activeOriginYRef.current = null;
+      setLayers([]);
+      return;
+    }
+
+    const scheduleLayerRemoval = (layerId: number | null) => {
+      if (layerId === null) return;
+      const timerId = window.setTimeout(() => {
+        cleanupTimersRef.current.delete(timerId);
+        setLayers((prev) => prev.filter((item) => item.id !== layerId));
+      }, 1350);
+      cleanupTimersRef.current.add(timerId);
+    };
+
+    if (!visible) {
+      const prevId = activeLayerIdRef.current;
+      if (prevId !== null) {
+        activeLayerIdRef.current = null;
+        activeOriginYRef.current = null;
+        setLayers((prev) =>
+          prev.map((item) => (item.fadingOut ? item : { ...item, fadingOut: true })),
+        );
+        scheduleLayerRemoval(prevId);
+      }
+      return;
+    }
+
+    // While dragging the moon button, keep existing light shafts completely stationary.
+    if (dragging) return;
+
+    const targetOriginY = railTop + 26;
+    const activeY = activeOriginYRef.current;
+    if (activeY !== null && Math.abs(targetOriginY - activeY) <= 10) {
+      return;
+    }
+
+    const prevId = activeLayerIdRef.current;
+    layerSeqRef.current += 1;
+    const nextLayer = buildMoonAuraLayer(layerSeqRef.current, targetOriginY);
+    activeLayerIdRef.current = nextLayer.id;
+    activeOriginYRef.current = targetOriginY;
+
+    setLayers((prev) => {
+      const faded = prev
+        .slice(-2)
+        .map((item) => (item.fadingOut ? item : { ...item, fadingOut: true }));
+      return [...faded, nextLayer];
+    });
+    scheduleLayerRemoval(prevId);
+  }, [visible, dragging, railTop]);
+
+  if (layers.length === 0) return null;
+
+  return (
+    <div
+      className="chat-moon-rays-layer"
+      style={{ '--moon-brightness': brightness } as CSSProperties}
+      aria-hidden="true"
+    >
+      {layers.map((layer) => (
+        <div
+          key={layer.id}
+          className={`chat-moon-aura-group ${layer.fadingOut ? 'chat-moon-aura-fading' : ''}`}
+        >
+          <div className="chat-moon-aura-halo" style={{ top: `${layer.originY}px` }}>
+            <span className="chat-moon-aura-halo-glow" />
+          </div>
+
+          {layer.beams.map((beam) => {
+            const s = beam.spreadDeg;
+            const s0 = `${(90 - s).toFixed(2)}deg`;
+            const s1 = `${(90 - s * 0.65).toFixed(2)}deg`;
+            const s2 = `${(90 - s * 0.3).toFixed(2)}deg`;
+            const s4 = `${(90 + s * 0.3).toFixed(2)}deg`;
+            const s5 = `${(90 + s * 0.65).toFixed(2)}deg`;
+            const s6 = `${(90 + s).toFixed(2)}deg`;
+
+            return (
+              <div
+                key={beam.id}
+                className="chat-moon-ray-origin"
+                style={{
+                  top: `${layer.originY}px`,
+                  transform: `rotate(${beam.angle}deg)`,
+                }}
+              >
+                <span
+                  className="chat-moon-ray-fade"
+                  style={{ '--hide-delay': `${beam.hideDelayMs}ms` } as CSSProperties}
+                >
+                  <span
+                    className="chat-moon-ray-bloom"
+                    style={{ '--show-delay': `${beam.showDelayMs}ms` } as CSSProperties}
+                  >
+                    <span
+                      className={`chat-moon-beam-cone ${beam.warm ? 'chat-moon-beam-cone-warm' : ''}`}
+                      style={
+                        {
+                          '--beam-len': `${beam.lengthVmax}vmax`,
+                          '--beam-alpha': beam.alpha,
+                          '--beam-dur': `${beam.breatheMs}ms`,
+                          '--beam-phase': `${beam.phaseMs}ms`,
+                          '--s0': s0,
+                          '--s1': s1,
+                          '--s2': s2,
+                          '--s4': s4,
+                          '--s5': s5,
+                          '--s6': s6,
+                        } as CSSProperties
+                      }
+                    />
+                  </span>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ScreenVideo({ stream, className }: { stream: MediaStream; className: string }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -103,7 +444,13 @@ function ScreenVideo({ stream, className }: { stream: MediaStream; className: st
   return <video ref={videoRef} className={className} autoPlay playsInline muted />;
 }
 
-function ChatWindow({ chat }: { chat: OpenChat }) {
+function ChatWindow({
+  chat,
+  onlineUsernames,
+}: {
+  chat: OpenChat;
+  onlineUsernames: ReadonlySet<string>;
+}) {
   const {
     me,
     online,
@@ -286,13 +633,21 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
           >
             ‹
           </button>
-          <UserAvatar
-            label={chat.title}
-            avatar={dmAvatar}
-            isGroup={isGroup}
-            active={!chat.collapsed}
-            speaking={voice.remoteSpeaking}
-          />
+          <span className="chat-avatar-status-wrap">
+            <UserAvatar
+              label={chat.title}
+              avatar={dmAvatar}
+              isGroup={isGroup}
+              speaking={voice.remoteSpeaking}
+            />
+            {!isGroup && onlineUsernames.has(chat.username.toLowerCase()) && (
+              <span
+                className="chat-avatar-online-dot"
+                title="Online now"
+                aria-label="Online"
+              />
+            )}
+          </span>
           <span className="chat-window-title">
             <span className="chat-window-name" title={chat.displayName ?? chat.title}>
               {chat.title}
@@ -512,12 +867,21 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
                     return (
                       <li key={lower} className="chat-group-member-row">
                         <div className="chat-group-member-info">
-                          <UserAvatar
-                            label={member.username}
-                            avatar={avatarForUsername(member.username)}
-                            size="xs"
-                            speaking={isSpeaking}
-                          />
+                          <span className="chat-avatar-status-wrap">
+                            <UserAvatar
+                              label={member.username}
+                              avatar={avatarForUsername(member.username)}
+                              size="xs"
+                              speaking={isSpeaking}
+                            />
+                            {(isMe || onlineUsernames.has(lower)) && (
+                              <span
+                                className="chat-avatar-online-dot chat-avatar-online-dot-xs"
+                                title="Online now"
+                                aria-label="Online"
+                              />
+                            )}
+                          </span>
                           <span className="chat-group-member-name">
                             @{member.username}
                             {isMe && <span className="chat-group-you-tag"> (you)</span>}
@@ -821,13 +1185,19 @@ export function ChatDock() {
     unreadFor,
     totalUnread,
     activeVoiceCount,
+    avatarForUsername,
   } = useChat();
 
   const [target, setTarget] = useState('');
   const [targetError, setTargetError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [suggestions, setSuggestions] = useState<ChatPeer[]>([]);
+  const [searchState, setSearchState] = useState<'idle' | 'searching' | 'done'>('idle');
   const [authOpen, setAuthOpen] = useState(false);
+
+  // Recommended active online players drawer state
+  const [presence, setPresence] = useState<PresenceSnapshot>(getPresenceSnapshot);
+  const [activeOpen, setActiveOpen] = useState(false);
 
   // Create Group form state
   const [groupFormOpen, setGroupFormOpen] = useState(false);
@@ -835,10 +1205,15 @@ export function ChatDock() {
   const [groupMemberInput, setGroupMemberInput] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
   const [groupSuggestions, setGroupSuggestions] = useState<ChatPeer[]>([]);
+  const [groupSearchState, setGroupSearchState] = useState<'idle' | 'searching' | 'done'>('idle');
+  const [groupCheckingMember, setGroupCheckingMember] = useState(false);
   const [groupError, setGroupError] = useState<string | null>(null);
   const [groupBusy, setGroupBusy] = useState(false);
 
   // Draggable rail button state (default top-right below Header)
+  const [viewportHeight, setViewportHeight] = useState<number>(() =>
+    typeof window === 'undefined' ? 900 : window.innerHeight,
+  );
   const [railTop, setRailTop] = useState<number>(() => {
     const saved = chatUiStorage.get<number | null>(RAIL_TOP_KEY, null);
     return clampRailTop(typeof saved === 'number' ? saved : DEFAULT_RAIL_TOP);
@@ -855,11 +1230,36 @@ export function ChatDock() {
 
   useEffect(() => {
     const onResize = () => {
+      setViewportHeight(window.innerHeight);
       setRailTop((prev) => clampRailTop(prev));
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  const moonBrightness = computeMoonBrightness(railTop, viewportHeight);
+
+  useEffect(() => subscribePresence(setPresence), []);
+
+  // Clicking the Header's "N Online" pill opens Chat straight to Active Player recommendations.
+  useEffect(() => {
+    const onOpenActive = () => {
+      setPanelOpen(true);
+      setActiveOpen(true);
+    };
+    window.addEventListener('orz:open-active-chat', onOpenActive);
+    return () => window.removeEventListener('orz:open-active-chat', onOpenActive);
+  }, [setPanelOpen]);
+
+  const meLower = me?.toLowerCase() ?? null;
+  const recommendedUsers = presence.onlineUsers.filter(
+    (entry) => entry.username && entry.username.toLowerCase() !== meLower,
+  );
+  const onlineUsernamesSet = new Set(
+    presence.onlineUsers
+      .map((entry) => entry.username?.toLowerCase())
+      .filter((name): name is string => Boolean(name)),
+  );
 
   const handleRailPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -910,56 +1310,22 @@ export function ChatDock() {
     setPanelOpen(!panelOpen);
   };
 
-  // Instant username search (online lookup from 1+ char, or local existing contacts fallback).
+  // Live username search verifying against registered users (online Supabase profiles or local accounts).
   useEffect(() => {
     const query = normalizeChatUsername(target);
     if (!panelOpen || !me || !canChat || query.length < 1) {
       setSuggestions([]);
-      return;
-    }
-
-    if (!online) {
-      const qLower = query.toLowerCase();
-      const localMatches: ChatPeer[] = conversations
-        .filter((c) => c.kind === 'dm' && c.username.toLowerCase().includes(qLower))
-        .slice(0, 5)
-        .map((c) => ({
-          username: c.username,
-          userId: c.userId,
-          displayName: c.displayName,
-          avatar: c.avatar,
-        }));
-      setSuggestions(localMatches);
+      setSearchState('idle');
       return;
     }
 
     let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void searchChatPeers(query, me, 5).then((results) => {
-        if (!cancelled) setSuggestions(results);
-      });
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [canChat, conversations, me, online, panelOpen, target]);
-
-  // Live username search inside Create Group member picker.
-  useEffect(() => {
-    const query = normalizeChatUsername(groupMemberInput);
-    if (!panelOpen || !groupFormOpen || !me || !online || !canChat || query.length < 1) {
-      setGroupSuggestions([]);
-      return;
-    }
-
-    let cancelled = false;
+    setSearchState('searching');
     const timer = window.setTimeout(() => {
       void searchChatPeers(query, me, 5).then((results) => {
         if (!cancelled) {
-          const picked = new Set(groupMembers.map((m) => m.toLowerCase()));
-          setGroupSuggestions(results.filter((p) => !picked.has(p.username.toLowerCase())));
+          setSuggestions(results);
+          setSearchState('done');
         }
       });
     }, 150);
@@ -968,7 +1334,34 @@ export function ChatDock() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [canChat, groupFormOpen, groupMemberInput, groupMembers, me, online, panelOpen]);
+  }, [canChat, me, panelOpen, target]);
+
+  // Live username search inside Create Group member picker (online & offline).
+  useEffect(() => {
+    const query = normalizeChatUsername(groupMemberInput);
+    if (!panelOpen || !groupFormOpen || !me || !canChat || query.length < 1) {
+      setGroupSuggestions([]);
+      setGroupSearchState('idle');
+      return;
+    }
+
+    let cancelled = false;
+    setGroupSearchState('searching');
+    const timer = window.setTimeout(() => {
+      void searchChatPeers(query, me, 5).then((results) => {
+        if (!cancelled) {
+          const picked = new Set(groupMembers.map((m) => m.toLowerCase()));
+          setGroupSuggestions(results.filter((p) => !picked.has(p.username.toLowerCase())));
+          setGroupSearchState('done');
+        }
+      });
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [canChat, groupFormOpen, groupMemberInput, groupMembers, me, panelOpen]);
 
   const handleOpenPeer = (peer: ChatPeer) => {
     setTarget('');
@@ -999,7 +1392,7 @@ export function ChatDock() {
     if (isCompactViewport()) setPanelOpen(false);
   };
 
-  const addDraftMember = (raw: string) => {
+  const addDraftMember = async (raw: string, alreadyVerified = false) => {
     const clean = normalizeChatUsername(raw);
     if (!clean) return;
     if (me && clean.toLowerCase() === me.toLowerCase()) {
@@ -1009,11 +1402,36 @@ export function ChatDock() {
     if (groupMembers.some((m) => m.toLowerCase() === clean.toLowerCase())) {
       setGroupMemberInput('');
       setGroupSuggestions([]);
+      setGroupSearchState('idle');
       return;
     }
-    setGroupMembers((prev) => [...prev, clean]);
+
+    let canonicalName = clean;
+    if (!alreadyVerified) {
+      const validationErr = validateUsername(clean);
+      if (validationErr) {
+        setGroupError(validationErr);
+        return;
+      }
+      setGroupCheckingMember(true);
+      setGroupError(null);
+      const existing = await verifyExistingUser(clean);
+      setGroupCheckingMember(false);
+      if (!existing) {
+        setGroupError(`User "@${clean}" does not exist.`);
+        return;
+      }
+      canonicalName = existing.username;
+    }
+
+    setGroupMembers((prev) =>
+      prev.some((m) => m.toLowerCase() === canonicalName.toLowerCase())
+        ? prev
+        : [...prev, canonicalName],
+    );
     setGroupMemberInput('');
     setGroupSuggestions([]);
+    setGroupSearchState('idle');
     setGroupError(null);
   };
 
@@ -1050,10 +1468,22 @@ export function ChatDock() {
 
   return (
     <>
+      <MoonRaysBackdrop
+        railTop={railTop}
+        visible={!panelOpen}
+        dragging={railDragging}
+        brightness={moonBrightness}
+      />
+
       <button
         type="button"
-        className={`chat-rail-btn ${panelOpen ? 'chat-rail-btn-active' : ''} ${railDragging ? 'chat-rail-btn-dragging' : ''}`}
-        style={{ top: `${railTop}px` }}
+        className={`chat-rail-btn ${panelOpen ? 'chat-rail-btn-active chat-rail-btn-moon-crescent' : 'chat-rail-btn-moon-full'} ${railDragging ? 'chat-rail-btn-dragging' : ''}`}
+        style={
+          {
+            top: `${railTop}px`,
+            '--moon-brightness': moonBrightness,
+          } as CSSProperties
+        }
         onPointerDown={handleRailPointerDown}
         onPointerMove={handleRailPointerMove}
         onPointerUp={finishRailDrag}
@@ -1063,7 +1493,12 @@ export function ChatDock() {
         aria-expanded={panelOpen}
         title="Chat, Voice & Screen Share (drag up/down to move)"
       >
-        <span aria-hidden="true">💬</span>
+        <span className="chat-moon-icon-wrap" aria-hidden="true">
+          {panelOpen ? <CrescentMoonChatIcon /> : <FullMoonChatIcon />}
+        </span>
+        <span className="chat-rail-label" aria-hidden="true">
+          Chat
+        </span>
         <span className="chat-rail-grip" aria-hidden="true" />
         {me && activeVoiceCount > 0 && (
           <span className="chat-rail-voice-dot" aria-label="Voice or screen active" />
@@ -1083,7 +1518,9 @@ export function ChatDock() {
         <header className="chat-panel-head">
           <div>
             <h2 className="chat-panel-title">Chats</h2>
-            <p className="chat-panel-sub">1-1 &amp; Group · messages clear after 24h.</p>
+            <p className="chat-panel-sub">
+              {presence.totalOnline} online · messages clear after 24h.
+            </p>
           </div>
           <div className="chat-panel-head-actions">
             {me && (!online || canChat) && (
@@ -1111,18 +1548,91 @@ export function ChatDock() {
         </header>
 
         {!me ? (
-          <div className="chat-signin-card">
-            <p className="chat-panel-hint">
-              Sign in with a username to search users, create groups, talk over voice, and share your screen.
-            </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => setAuthOpen(true)}
-            >
-              Login / Register
-            </button>
-          </div>
+          <>
+            <div className="chat-view-tabs" role="tablist" aria-label="Switch chat view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!activeOpen}
+                className={`chat-view-tab ${!activeOpen ? 'chat-view-tab-active' : ''}`}
+                onClick={() => setActiveOpen(false)}
+              >
+                <span>Recent chats</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeOpen}
+                className={`chat-view-tab chat-view-tab-online ${activeOpen ? 'chat-view-tab-active' : ''}`}
+                onClick={() => setActiveOpen(true)}
+              >
+                <span className="chat-online-mini-dot" aria-hidden="true" />
+                <span>Online</span>
+                <span className="chat-view-tab-count">{recommendedUsers.length}</span>
+              </button>
+            </div>
+
+            {activeOpen ? (
+              recommendedUsers.length === 0 ? (
+                <p className="chat-panel-empty">
+                  No signed-in players are online right now ({presence.totalOnline} online).
+                </p>
+              ) : (
+                <ul className="chat-conversation-list chat-active-list" role="tabpanel">
+                  {recommendedUsers.map((entry) => {
+                    const uname = entry.username ?? '';
+                    return (
+                      <li key={uname.toLowerCase()}>
+                        <button
+                          type="button"
+                          className="chat-active-item"
+                          onClick={() => setAuthOpen(true)}
+                        >
+                          <span className="chat-avatar-status-wrap">
+                            <UserAvatar
+                              label={entry.displayName ?? uname}
+                              avatar={entry.avatar ?? avatarForUsername(uname)}
+                            />
+                            <span
+                              className="chat-avatar-online-dot"
+                              title="Online now"
+                              aria-label="Online"
+                            />
+                          </span>
+                          <span className="chat-active-item-text">
+                            <span className="chat-active-item-name">
+                              @{uname}
+                              {entry.displayName && entry.displayName !== uname && (
+                                <span className="chat-active-item-display">
+                                  {' '}
+                                  · {entry.displayName}
+                                </span>
+                              )}
+                            </span>
+                            <span className="chat-active-item-activity">{entry.activity}</span>
+                          </span>
+                          <span className="chat-suggestion-cta">Login</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )
+            ) : (
+              <div className="chat-signin-card" role="tabpanel">
+                <p className="chat-panel-hint">
+                  Sign in with a username to search users, create groups, talk over voice, and share your screen.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setAuthOpen(true)}
+                >
+                  Login / Register
+                </button>
+              </div>
+            )}
+          </>
         ) : (
           <>
             {/* Top Search Bar: find user by username to chat */}
@@ -1152,7 +1662,7 @@ export function ChatDock() {
                   </button>
                 </form>
 
-                {suggestions.length > 0 && (
+                {suggestions.length > 0 ? (
                   <ul className="chat-suggestions" role="listbox" aria-label="Matching users">
                     {suggestions.map((peer) => (
                       <li key={peer.username.toLowerCase()}>
@@ -1161,7 +1671,16 @@ export function ChatDock() {
                           className="chat-suggestion-item"
                           onClick={() => handleOpenPeer(peer)}
                         >
-                          <UserAvatar label={peer.username} avatar={peer.avatar} />
+                          <span className="chat-avatar-status-wrap">
+                            <UserAvatar label={peer.username} avatar={peer.avatar} />
+                            {onlineUsernamesSet.has(peer.username.toLowerCase()) && (
+                              <span
+                                className="chat-avatar-online-dot"
+                                title="Online now"
+                                aria-label="Online"
+                              />
+                            )}
+                          </span>
                           <span className="chat-suggestion-text">
                             <span className="chat-suggestion-user">@{peer.username}</span>
                             {peer.displayName && peer.displayName !== peer.username && (
@@ -1173,7 +1692,17 @@ export function ChatDock() {
                       </li>
                     ))}
                   </ul>
-                )}
+                ) : searchState === 'searching' ? (
+                  <p className="chat-search-feedback" role="status">
+                    Searching users…
+                  </p>
+                ) : searchState === 'done' && normalizeChatUsername(target).length >= 1 ? (
+                  <p className="chat-search-feedback chat-search-not-found" role="status">
+                    {me && normalizeChatUsername(target).toLowerCase() === me.toLowerCase()
+                      ? 'That is your own username.'
+                      : `No user found for "@${normalizeChatUsername(target)}".`}
+                  </p>
+                ) : null}
               </div>
             )}
 
@@ -1218,33 +1747,42 @@ export function ChatDock() {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && groupMemberInput.trim()) {
                         e.preventDefault();
-                        addDraftMember(groupMemberInput);
+                        void addDraftMember(groupMemberInput);
                       }
                     }}
                     placeholder="Add member @username"
                     aria-label="Add group member username"
-                    disabled={groupBusy}
+                    disabled={groupBusy || groupCheckingMember}
                   />
                   <button
                     type="button"
                     className="btn chat-group-add-btn"
-                    disabled={groupBusy || !groupMemberInput.trim()}
-                    onClick={() => addDraftMember(groupMemberInput)}
+                    disabled={groupBusy || groupCheckingMember || !groupMemberInput.trim()}
+                    onClick={() => void addDraftMember(groupMemberInput)}
                   >
-                    +
+                    {groupCheckingMember ? '…' : '+'}
                   </button>
                 </div>
 
-                {groupSuggestions.length > 0 && (
+                {groupSuggestions.length > 0 ? (
                   <ul className="chat-suggestions" role="listbox" aria-label="Suggested members">
                     {groupSuggestions.map((peer) => (
                       <li key={peer.username.toLowerCase()}>
                         <button
                           type="button"
                           className="chat-suggestion-item"
-                          onClick={() => addDraftMember(peer.username)}
+                          onClick={() => void addDraftMember(peer.username, true)}
                         >
-                          <UserAvatar label={peer.username} avatar={peer.avatar} />
+                          <span className="chat-avatar-status-wrap">
+                            <UserAvatar label={peer.username} avatar={peer.avatar} />
+                            {onlineUsernamesSet.has(peer.username.toLowerCase()) && (
+                              <span
+                                className="chat-avatar-online-dot"
+                                title="Online now"
+                                aria-label="Online"
+                              />
+                            )}
+                          </span>
                           <span className="chat-suggestion-text">
                             <span className="chat-suggestion-user">@{peer.username}</span>
                           </span>
@@ -1253,7 +1791,15 @@ export function ChatDock() {
                       </li>
                     ))}
                   </ul>
-                )}
+                ) : groupSearchState === 'searching' ? (
+                  <p className="chat-search-feedback" role="status">
+                    Searching users…
+                  </p>
+                ) : groupSearchState === 'done' && normalizeChatUsername(groupMemberInput).length >= 1 ? (
+                  <p className="chat-search-feedback chat-search-not-found" role="status">
+                    No user found for &ldquo;@{normalizeChatUsername(groupMemberInput)}&rdquo;.
+                  </p>
+                ) : null}
 
                 {groupMembers.length > 0 && (
                   <div className="chat-group-chips">
@@ -1308,17 +1854,93 @@ export function ChatDock() {
 
             {online && !canChat ? (
               <p className="chat-panel-hint">Restoring your chat session…</p>
-            ) : conversations.length === 0 ? (
-              <p className="chat-panel-empty">
-                No recent chats yet. Search a username above or click <strong>+ Group</strong> to start chatting.
-              </p>
             ) : (
               <>
-                <div className="chat-section-label">
-                  <span>Recent chats</span>
-                  <span className="chat-section-count">{conversations.length}</span>
+                <div className="chat-view-tabs" role="tablist" aria-label="Switch chat view">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!activeOpen}
+                    className={`chat-view-tab ${!activeOpen ? 'chat-view-tab-active' : ''}`}
+                    onClick={() => setActiveOpen(false)}
+                  >
+                    <span>Recent chats</span>
+                    <span className="chat-view-tab-count">{conversations.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeOpen}
+                    className={`chat-view-tab chat-view-tab-online ${activeOpen ? 'chat-view-tab-active' : ''}`}
+                    onClick={() => setActiveOpen(true)}
+                  >
+                    <span className="chat-online-mini-dot" aria-hidden="true" />
+                    <span>Online</span>
+                    <span className="chat-view-tab-count">{recommendedUsers.length}</span>
+                  </button>
                 </div>
-                <ul className="chat-conversation-list">
+
+                {activeOpen ? (
+                  recommendedUsers.length === 0 ? (
+                    <p className="chat-panel-empty" role="tabpanel">
+                      No other signed-in players are online right now ({presence.totalOnline}{' '}
+                      online).
+                    </p>
+                  ) : (
+                    <ul className="chat-conversation-list chat-active-list" role="tabpanel">
+                      {recommendedUsers.map((entry) => {
+                        const uname = entry.username ?? '';
+                        return (
+                          <li key={uname.toLowerCase()}>
+                            <button
+                              type="button"
+                              className="chat-active-item"
+                              onClick={() =>
+                                handleOpenPeer({
+                                  username: uname,
+                                  userId: entry.userId,
+                                  displayName: entry.displayName,
+                                  avatar: entry.avatar ?? avatarForUsername(uname),
+                                })
+                              }
+                            >
+                              <span className="chat-avatar-status-wrap">
+                                <UserAvatar
+                                  label={entry.displayName ?? uname}
+                                  avatar={entry.avatar ?? avatarForUsername(uname)}
+                                />
+                                <span
+                                  className="chat-avatar-online-dot"
+                                  title="Online now"
+                                  aria-label="Online"
+                                />
+                              </span>
+                              <span className="chat-active-item-text">
+                                <span className="chat-active-item-name">
+                                  @{uname}
+                                  {entry.displayName && entry.displayName !== uname && (
+                                    <span className="chat-active-item-display">
+                                      {' '}
+                                      · {entry.displayName}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="chat-active-item-activity">{entry.activity}</span>
+                              </span>
+                              <span className="chat-suggestion-cta">Chat</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )
+                ) : conversations.length === 0 ? (
+                  <p className="chat-panel-empty" role="tabpanel">
+                    No recent chats yet. Search a username above or click <strong>+ Group</strong>{' '}
+                    to start chatting.
+                  </p>
+                ) : (
+                  <ul className="chat-conversation-list" role="tabpanel">
                   {conversations.map((conversation) => {
                     const unread = unreadFor(conversation.key);
                     const isGroup = conversation.kind === 'group';
@@ -1349,13 +1971,21 @@ export function ChatDock() {
                             }
                           }}
                         >
-                          <UserAvatar
-                            label={conversation.title}
-                            avatar={conversation.avatar}
-                            isGroup={isGroup}
-                            active={conversation.isOpen}
-                            speaking={conversation.voiceActive}
-                          />
+                          <span className="chat-avatar-status-wrap">
+                            <UserAvatar
+                              label={conversation.title}
+                              avatar={conversation.avatar}
+                              isGroup={isGroup}
+                              speaking={conversation.voiceActive}
+                            />
+                            {!isGroup && onlineUsernamesSet.has(conversation.username.toLowerCase()) && (
+                              <span
+                                className="chat-avatar-online-dot"
+                                title="Online now"
+                                aria-label="Online"
+                              />
+                            )}
+                          </span>
                           <span className="chat-conversation-main">
                             <span className="chat-conversation-name-row">
                               <span className="chat-conversation-name">{conversation.title}</span>
@@ -1402,7 +2032,8 @@ export function ChatDock() {
                       </li>
                     );
                   })}
-                </ul>
+                  </ul>
+                )}
               </>
             )}
           </>
@@ -1420,7 +2051,7 @@ export function ChatDock() {
           aria-live="polite"
         >
           {openChats.map((chat) => (
-            <ChatWindow key={chat.key} chat={chat} />
+            <ChatWindow key={chat.key} chat={chat} onlineUsernames={onlineUsernamesSet} />
           ))}
         </div>
       )}

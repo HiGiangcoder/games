@@ -1,8 +1,9 @@
 /**
- * Audio asset loader, background-music manager and user audio settings.
+ * Audio asset loader, celestial background-music manager, playlist/shuffle
+ * support, and user audio settings.
  *
- * Sound effects and background music are CC0-licensed files served from
- * `/public/sounds`. No external services are used at runtime.
+ * All sound effects and music tracks are CC0 1.0 (public domain) files served
+ * from `/public/sounds`. No external services are used at runtime.
  */
 
 import { readStorage, writeStorage } from '@/lib/storage';
@@ -66,22 +67,119 @@ const SFX_PATHS: Record<SfxName, string> = {
   rotate: '/sounds/sfx/switch.ogg',
 };
 
-/** Which background loop is playing: soft hub music or in-game music. */
+/** Context hint passed by AppShell (`hub` outside games, `game` inside a game). */
 export type MusicTrack = 'hub' | 'game';
 
-const MUSIC_PATHS: Record<MusicTrack, string> = {
-  hub: '/sounds/music/hub-loop.ogg',
-  game: '/sounds/music/bg-loop.ogg',
-};
+export type MusicTrackId =
+  | 'sparkling-cosmic-dust'
+  | 'moongate'
+  | 'alone-with-the-stars'
+  | 'celestial-peace'
+  | 'mystical-piano'
+  | 'celestial-harmony'
+  | 'classic-arcade';
+
+export interface MusicTrackMeta {
+  id: MusicTrackId;
+  title: string;
+  artist: string;
+  mood: string;
+  duration: string;
+  path: string;
+  theme: 'astrology' | 'classic';
+}
+
+export const MUSIC_CATALOG: readonly MusicTrackMeta[] = [
+  {
+    id: 'sparkling-cosmic-dust',
+    title: 'Sparkling Cosmic Dust',
+    artist: 'Zane Little Music',
+    mood: 'Dreamy shooting-star chimes · Default',
+    duration: '1:24',
+    path: '/sounds/music/sparkling-cosmic-dust.ogg',
+    theme: 'astrology',
+  },
+  {
+    id: 'moongate',
+    title: 'Moongate',
+    artist: 'Tsorthan Grove',
+    mood: 'Mystical moonlit sanctuary & astral runes',
+    duration: '2:54',
+    path: '/sounds/music/moongate.ogg',
+    theme: 'astrology',
+  },
+  {
+    id: 'alone-with-the-stars',
+    title: 'Alone with the Stars',
+    artist: 'Tsorthan Grove',
+    mood: 'Quiet night-sky stargazing ambience',
+    duration: '1:25',
+    path: '/sounds/music/alone-with-the-stars.ogg',
+    theme: 'astrology',
+  },
+  {
+    id: 'celestial-peace',
+    title: 'Chamber of Celestial Peace',
+    artist: 'Tsorthan Grove',
+    mood: 'Tranquil starlight cathedral pad',
+    duration: '3:33',
+    path: '/sounds/music/celestial-peace.ogg',
+    theme: 'astrology',
+  },
+  {
+    id: 'mystical-piano',
+    title: 'Mystical Piano',
+    artist: 'Indieteur',
+    mood: 'Ethereal midnight piano loop',
+    duration: '1:35',
+    path: '/sounds/music/mystical-piano.ogg',
+    theme: 'astrology',
+  },
+  {
+    id: 'celestial-harmony',
+    title: 'Celestial Harmony',
+    artist: 'vitalezzz',
+    mood: 'Atmospheric cosmic synth pulse',
+    duration: '3:10',
+    path: '/sounds/music/celestial-harmony.ogg',
+    theme: 'astrology',
+  },
+  {
+    id: 'classic-arcade',
+    title: 'Arcade Battle Loop',
+    artist: 'OpenGameArt CC0',
+    mood: 'Classic energetic arcade soundtrack',
+    duration: '1:48',
+    path: '/sounds/music/bg-loop.ogg',
+    theme: 'classic',
+  },
+] as const;
+
+export const DEFAULT_MUSIC_TRACK_ID: MusicTrackId = 'sparkling-cosmic-dust';
+
+const MUSIC_BY_ID: Record<MusicTrackId, MusicTrackMeta> = Object.fromEntries(
+  MUSIC_CATALOG.map((track) => [track.id, track]),
+) as Record<MusicTrackId, MusicTrackMeta>;
+
+const ASTROLOGY_TRACK_IDS: readonly MusicTrackId[] = MUSIC_CATALOG.filter(
+  (t) => t.theme === 'astrology',
+).map((t) => t.id);
 
 export interface AudioSettings {
   musicVolume: number;
   sfxVolume: number;
+  musicTrackId: MusicTrackId;
+  musicShuffle: boolean;
 }
 
 const SETTINGS_GAME_ID = 'settings';
 const SETTINGS_KEY = 'audio';
-const DEFAULT_SETTINGS: AudioSettings = { musicVolume: 0.4, sfxVolume: 0.7 };
+const DEFAULT_SETTINGS: AudioSettings = {
+  musicVolume: 0.4,
+  sfxVolume: 0.7,
+  musicTrackId: DEFAULT_MUSIC_TRACK_ID,
+  musicShuffle: false,
+};
 const CROSSFADE_MS = 450;
 
 function clampVolume(value: number, fallback: number): number {
@@ -89,11 +187,19 @@ function clampVolume(value: number, fallback: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
+function isValidTrackId(value: unknown): value is MusicTrackId {
+  return typeof value === 'string' && value in MUSIC_BY_ID;
+}
+
 function loadSettings(): AudioSettings {
   const stored = readStorage<Partial<AudioSettings>>(SETTINGS_GAME_ID, SETTINGS_KEY, {});
   return {
     musicVolume: clampVolume(Number(stored.musicVolume), DEFAULT_SETTINGS.musicVolume),
     sfxVolume: clampVolume(Number(stored.sfxVolume), DEFAULT_SETTINGS.sfxVolume),
+    musicTrackId: isValidTrackId(stored.musicTrackId)
+      ? stored.musicTrackId
+      : DEFAULT_SETTINGS.musicTrackId,
+    musicShuffle: Boolean(stored.musicShuffle),
   };
 }
 
@@ -116,6 +222,10 @@ function commitSettings(next: AudioSettings): void {
   for (const listener of settingsListeners) listener(next);
 }
 
+export function getMusicTrackMeta(id: MusicTrackId): MusicTrackMeta {
+  return MUSIC_BY_ID[id] ?? MUSIC_BY_ID[DEFAULT_MUSIC_TRACK_ID];
+}
+
 export function setMusicVolume(value: number): void {
   const musicVolume = clampVolume(value, settings.musicVolume);
   commitSettings({ ...settings, musicVolume });
@@ -128,8 +238,13 @@ export function setSfxVolume(value: number): void {
 }
 
 export function resetAudioSettings(): void {
+  const prevTrack = currentPlayingId;
+  const prevShuffle = settings.musicShuffle;
   commitSettings({ ...DEFAULT_SETTINGS });
   applyMusicVolume();
+  if (musicStarted && (prevTrack !== DEFAULT_MUSIC_TRACK_ID || prevShuffle)) {
+    playTrackById(DEFAULT_MUSIC_TRACK_ID);
+  }
 }
 
 const audioCache = new Map<SfxName, HTMLAudioElement>();
@@ -152,12 +267,29 @@ export function playSfx(name: SfxName): void {
 }
 
 let musicEl: HTMLAudioElement | null = null;
-let currentTrack: MusicTrack | null = null;
-let desiredTrack: MusicTrack = 'hub';
+let currentPlayingId: MusicTrackId = settings.musicTrackId;
 let musicStarted = false;
+let shuffleBag: MusicTrackId[] = [];
 const fadeTimers = new Set<number>();
 const musicMuteSources = new Set<string>();
 const musicMuteListeners = new Set<(muted: boolean) => void>();
+const nowPlayingListeners = new Set<(trackId: MusicTrackId) => void>();
+
+function notifyNowPlaying(id: MusicTrackId): void {
+  currentPlayingId = id;
+  for (const listener of nowPlayingListeners) listener(id);
+}
+
+export function getCurrentPlayingTrackId(): MusicTrackId {
+  return currentPlayingId;
+}
+
+export function subscribeNowPlaying(listener: (trackId: MusicTrackId) => void): () => void {
+  nowPlayingListeners.add(listener);
+  return () => {
+    nowPlayingListeners.delete(listener);
+  };
+}
 
 function effectiveMusicVolume(): number {
   return musicMuteSources.size > 0 ? 0 : settings.musicVolume;
@@ -224,21 +356,53 @@ function fadeTo(
   fadeTimers.add(timer);
 }
 
-function swapTrack(track: MusicTrack): void {
-  clearFadeTimers();
+/** Pick the next shuffled track without repeating until every celestial track has played. */
+function pickNextShuffleTrack(excludeId: MusicTrackId): MusicTrackId {
+  if (shuffleBag.length === 0) {
+    const pool = [...ASTROLOGY_TRACK_IDS];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = pool[i];
+      pool[i] = pool[j];
+      pool[j] = tmp;
+    }
+    shuffleBag = pool;
+  }
+  let idx = shuffleBag.findIndex((id) => id !== excludeId);
+  if (idx < 0) idx = 0;
+  const [picked] = shuffleBag.splice(idx, 1);
+  return picked ?? DEFAULT_MUSIC_TRACK_ID;
+}
 
+function pickSequentialNextTrack(currentId: MusicTrackId): MusicTrackId {
+  const idx = MUSIC_CATALOG.findIndex((item) => item.id === currentId);
+  const next = MUSIC_CATALOG[(idx + 1) % MUSIC_CATALOG.length];
+  return next ? next.id : DEFAULT_MUSIC_TRACK_ID;
+}
+
+function playTrackById(trackId: MusicTrackId): void {
+  clearFadeTimers();
+  const meta = getMusicTrackMeta(trackId);
   const old = musicEl;
-  currentTrack = track;
+  notifyNowPlaying(meta.id);
+
   if (old) {
+    old.onended = null;
     fadeTo(old, old.volume, 0, CROSSFADE_MS, () => {
       old.pause();
       old.removeAttribute('src');
     });
   }
 
-  const audio = new Audio(MUSIC_PATHS[track]);
-  audio.loop = true;
+  const audio = new Audio(meta.path);
+  audio.loop = !settings.musicShuffle;
   audio.volume = 0;
+  audio.onended = () => {
+    if (musicEl !== audio) return;
+    if (settings.musicShuffle) {
+      playTrackById(pickNextShuffleTrack(meta.id));
+    }
+  };
   musicEl = audio;
   audio.play().catch(() => {
     // Music starts on the first user gesture if autoplay is blocked.
@@ -246,32 +410,68 @@ function swapTrack(track: MusicTrack): void {
   fadeTo(audio, 0, effectiveMusicVolume(), CROSSFADE_MS);
 }
 
-/**
- * Select the background loop that should play (`hub` outside games, `game`
- * inside). Safe to call before playback is unlocked: the choice is remembered
- * and used when `startMusic` runs.
- */
-export function setMusicTrack(track: MusicTrack): void {
-  desiredTrack = track;
-  if (!musicStarted || currentTrack === track) return;
-  swapTrack(track);
+/** Select a specific background music track (persists & plays immediately). */
+export function setSelectedMusicTrack(trackId: MusicTrackId): void {
+  if (!isValidTrackId(trackId)) return;
+  commitSettings({ ...settings, musicTrackId: trackId });
+  musicStarted = true;
+  playTrackById(trackId);
 }
 
-/** Start the selected background loop (idempotent; call after a user gesture). */
+/** Enable or disable Shuffle mode across the celestial soundtrack. */
+export function setMusicShuffle(enabled: boolean): void {
+  commitSettings({ ...settings, musicShuffle: enabled });
+  if (musicEl) {
+    musicEl.loop = !enabled;
+  }
+  if (enabled) {
+    shuffleBag = [];
+    if (!musicStarted) {
+      musicStarted = true;
+      playTrackById(pickNextShuffleTrack(currentPlayingId));
+    }
+  }
+}
+
+/** Skip immediately to the next track (random when Shuffle is ON, next in catalog otherwise). */
+export function nextMusicTrack(): MusicTrackId {
+  const nextId = settings.musicShuffle
+    ? pickNextShuffleTrack(currentPlayingId)
+    : pickSequentialNextTrack(currentPlayingId);
+  if (!settings.musicShuffle) {
+    commitSettings({ ...settings, musicTrackId: nextId });
+  }
+  musicStarted = true;
+  playTrackById(nextId);
+  return nextId;
+}
+
+/**
+ * Retained for AppShell navigation hooks (`hub` outside games, `game` inside).
+ * Respects the user's chosen celestial track or active shuffle session without jarring resets.
+ */
+export function setMusicTrack(_track: MusicTrack): void {
+  // User-selected celestial track / shuffle playlist stays continuous across Hub & games.
+}
+
+/** Start the selected background music (idempotent; call after a user gesture). */
 export function startMusic(): void {
   if (musicStarted) return;
   musicStarted = true;
-  swapTrack(desiredTrack);
+  const initialId = settings.musicShuffle
+    ? pickNextShuffleTrack(currentPlayingId)
+    : settings.musicTrackId;
+  playTrackById(initialId);
 }
 
 /** Stop the background music loop. */
 export function stopMusic(): void {
   clearFadeTimers();
   if (musicEl) {
+    musicEl.onended = null;
     musicEl.pause();
     musicEl.removeAttribute('src');
     musicEl = null;
   }
-  currentTrack = null;
   musicStarted = false;
 }

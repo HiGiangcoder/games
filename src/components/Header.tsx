@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { GAMES, getGameById } from '@/games/registry';
 import { getAuthUsername, getProfile, signOutUser, subscribeAuth, subscribeProfile } from '@/lib/auth';
+import { getPresenceSnapshot, subscribePresence } from '@/lib/presence';
 import { AuthModal } from '@/components/AuthModal';
 import { NotificationBell } from '@/components/InboxModal';
 import { UserAvatar } from '@/components/UserAvatar';
@@ -28,8 +29,13 @@ export function Header() {
   const [authOpen, setAuthOpen] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [onlineCount, setOnlineCount] = useState<number>(() => getPresenceSnapshot().totalOnline);
 
   useEffect(() => subscribeAuth(setUser), []);
+  useEffect(
+    () => subscribePresence((snap) => setOnlineCount(snap.totalOnline)),
+    [],
+  );
   useEffect(
     () =>
       subscribeProfile((profile) => {
@@ -143,6 +149,15 @@ export function Header() {
             >
               ⚙ Settings
             </NavLink>
+            <button
+              type="button"
+              className="header-online-pill"
+              title="See active players & open chat recommendations"
+              onClick={() => window.dispatchEvent(new Event('orz:open-active-chat'))}
+            >
+              <span className="header-online-dot" aria-hidden="true" />
+              <span>{onlineCount} Online</span>
+            </button>
             <span className="header-pill">
               <span className="header-dot" aria-hidden="true" />
               {playableCount} {playableCount === 1 ? 'Game' : 'Games'} Ready

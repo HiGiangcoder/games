@@ -23,6 +23,61 @@ export interface AuthProfile {
   avatar: string | null;
 }
 
+export interface LocalProfileRecord {
+  username: string;
+  displayName: string | null;
+  avatar: string | null;
+}
+
+const LOCAL_PROFILES_KEY = 'localProfiles';
+
+function readLocalProfiles(): Record<string, LocalProfileRecord> {
+  const raw = authStorage.get<Record<string, LocalProfileRecord>>(LOCAL_PROFILES_KEY, {});
+  const map: Record<string, LocalProfileRecord> =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  const currentName = getAuthUsername();
+  if (currentName) {
+    const key = currentName.toLowerCase();
+    if (!map[key]) {
+      map[key] = {
+        username: currentName,
+        displayName: getStoredDisplayName(),
+        avatar: getStoredAvatar(),
+      };
+      authStorage.set(LOCAL_PROFILES_KEY, map);
+    }
+  }
+  return map;
+}
+
+function recordLocalProfile(
+  username: string,
+  displayName: string | null,
+  avatar: string | null,
+  previousUsername?: string | null,
+): void {
+  const clean = username.trim();
+  if (!clean) return;
+  const map = readLocalProfiles();
+  if (previousUsername && previousUsername.trim().toLowerCase() !== clean.toLowerCase()) {
+    delete map[previousUsername.trim().toLowerCase()];
+  }
+  map[clean.toLowerCase()] = { username: clean, displayName, avatar };
+  authStorage.set(LOCAL_PROFILES_KEY, map);
+}
+
+/** List locally registered user profiles (used for offline username existence & search checks). */
+export function listLocalProfiles(): LocalProfileRecord[] {
+  return Object.values(readLocalProfiles());
+}
+
+/** Look up a locally registered user profile case-insensitively. */
+export function findLocalProfile(username: string): LocalProfileRecord | null {
+  const key = username.trim().toLowerCase();
+  if (!key) return null;
+  return readLocalProfiles()[key] ?? null;
+}
+
 function getStoredDisplayName(): string | null {
   const value = authStorage.get<string | null>('displayName', null);
   return typeof value === 'string' && value.trim().length > 0 ? value : null;
@@ -231,13 +286,19 @@ export async function signIn(username: string, password: string): Promise<string
   const name = username.trim();
 
   if (!isOnlineEnabled || !supabase) {
+    const existingProfile = findLocalProfile(name);
+    const displayName = existingProfile?.displayName ?? getStoredDisplayName();
+    const avatar = existingProfile?.avatar ?? getStoredAvatar();
     setLocalUser(name);
+    setStoredDisplayName(displayName);
+    setStoredAvatar(avatar);
+    recordLocalProfile(name, displayName, avatar);
     await setLocalPasswordHash(password);
     cachedUser = {
       id: `local:${name.toLowerCase()}`,
       username: name,
-      displayName: getStoredDisplayName(),
-      avatar: getStoredAvatar(),
+      displayName,
+      avatar,
     };
     notify();
     return null;
@@ -342,6 +403,7 @@ export async function updateDisplayName(displayName: string): Promise<string | n
   if (!username) return 'Please sign in first.';
   setStoredDisplayName(name);
   if (cachedUser) cachedUser = { ...cachedUser, displayName: name };
+  recordLocalProfile(username, name, cachedUser?.avatar ?? getStoredAvatar());
   if (supabase && isOnlineEnabled) {
     const userId = await resolveUserId();
     if (userId) {
@@ -360,6 +422,7 @@ export async function updateAvatar(avatar: string | null): Promise<string | null
   const clean = avatar?.trim() ? avatar.trim() : null;
   setStoredAvatar(clean);
   if (cachedUser) cachedUser = { ...cachedUser, avatar: clean };
+  recordLocalProfile(username, cachedUser?.displayName ?? getStoredDisplayName(), clean);
   if (supabase && isOnlineEnabled) {
     const userId = await resolveUserId();
     if (userId) {
@@ -388,7 +451,9 @@ export async function updateUsername(newUsername: string): Promise<string | null
   const avatar = cachedUser?.avatar ?? getStoredAvatar();
 
   if (!isOnlineEnabled || !supabase) {
+    if (findLocalProfile(name)) return 'That username is already taken.';
     setLocalUser(name);
+    recordLocalProfile(name, displayName, avatar, current);
     cachedUser = { id: `local:${name.toLowerCase()}`, username: name, displayName, avatar };
     notify();
     return null;
