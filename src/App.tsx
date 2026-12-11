@@ -1,16 +1,48 @@
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { Header } from '@/components/Header';
 import { GamePage } from '@/pages/GamePage';
 import { HomePage } from '@/pages/HomePage';
+import { SettingsPage } from '@/pages/SettingsPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
+import { setMusicTrack, startMusic } from '@/lib/audioAssets';
+import { initAuth } from '@/lib/auth';
 
-export function App() {
+function AppShell() {
+  const location = useLocation();
+  const inGame = location.pathname.startsWith('/play/');
+
+  // Hub gets the soft loop; games switch to the more energetic track.
+  useEffect(() => {
+    setMusicTrack(inGame ? 'game' : 'hub');
+  }, [inGame]);
+
+  useEffect(() => {
+    initAuth();
+  }, []);
+
+  // Browsers block audio until a user gesture; start music on the first one.
+  useEffect(() => {
+    const unlock = () => {
+      startMusic();
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
   return (
-    <BrowserRouter>
+    <>
       <Header />
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/play/:gameId" element={<GamePage />} />
+        <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
       <footer className="site-footer">
@@ -25,6 +57,14 @@ export function App() {
           </a>
         </div>
       </footer>
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <AppShell />
     </BrowserRouter>
   );
 }

@@ -1,0 +1,24 @@
+.minesweeper-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.minesweeper-canvas {
+  display: block;
+  width: min(100%, calc(100dvh - 340px), 860px);
+  aspect-ratio: 1;
+  border-radius: 12px;
+  background: #070b14;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.25);
+  touch-action: manipulation;
+}
+
+.minesweeper-hint {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary, #94a3b8);
+  text-align: center;
+}

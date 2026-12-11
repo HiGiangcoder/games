@@ -73,6 +73,17 @@ export function GameShell({ game, score, highScore, onRestart, children }: GameS
         </div>
 
         <div className="game-shell-actions">
+          {game.url && (
+            <a
+              href={game.url}
+              target="_blank"
+              rel="noreferrer"
+              className="btn"
+              aria-label={`Open ${game.title} directly`}
+            >
+              Open ↗
+            </a>
+          )}
           <button
             type="button"
             className="btn"

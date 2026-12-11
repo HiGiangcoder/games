@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ORZ Example WebGL Game</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #1b1035; color: #f8fafc; font-family: system-ui, sans-serif; }
+      body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; box-sizing: border-box; text-align: center; }
+      h1 { margin: 0; font-size: clamp(1.4rem, 4vw, 2.2rem); }
+      .score { font-size: clamp(2.4rem, 8vw, 4rem); font-weight: 800; color: #c084fc; font-variant-numeric: tabular-nums; }
+      button { font: inherit; font-size: 1.1rem; font-weight: 700; padding: 14px 28px; border: 0; border-radius: 999px; background: #a855f7; color: #fff; cursor: pointer; }
+      button:hover { background: #9333ea; }
+      p { margin: 0; max-width: 520px; color: #c4b5fd; font-size: .92rem; line-height: 1.5; }
+      code { background: rgba(255,255,255,.12); padding: 1px 6px; border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <h1>🧪 Example WebGL Game</h1>
+    <div class="score" id="score">0</div>
+    <button id="pad" type="button">Hit the pad (+10)</button>
+    <p>
+      This page stands in for a Godot/Unity WebGL export dropped into
+      <code>public/games/example-webgl/</code>. Clicking sends
+      <code>{ "type": "orz:score", "score": … }</code> to the parent ORZ hub,
+      which updates the HUD score — replace this file with your real export and
+      send the same message from your game code.
+    </p>
+    <p>Press <strong>R</strong> to reset.</p>
+    <script>
+      var score = 0;
+      var best = 0;
+      var el = document.getElementById('score');
+      function send(type) {
+        // '*' works for this same-origin demo; a production game should pass
+        // the hub's exact origin instead.
+        window.parent.postMessage({ type: type, score: score }, '*');
+      }
+      function render() { el.textContent = String(score); }
+      document.getElementById('pad').addEventListener('click', function () {
+        score += 10;
+        if (score > best) best = score;
+        render();
+        send('orz:score');
+        if (best === score) send('orz:highscore');
+      });
+      window.addEventListener('keydown', function (event) {
+        if (event.key === 'r' || event.key === 'R') {
+          score = 0;
+          render();
+          send('orz:score');
+        }
+      });
+      render();
+    </script>
+  </body>
+</html>

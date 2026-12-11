@@ -31,6 +31,23 @@ export interface GameMeta {
   controls: GameControlHint[];
   supportsTouch?: boolean;
   status?: GameStatus;
+  /**
+   * How the game is hosted.
+   * - `native` (default): a first-party React component in this repo.
+   * - `webgl`: an exported Godot/Unity/WebGL build loaded in an iframe.
+   * - `iframe`: any other third-party page embedded in an iframe.
+   */
+  source?: 'native' | 'webgl' | 'iframe';
+  /** Public URL of an embedded build (https URL or same-origin path like `/games/my-game/index.html`). Required when `source` is set. */
+  url?: string;
+  /** Engine/tool that produced the build, e.g. `Godot`, `Unity`, `HTML5`. Shown as a badge on the card. */
+  engine?: string;
+  /**
+   * For embedded games: pause the hub/game background loop while playing
+   * (embedded builds usually ship their own audio). Defaults to `true`
+   * for embedded games.
+   */
+  muteBackgroundMusic?: boolean;
 }
 
 export interface GameDefinition extends GameMeta {

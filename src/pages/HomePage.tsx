@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { GameCard } from '@/components/GameCard';
-import { CATEGORY_LABELS, GAMES, getAvailableCategories } from '@/games/registry';
+import { CATEGORY_LABELS, getAllGames, getAvailableCategories } from '@/games/registry';
 import type { GameCategory } from '@/games/types';
 import './HomePage.css';
 
@@ -12,11 +12,12 @@ export function HomePage() {
     document.title = 'ORZ Games — Browser Arcade';
   }, []);
 
-  const categories = useMemo(() => getAvailableCategories(), []);
+  const games = getAllGames();
+  const categories = useMemo(() => getAvailableCategories(games), [games]);
 
   const filteredGames = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    return GAMES.filter((game) => {
+    return games.filter((game) => {
       if (selectedCategory !== 'all' && game.category !== selectedCategory) {
         return false;
       }
@@ -24,10 +25,11 @@ export function HomePage() {
       return (
         game.title.toLowerCase().includes(normalized) ||
         game.tagline.toLowerCase().includes(normalized) ||
+        (game.engine ?? '').toLowerCase().includes(normalized) ||
         game.tags.some((tag) => tag.toLowerCase().includes(normalized))
       );
     });
-  }, [query, selectedCategory]);
+  }, [games, query, selectedCategory]);
 
   const isFiltering = query.trim().length > 0 || selectedCategory !== 'all';
 
@@ -68,7 +70,7 @@ export function HomePage() {
             className={`pill-btn ${selectedCategory === 'all' ? 'active' : ''}`}
             onClick={() => setSelectedCategory('all')}
           >
-            All ({GAMES.length})
+            All ({games.length})
           </button>
           {categories.map((category) => (
             <button

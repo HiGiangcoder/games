@@ -4,14 +4,18 @@
   align-items: center;
   gap: 16px;
   width: 100%;
-  max-width: 480px;
+  max-width: 100%;
+}
+
+.snake-root > * {
+  max-width: min(100%, calc(100dvh - 330px), 900px);
 }
 
 .snake-board-wrap {
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
-  max-width: 440px;
+  max-width: min(100%, calc(100dvh - 330px), 900px);
   border-radius: 16px;
   border: 1px solid rgba(52, 211, 153, 0.35);
   background: #060a13;
@@ -74,7 +78,7 @@
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  max-width: 440px;
+  max-width: min(100%, calc(100dvh - 330px), 900px);
   font-family: var(--font-mono);
   font-size: 0.82rem;
   color: var(--text-secondary);

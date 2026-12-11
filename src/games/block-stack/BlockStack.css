@@ -1,0 +1,259 @@
+.block-stack-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  max-width: 100%;
+}
+
+.block-stack-stage {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0.9rem;
+  width: 100%;
+}
+
+/* Left column: mode buttons, sprint stats, 1v1 lobby. */
+.block-stack-left {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: 210px;
+}
+
+.block-stack-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.block-stack-modes-inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.block-stack-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+  background: rgba(15, 23, 42, 0.7);
+  font-family: var(--font-mono, monospace);
+}
+
+.block-stack-stat-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted, #94a3b8);
+}
+
+.block-stack-stat-value {
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--text-primary, #e2e8f0);
+}
+
+.block-stack-stat-best {
+  font-size: 0.72rem;
+  color: var(--accent-warning, #fbbf24);
+}
+
+.block-stack-lobby {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.block-stack-lobby .invite-panel {
+  padding: 12px;
+  max-width: 100%;
+}
+
+.block-stack-player-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.15));
+  font-size: 0.78rem;
+}
+
+.block-stack-ready-yes {
+  color: var(--accent-success, #4ade80);
+  font-weight: 700;
+}
+
+.block-stack-rules-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+}
+
+.block-stack-lobby-status {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary, #94a3b8);
+}
+
+/* Board fills the game screen height; width follows the 1:2 aspect ratio. */
+.block-stack-board-wrap {
+  position: relative;
+  flex: 0 0 auto;
+  height: max(240px, min(calc(100dvh - 330px), 1110px));
+  width: auto;
+  aspect-ratio: 1 / 2;
+}
+
+.block-stack-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  background: #070b14;
+  box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.25);
+}
+
+.block-stack-side {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.block-stack-side-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--text-secondary, #94a3b8);
+}
+
+.block-stack-next-canvas {
+  display: block;
+  width: 96px;
+  flex: 1;
+  min-height: 0;
+  border-radius: 10px;
+  background: #070b14;
+  box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.25);
+}
+
+/* Opponent board (1v1 spectate). */
+.block-stack-opponent {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  width: 150px;
+}
+
+.block-stack-opponent-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 2;
+  border-radius: 10px;
+  background: #070b14;
+  box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.25);
+  opacity: 0.92;
+}
+
+.block-stack-opponent-stats {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
+  color: var(--text-secondary, #94a3b8);
+}
+
+.block-stack-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 1rem;
+  text-align: center;
+  background: rgba(7, 11, 20, 0.82);
+  border-radius: 12px;
+}
+
+.block-stack-overlay h2 {
+  margin: 0;
+}
+
+.block-stack-record-badge {
+  color: #fbbf24;
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+
+.block-stack-help {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem 0.9rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary, #94a3b8);
+}
+
+/* Fullscreen: use the whole screen for the board. */
+.game-shell-stage:fullscreen .block-stack-board-wrap {
+  height: max(240px, calc(100dvh - 80px));
+}
+
+/* Narrow screens: options stack above the board. */
+@media (max-width: 860px) {
+  .block-stack-stage {
+    flex-wrap: wrap;
+  }
+
+  .block-stack-left {
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: center;
+  }
+
+  .block-stack-modes {
+    flex-direction: row;
+  }
+
+  .block-stack-stat {
+    flex: 1 1 130px;
+  }
+
+  .block-stack-lobby {
+    width: 100%;
+    max-width: 440px;
+  }
+
+  .block-stack-board-wrap {
+    height: max(240px, min(calc(100dvh - 440px), 700px));
+  }
+}
+
+@media (max-width: 640px) {
+  .block-stack-board-wrap {
+    height: max(220px, min(calc(100dvh - 420px), 560px));
+  }
+
+  .block-stack-opponent {
+    width: 110px;
+  }
+}

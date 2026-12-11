@@ -1,0 +1,55 @@
+.invite-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 520px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.invite-panel-title {
+  margin: 0;
+  font-weight: 700;
+}
+
+.invite-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.invite-link-input,
+.invite-username-input {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+}
+
+.invite-link-input {
+  width: 100%;
+  color: var(--text-secondary);
+}
+
+.invite-username-input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.invite-status {
+  margin: 0;
+  color: var(--accent-success);
+  font-size: 0.84rem;
+}
+
+.invite-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}

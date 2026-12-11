@@ -1,0 +1,30 @@
+.othelo-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.othelo-canvas {
+  display: block;
+  width: min(100%, calc(100dvh - 340px), 860px);
+  aspect-ratio: 1;
+  border-radius: 12px;
+  background: #070b14;
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.25);
+}
+
+.othelo-online-status {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.othelo-online-score {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}

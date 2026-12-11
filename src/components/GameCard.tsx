@@ -22,6 +22,8 @@ export function GameCard({ game }: GameCardProps) {
 
         <div className="game-card-badges">
           <span className="badge">{CATEGORY_LABELS[game.category]}</span>
+          {game.engine && <span className="badge badge-engine">{game.engine}</span>}
+          {game.source === 'webgl' && !game.engine && <span className="badge badge-engine">WebGL</span>}
           {highScore > 0 && <span className="badge badge-score">Best: {highScore}</span>}
         </div>
       </div>
