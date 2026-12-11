@@ -1,30 +1,248 @@
+/* Othello: slim left column beside one shared board (minimum UI). */
+
 .othelo-root {
+  --othelo-max-h: max(240px, min(calc(100dvh - 330px), 1000px));
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.9rem;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.othelo-left {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.6rem;
+  width: 230px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.othelo-mode-group {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.othelo-mode-group .btn {
+  flex: 1;
+  justify-content: center;
+}
+
+.othelo-left .invite-panel {
+  padding: 12px;
+  max-width: 100%;
+}
+
+.othelo-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 10px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.othelo-player-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.15));
+  font-size: 0.78rem;
+}
+
+.othelo-ready-yes {
+  color: var(--accent-success, #4ade80);
+  font-weight: 700;
+}
+
+.othelo-stat-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted, #94a3b8);
+}
+
+.othelo-stat-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.othelo-detail {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-secondary, #94a3b8);
+}
+
+.othelo-notice {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent-warning, #fbbf24);
+}
+
+.othelo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.othelo-actions .btn {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.othelo-badge {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.12);
+  color: var(--accent-warning, #fbbf24);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.othelo-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.othelo-pill-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.othelo-pill-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted, #94a3b8);
+}
+
+.othelo-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.othelo-pill {
+  padding: 4px 8px;
+  font-size: 0.74rem;
+}
+
+/* Play area: balance bar above the board is part of the play column and
+   does not push the board out of the stage on desktop heights. */
+.othelo-play {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.75rem;
-  width: 100%;
+  gap: 0.55rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.othelo-balance {
+  display: flex;
+  width: min(100%, calc(var(--othelo-max-h) * 1), 900px);
+  height: 6px;
+  border-radius: var(--radius-pill, 999px);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.othelo-balance-black {
+  background: #38bdf8;
+  transition: width 300ms ease;
+}
+
+.othelo-balance-white {
+  background: #f87171;
+  transition: width 300ms ease;
+}
+
+.othelo-board-wrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 1;
 }
 
 .othelo-canvas {
   display: block;
-  width: min(100%, calc(100dvh - 340px), 860px);
-  aspect-ratio: 1;
+  width: 100%;
+  height: 100%;
   border-radius: 12px;
-  background: #070b14;
+  background: #0b1f1c;
   box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.25);
+  touch-action: manipulation;
+  cursor: pointer;
 }
 
-.othelo-online-status {
-  margin: 0;
+.othelo-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 0 0 auto;
   font-size: 0.9rem;
-  color: var(--text-secondary);
-  text-align: center;
 }
 
-.othelo-online-score {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: 0.84rem;
-  color: var(--text-secondary);
+.othelo-sparkline {
+  display: block;
+  width: min(320px, 100%);
+  height: 48px;
+  border-radius: 8px;
+}
+
+.game-shell-stage:fullscreen .othelo-root {
+  --othelo-max-h: max(240px, calc(100dvh - 80px));
+}
+
+@media (max-width: 860px) {
+  .othelo-root {
+    flex-wrap: wrap;
+  }
+
+  .othelo-left {
+    width: 100%;
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .othelo-left .invite-panel,
+  .othelo-panel {
+    width: min(100%, 440px);
+    margin: 0 auto;
+  }
+
+  .othelo-play {
+    width: 100%;
+    height: auto;
+  }
+
+  .othelo-board-wrap {
+    width: min(100%, calc(100dvh - 300px));
+    height: auto;
+  }
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { getAuthUsername } from '@/lib/auth';
 import {
@@ -65,7 +66,7 @@ export function InboxModal({ open, onClose }: InboxModalProps) {
     }
   };
 
-  return (
+  return createPortal(
     <div className="inbox-overlay" role="dialog" aria-modal="true" aria-label="Inbox" onClick={onClose}>
       <div className="inbox-modal" onClick={(e) => e.stopPropagation()}>
         <div className="inbox-head">
@@ -117,7 +118,8 @@ export function InboxModal({ open, onClose }: InboxModalProps) {
           </ul>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

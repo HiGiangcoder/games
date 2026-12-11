@@ -1,6 +1,7 @@
 import { supabase } from '@/lib/supabase';
 import { resolveUserId } from '@/lib/auth';
 import { createGameStorage } from '@/lib/storage';
+import { createBroadcastTransport } from '@/lib/voice';
 
 /** Every chat message is removed 24 hours after it was sent. */
 export const CHAT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -9,6 +10,15 @@ export const CHAT_MAX_LENGTH = 1000;
 export interface ChatPeer {
   username: string;
   userId?: string | null;
+  displayName?: string | null;
+}
+
+export interface SavedChatPeer {
+  key: string;
+  username: string;
+  userId: string | null;
+  displayName: string | null;
+  addedAt: string;
 }
 
 export interface ChatMessage {
@@ -22,16 +32,71 @@ export interface ChatMessage {
   expiresAt: string;
 }
 
+export interface GroupMember {
+  username: string;
+  userId: string | null;
+}
+
+export interface ChatGroup {
+  id: string;
+  name: string;
+  createdBy: string;
+  members: GroupMember[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  fromUserId: string | null;
+  fromUsername: string;
+  body: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export type GroupInboxEvent =
+  | { type: 'group-sync'; group: ChatGroup }
+  | { type: 'group-message'; group: ChatGroup; message: GroupMessage };
+
+export const GROUP_KEY_PREFIX = 'group:';
+
+export function groupKeyOf(groupId: string): string {
+  return `${GROUP_KEY_PREFIX}${groupId}`;
+}
+
+export function isGroupKey(key: string): boolean {
+  return key.startsWith(GROUP_KEY_PREFIX);
+}
+
+export function groupIdFromKey(key: string): string {
+  return key.startsWith(GROUP_KEY_PREFIX) ? key.slice(GROUP_KEY_PREFIX.length) : key;
+}
+
 const chatStorage = createGameStorage('chat');
 const LOCAL_MESSAGES_KEY = 'messages';
+const LOCAL_GROUP_MESSAGES_KEY = 'group-messages';
 const READS_KEY = 'reads';
+const PEERS_PREFIX = 'peers:';
+const HIDDEN_PREFIX = 'hidden:';
+const GROUPS_PREFIX = 'groups:';
 
 function uid(): string {
   return `msg_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
 }
 
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 function isExpired(message: ChatMessage): boolean {
   return new Date(message.expiresAt).getTime() <= Date.now();
+}
+
+/** Normalize user input for a chat target (trims spaces and leading "@" symbols). */
+export function normalizeChatUsername(raw: string): string {
+  return raw.trim().replace(/^@+/, '').trim();
 }
 
 /** A peer is chattable when we have a real username (not the anonymous guest). */
@@ -89,18 +154,97 @@ function purgeExpiredOnline(): void {
     );
 }
 
-/** Resolve a username to its Supabase user id (null when the player is a guest). */
+/**
+ * Resolve a username (case-insensitively) to its Supabase profile id and
+ * canonical username. Returns `userId: null` when offline or not found.
+ */
 export async function resolveChatPeer(peer: ChatPeer): Promise<ChatPeer | null> {
-  const username = peer.username?.trim();
+  const username = normalizeChatUsername(peer.username ?? '');
   if (!isChattableName(username)) return null;
-  if (peer.userId) return { username, userId: peer.userId };
-  if (!supabase) return { username, userId: null };
+  if (peer.userId) {
+    return {
+      username,
+      userId: peer.userId,
+      displayName: peer.displayName ?? null,
+    };
+  }
+  if (!supabase) {
+    return { username, userId: null, displayName: peer.displayName ?? null };
+  }
+
+  const pattern = escapeLikePattern(username);
   const { data } = await supabase
     .from('profiles')
-    .select('id')
-    .eq('username', username)
-    .maybeSingle();
-  return { username, userId: (data?.id as string | undefined) ?? null };
+    .select('id, username, display_name')
+    .ilike('username', pattern)
+    .limit(5);
+
+  const exact = Array.isArray(data)
+    ? data.find(
+        (row) =>
+          typeof row.username === 'string' &&
+          row.username.toLowerCase() === username.toLowerCase(),
+      )
+    : null;
+
+  if (!exact) {
+    return { username, userId: null, displayName: null };
+  }
+
+  return {
+    username: String(exact.username),
+    userId: String(exact.id),
+    displayName: typeof exact.display_name === 'string' && exact.display_name.trim()
+      ? exact.display_name.trim()
+      : null,
+  };
+}
+
+/**
+ * Search registered usernames starting with or containing `rawQuery` (online only).
+ * Used for lightweight autocomplete when starting a new 1-1 chat.
+ */
+export async function searchChatPeers(
+  rawQuery: string,
+  excludeUsername?: string | null,
+  limit = 5,
+): Promise<ChatPeer[]> {
+  if (!supabase) return [];
+  const query = normalizeChatUsername(rawQuery);
+  if (query.length < 1) return [];
+
+  const escaped = escapeLikePattern(query);
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, username, display_name')
+    .ilike('username', `%${escaped}%`)
+    .order('username', { ascending: true })
+    .limit(limit + 3);
+
+  if (error || !Array.isArray(data)) return [];
+  const excluded = excludeUsername?.trim().toLowerCase() ?? null;
+  const qLower = query.toLowerCase();
+
+  return data
+    .filter((row): row is { id: string; username: string; display_name: string | null } => {
+      if (typeof row.id !== 'string' || typeof row.username !== 'string') return false;
+      const lower = row.username.toLowerCase();
+      if (!isChattableName(row.username)) return false;
+      if (excluded && lower === excluded) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const aStarts = a.username.toLowerCase().startsWith(qLower) ? 0 : 1;
+      const bStarts = b.username.toLowerCase().startsWith(qLower) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      return a.username.localeCompare(b.username);
+    })
+    .slice(0, limit)
+    .map((row) => ({
+      username: row.username,
+      userId: row.id,
+      displayName: row.display_name?.trim() || null,
+    }));
 }
 
 /**
@@ -139,11 +283,12 @@ export async function sendChatMessage(
   if (text.length > CHAT_MAX_LENGTH) {
     return { error: `Messages are limited to ${CHAT_MAX_LENGTH} characters.` };
   }
-  const username = peer.username?.trim();
+  const username = normalizeChatUsername(peer.username ?? '');
   if (!isChattableName(username)) return { error: 'You cannot chat with this player.' };
 
   if (supabase) {
-    if (!meUserId) return { error: 'Sign in to send chat messages.' };
+    const senderId = meUserId ?? (await resolveUserId());
+    if (!senderId) return { error: 'Sign in to send chat messages.' };
     purgeExpiredOnline();
     const resolved = await resolveChatPeer({ username, userId: peer.userId });
     if (!resolved?.userId) {
@@ -152,7 +297,7 @@ export async function sendChatMessage(
     const { data, error } = await supabase
       .from('chat_messages')
       .insert({
-        sender_id: meUserId,
+        sender_id: senderId,
         sender_username: meUsername,
         recipient_id: resolved.userId,
         recipient_username: resolved.username,
@@ -258,4 +403,227 @@ export function setReadMark(peerKey: string, at = new Date().toISOString()): voi
   const reads = getReadMap();
   reads[peerKey] = at;
   chatStorage.set(READS_KEY, reads);
+}
+
+/** Per-user list of started 1-1 chat peers (keeps newly opened chats visible before first message). */
+function peersStorageKey(meUsername: string): string {
+  return `${PEERS_PREFIX}${meUsername.trim().toLowerCase()}`;
+}
+
+export function getSavedPeers(meUsername: string): SavedChatPeer[] {
+  const value = chatStorage.get<SavedChatPeer[]>(peersStorageKey(meUsername), []);
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is SavedChatPeer =>
+      Boolean(item && typeof item.key === 'string' && typeof item.username === 'string'),
+  );
+}
+
+export function saveChatPeer(meUsername: string, peer: ChatPeer): SavedChatPeer[] {
+  const username = normalizeChatUsername(peer.username);
+  if (!isChattableName(username)) return getSavedPeers(meUsername);
+  const key = username.toLowerCase();
+  if (key === meUsername.trim().toLowerCase()) return getSavedPeers(meUsername);
+
+  const current = getSavedPeers(meUsername);
+  const existing = current.find((item) => item.key === key);
+  const updated: SavedChatPeer = {
+    key,
+    username,
+    userId: peer.userId ?? existing?.userId ?? null,
+    displayName: peer.displayName ?? existing?.displayName ?? null,
+    addedAt: existing?.addedAt ?? new Date().toISOString(),
+  };
+
+  const next = [updated, ...current.filter((item) => item.key !== key)].slice(0, 50);
+  chatStorage.set(peersStorageKey(meUsername), next);
+  return next;
+}
+
+export function removeSavedPeer(meUsername: string, peerKey: string): SavedChatPeer[] {
+  const next = getSavedPeers(meUsername).filter((item) => item.key !== peerKey);
+  chatStorage.set(peersStorageKey(meUsername), next);
+  return next;
+}
+
+/** Per-user map of removed recent peers (peerKey -> ISO timestamp when removed). */
+function hiddenStorageKey(meUsername: string): string {
+  return `${HIDDEN_PREFIX}${meUsername.trim().toLowerCase()}`;
+}
+
+export function getHiddenPeers(meUsername: string): Record<string, string> {
+  const value = chatStorage.get<Record<string, string>>(hiddenStorageKey(meUsername), {});
+  return value && typeof value === 'object' ? value : {};
+}
+
+export function hideChatPeer(
+  meUsername: string,
+  peerKey: string,
+  at = new Date().toISOString(),
+): Record<string, string> {
+  const next = { ...getHiddenPeers(meUsername), [peerKey]: at };
+  chatStorage.set(hiddenStorageKey(meUsername), next);
+  return next;
+}
+
+export function unhideChatPeer(meUsername: string, peerKey: string): Record<string, string> {
+  const current = getHiddenPeers(meUsername);
+  if (!(peerKey in current)) return current;
+  const next = { ...current };
+  delete next[peerKey];
+  chatStorage.set(hiddenStorageKey(meUsername), next);
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Group chat storage & realtime inbox delivery (24h ephemeral messages)
+// ---------------------------------------------------------------------------
+
+function groupUid(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+}
+
+function groupsStorageKey(meUsername: string): string {
+  return `${GROUPS_PREFIX}${meUsername.trim().toLowerCase()}`;
+}
+
+export function getSavedGroups(meUsername: string): ChatGroup[] {
+  const raw = chatStorage.get<ChatGroup[]>(groupsStorageKey(meUsername), []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (g): g is ChatGroup =>
+      Boolean(g && typeof g.id === 'string' && typeof g.name === 'string' && Array.isArray(g.members)),
+  );
+}
+
+export function upsertSavedGroup(meUsername: string, group: ChatGroup): ChatGroup[] {
+  const current = getSavedGroups(meUsername);
+  const existing = current.find((g) => g.id === group.id);
+  const mergedMembersMap = new Map<string, GroupMember>();
+  for (const m of existing?.members ?? []) {
+    mergedMembersMap.set(m.username.toLowerCase(), m);
+  }
+  for (const m of group.members) {
+    const prev = mergedMembersMap.get(m.username.toLowerCase());
+    mergedMembersMap.set(m.username.toLowerCase(), {
+      username: m.username,
+      userId: m.userId ?? prev?.userId ?? null,
+    });
+  }
+  const merged: ChatGroup = {
+    ...group,
+    members: [...mergedMembersMap.values()],
+    updatedAt:
+      existing && existing.updatedAt > group.updatedAt ? existing.updatedAt : group.updatedAt,
+  };
+  const next = [merged, ...current.filter((g) => g.id !== group.id)].slice(0, 40);
+  chatStorage.set(groupsStorageKey(meUsername), next);
+  return next;
+}
+
+export function removeSavedGroup(meUsername: string, groupId: string): ChatGroup[] {
+  const next = getSavedGroups(meUsername).filter((g) => g.id !== groupId);
+  chatStorage.set(groupsStorageKey(meUsername), next);
+  return next;
+}
+
+function isGroupMsgExpired(msg: GroupMessage): boolean {
+  return new Date(msg.expiresAt).getTime() <= Date.now();
+}
+
+export function readGroupMessages(allowedGroupIds?: Set<string>): GroupMessage[] {
+  const raw = chatStorage.get<GroupMessage[]>(LOCAL_GROUP_MESSAGES_KEY, []);
+  const arr = Array.isArray(raw) ? raw : [];
+  const fresh = arr.filter((msg) => msg && typeof msg.id === 'string' && !isGroupMsgExpired(msg));
+  if (fresh.length !== arr.length) chatStorage.set(LOCAL_GROUP_MESSAGES_KEY, fresh);
+  if (!allowedGroupIds) return fresh;
+  return fresh.filter((msg) => allowedGroupIds.has(msg.groupId));
+}
+
+export function saveGroupMessageLocal(message: GroupMessage): GroupMessage[] {
+  const current = readGroupMessages();
+  if (current.some((item) => item.id === message.id)) return current;
+  const next = [...current, message].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  chatStorage.set(LOCAL_GROUP_MESSAGES_KEY, next);
+  return next;
+}
+
+export function createChatGroupRecord(
+  name: string,
+  creator: GroupMember,
+  members: GroupMember[],
+): ChatGroup {
+  const now = new Date().toISOString();
+  const unique = new Map<string, GroupMember>();
+  unique.set(creator.username.toLowerCase(), creator);
+  for (const m of members) {
+    const clean = normalizeChatUsername(m.username);
+    if (!isChattableName(clean)) continue;
+    const key = clean.toLowerCase();
+    if (!unique.has(key)) unique.set(key, { username: clean, userId: m.userId ?? null });
+  }
+  return {
+    id: groupUid('grp'),
+    name: name.trim().slice(0, 32),
+    createdBy: creator.username,
+    members: [...unique.values()],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function createGroupMessageRecord(
+  groupId: string,
+  body: string,
+  fromUsername: string,
+  fromUserId: string | null,
+): GroupMessage {
+  const createdAt = new Date();
+  return {
+    id: groupUid('gmsg'),
+    groupId,
+    fromUserId,
+    fromUsername,
+    body: body.trim(),
+    createdAt: createdAt.toISOString(),
+    expiresAt: new Date(createdAt.getTime() + CHAT_TTL_MS).toISOString(),
+  };
+}
+
+function groupInboxTopic(username: string): string {
+  return `group-inbox:${username.trim().toLowerCase()}`;
+}
+
+/** Subscribe to real-time group invitations, member updates, and group messages for `meUsername`. */
+export function subscribeGroupInbox(
+  meUsername: string,
+  onEvent: (event: GroupInboxEvent) => void,
+): () => void {
+  const transport = createBroadcastTransport<GroupInboxEvent>(
+    groupInboxTopic(meUsername),
+    'group',
+    onEvent,
+  );
+  return () => transport.close();
+}
+
+/** Deliver a group sync or group message event to every other member's live inbox channel. */
+export function broadcastToGroupMembers(
+  group: ChatGroup,
+  event: GroupInboxEvent,
+  excludeUsername?: string | null,
+): void {
+  const excluded = excludeUsername?.trim().toLowerCase() ?? null;
+  for (const member of group.members) {
+    const lower = member.username.trim().toLowerCase();
+    if (!lower || lower === excluded) continue;
+    const transport = createBroadcastTransport<GroupInboxEvent>(
+      groupInboxTopic(member.username),
+      'group',
+      () => undefined,
+    );
+    transport.send(event);
+    // Keep channel open briefly so queued broadcast flushes after SUBSCRIBED, then clean up.
+    window.setTimeout(() => transport.close(), 2500);
+  }
 }

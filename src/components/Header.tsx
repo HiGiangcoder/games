@@ -6,11 +6,21 @@ import { AuthModal } from '@/components/AuthModal';
 import { NotificationBell } from '@/components/InboxModal';
 import './Header.css';
 
+function parseGameSlug(pathname: string): string | undefined {
+  const raw = pathname.split('/')[2];
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export function Header() {
   const playableCount = GAMES.filter((g) => (g.status ?? 'playable') !== 'coming-soon').length;
   const location = useLocation();
   const inGame = location.pathname.startsWith('/play/');
-  const game = inGame ? getGameById(location.pathname.split('/')[2]) : undefined;
+  const game = inGame ? getGameById(parseGameSlug(location.pathname)) : undefined;
   const [user, setUser] = useState<string | null>(() => getAuthUsername());
   const [displayName, setDisplayName] = useState<string | null>(() => getProfile().displayName);
   const [authOpen, setAuthOpen] = useState(false);
@@ -45,85 +55,121 @@ export function Header() {
     }
   };
 
+  const handleBackToHub = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  };
+
   return (
-    <header className="site-header">
-      <div className="container site-header-inner">
-        <div className="site-header-left">
-          <Link to="/" className="brand-link" aria-label="ORZ Games Home">
-            <span className="brand-mark" aria-hidden="true">
-              🎮
+    <>
+      <header className={`site-header ${inGame ? 'site-header-in-game' : ''}`}>
+        <div className="container site-header-inner">
+          <div className="site-header-left">
+            <Link
+              to="/"
+              className="brand-link"
+              aria-label="ORZ Games Home"
+              draggable={false}
+              onClick={handleBackToHub}
+            >
+              <span className="brand-mark" aria-hidden="true">
+                🎮
+              </span>
+              <span className="brand-text">
+                ORZ <span className="brand-accent">Games</span>
+              </span>
+            </Link>
+
+            {inGame && (
+              <>
+                <Link
+                  to="/"
+                  className="btn header-hub-btn"
+                  aria-label="Back to game hub"
+                  draggable={false}
+                  onClick={handleBackToHub}
+                >
+                  <span className="header-hub-arrow" aria-hidden="true">
+                    ←
+                  </span>
+                  <span>Hub</span>
+                </Link>
+                {game && (
+                  <h1 className="header-game-title" title={game.title}>
+                    <span aria-hidden="true">{game.icon}</span>
+                    <span className="header-game-title-text">{game.title}</span>
+                  </h1>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="header-meta">
+            {inGame && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost header-game-btn"
+                  onClick={handleToggleControls}
+                  aria-expanded={controlsOpen}
+                >
+                  {controlsOpen ? 'Hide Controls' : 'Controls'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost header-game-btn"
+                  onClick={() => void handleFullscreen()}
+                >
+                  {isFullscreen ? '⛶ Exit' : '⛶ Fullscreen'}
+                </button>
+              </>
+            )}
+
+            <NavLink
+              to="/settings"
+              className={({ isActive }) => `btn btn-ghost header-settings-btn ${isActive ? 'header-settings-active' : ''}`}
+              aria-label="Settings"
+              draggable={false}
+            >
+              ⚙ Settings
+            </NavLink>
+            <span className="header-pill">
+              <span className="header-dot" aria-hidden="true" />
+              {playableCount} {playableCount === 1 ? 'Game' : 'Games'} Ready
             </span>
-            <span>
-              ORZ <span className="brand-accent">Games</span>
-            </span>
-          </Link>
-
-          {inGame && game && (
-            <>
-              <Link to="/" className="btn btn-ghost header-hub-btn" aria-label="Back to game hub">
-                ← Hub
-              </Link>
-              <h1 className="header-game-title">
-                <span aria-hidden="true">{game.icon}</span>
-                {game.title}
-              </h1>
-            </>
-          )}
+            <NotificationBell />
+            {user ? (
+              <>
+                <Link
+                  to="/settings"
+                  className="header-user"
+                  title={user ? `Logged in as ${user}` : undefined}
+                  draggable={false}
+                >
+                  👤 {displayName ?? user}
+                </Link>
+                <button
+                  type="button"
+                  className="btn header-auth-btn"
+                  onClick={() => void signOutUser()}
+                >
+                  Logout
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn header-auth-btn"
+                onClick={() => setAuthOpen(true)}
+              >
+                Login
+              </button>
+            )}
+          </div>
         </div>
+      </header>
 
-        <div className="header-meta">
-          {inGame && (
-            <>
-              <button
-                type="button"
-                className="btn btn-ghost header-game-btn"
-                onClick={handleToggleControls}
-                aria-expanded={controlsOpen}
-              >
-                {controlsOpen ? 'Hide Controls' : 'Controls'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost header-game-btn"
-                onClick={() => void handleFullscreen()}
-              >
-                {isFullscreen ? '⛶ Exit' : '⛶ Fullscreen'}
-              </button>
-            </>
-          )}
-
-          <NavLink
-            to="/settings"
-            className={({ isActive }) => `btn btn-ghost header-settings-btn ${isActive ? 'header-settings-active' : ''}`}
-            aria-label="Settings"
-          >
-            ⚙ Settings
-          </NavLink>
-          <span className="header-pill">
-            <span className="header-dot" aria-hidden="true" />
-            {playableCount} {playableCount === 1 ? 'Game' : 'Games'} Ready
-          </span>
-          <NotificationBell />
-          {user ? (
-            <>
-              <Link to="/settings" className="header-user" title={user ? `Logged in as ${user}` : undefined}>
-                👤 {displayName ?? user}
-              </Link>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void signOutUser()}
-              >
-                Logout
-              </button>
-            </>
-          ) : (
-            <button type="button" className="btn" onClick={() => setAuthOpen(true)}>
-              Login
-            </button>
-          )}
-        </div>
-      </div>
       <AuthModal
         open={authOpen}
         onClose={() => setAuthOpen(false)}
@@ -132,6 +178,6 @@ export function Header() {
           setAuthOpen(false);
         }}
       />
-    </header>
+    </>
   );
 }

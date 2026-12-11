@@ -10,7 +10,7 @@
 
 | # | Tựa game | Slug hiện tại | Thư mục mã nguồn | Tài liệu GDD chi tiết | Điểm nhấn Redesign |
 | :-: | --- | --- | --- | --- | --- |
-| 0 | **Kiến trúc & UX-UI chung** | — | `src/components/`, `src/lib/` | `docs/gdd/README.md` *(file này)* | Hệ thống Minimalist Layout, Shared 1v1 Lobby & Sync Protocol |
+| 0 | **Kiến trúc, UX-UI & Chat 1-1** | — | `src/components/`, `src/lib/` | `docs/gdd/README.md` *(file này)* | Hệ thống Minimalist Layout, Shared 1v1 Lobby, Sync Protocol & **Hệ thống Chat 1-1** |
 | 1 | **Neon Snake** | `snake` | `src/games/snake/` | [neon-snake-redesign.md](./neon-snake-redesign.md) | Độ khó & Map Classic, Bonus Orb, 1v1 Dual-Arena Sabotage & Shared Arena (Online + Local) |
 | 2 | **Battleship** | `battleship` | `src/games/battleship/` | [battleship-redesign.md](./battleship-redesign.md) | Flow `Ready → Setup → OK → Turn Battle`, AI 3 cấp xác suất, **Chế độ Tự Chọn Dạng Thuyền (8-hướng)** |
 | 3 | **Othello** | `othelo` | `src/games/othelo/` | [othello-redesign.md](./othello-redesign.md) | Chuẩn luật WOF (Pass đúng luật), AI 4 cấp Minimax/Alpha-Beta, Handicap, 1v1 Online/Local & Flip Animation |
@@ -122,7 +122,7 @@ stateDiagram-v2
 | --- | --- |
 | **Tạo & Vào phòng** | Host gọi `InvitePanel` -> `createMatch(gameId, initialState)` tạo URL `/play/<gameId>?match=<id>&mode=online`. Guest mở link hoặc chấp nhận từ `InboxModal` -> `joinMatch(matchId, guestUsername)`. |
 | **Phân quyền chỉnh luật** | Chỉ **Host** được thay đổi cấu hình phòng ở pha `lobby` (lưới, độ khó/biến thể, timer). Khi Host đổi luật, **trạng thái `ready` của cả 2 tự reset về `false`** để tránh trường hợp Host lén đổi luật sau khi Guest đã bấm Ready! |
-| **Tương tác xã hội** | Luôn gắn `<ChatTrigger username={opponentName} userId={opponentUserId} />` ngay trên tên đối thủ trong panel Lobby và bảng tỷ số để 2 người nhắn tin nhanh. |
+| **Tương tác xã hội** | Tích hợp trực tiếp với **Hệ thống Chat 1-1** (Mục 5): gắn `<ChatTrigger username={opponentName} userId={opponentUserId} />` ngay trên tên đối thủ trong Lobby/bảng tỷ số để mở nhanh khung chat 1-1 mà không rời trận. |
 | **Mất kết nối / Rời phòng** | Lưu `lastHeartbeat` hoặc dùng Supabase Realtime Presence; nếu đối thủ mất tín hiệu quá `30s` trong pha đang chơi, hiện banner nhẹ `"Đối thủ đang mất kết nối (20s)..."` và cho phép **Nhận thắng (Claim Win)** hoặc tiếp tục chờ. |
 | **Đổi lượt công bằng khi Rematch** | Lưu `round: number` và `firstPlayer: 'host' | 'guest'`. Mỗi khi chuyển từ `done` về `lobby` cho ván mới, tự động đảo `firstPlayer` để không bên nào bị thiệt đi sau liên tục. |
 | **Tối ưu độ trễ theo thể loại** | **Turn-based (Battleship, Othello):** Ghi trực tiếp vào `matches.state` JSONB với optimistic UI + stale check trước khi commit (giống `TicTacToe.tsx`).<br>**Realtime Action (Neon Snake):** Kết hợp `matches.state` cho trạng thái Lobby/Kết quả + **Supabase Realtime Broadcast channel** (`snake-live:<matchId>`) cho gói tin vị trí/input độ trễ thấp (50–150ms, không ghi DB liên tục mỗi tick). |
@@ -136,7 +136,81 @@ Bên cạnh **1v1 Online**, người chơi có thể chọn nhanh **1v1 Local** 
 
 ---
 
-## 5. Quy chuẩn Kỹ thuật chung (Tương thích tuyệt đối với ORZ Games)
+## 5. Hệ thống Chat 1-1 Toàn Cục (Direct Message System)
+
+> **Mã nguồn nền tảng:** `src/lib/chat.ts`, `src/components/chat/ChatProvider.tsx`, `src/components/chat/ChatDock.tsx`, `src/components/chat/ChatTrigger.tsx`, bảng `public.chat_messages` trong `supabase/schema.sql`.
+
+Chat 1-1 hoạt động xuyên suốt mọi trang (từ trang chủ Hub cho tới khi đang ở trong phòng chơi Snake, Battleship, Othello), thiết kế theo phong cách **tối giản, nổi gọn ở cạnh phải** để không che khuất bàn cờ.
+
+### 5.1. Hai chức năng cốt lõi
+
+1. **Bắt đầu chat 1-1 bằng Username:**
+   - Ngay đầu bảng Chat có ô nhập nhanh **`Nhập username (ví dụ: alice hoặc @alice)`** + nút **`Chat`** (hoặc bấm `Enter`).
+   - **Quy trình xử lý:**
+     1. Tự động chuẩn hóa chuỗi nhập: cắt khoảng trắng hai đầu và bỏ tiền tố `@` nếu người dùng gõ `@username`.
+     2. Kiểm tra hợp lệ bằng `validateUsername()` và chặn trường hợp tự chat với chính mình (hiện thông báo lỗi mảnh ngay dưới ô nhập: `"Bạn không thể tự nhắn tin với chính mình."`).
+     3. Tra cứu `resolveChatPeer(username)` trong bảng `profiles` (online) hoặc tạo peer cục bộ (offline fallback). Nếu không tìm thấy tài khoản online → báo rõ `"Không tìm thấy người chơi có username này."`.
+     4. Hợp lệ → **mở ngay cửa sổ chat 1-1** với người đó đồng thời **ghim họ xuất hiện ngay trong danh sách user đang chat** (kể cả trước khi gửi tin nhắn đầu tiên!).
+   - Ngoài việc nhập tay username, người chơi cũng có thể bấm trực tiếp vào tên đối thủ (`<ChatTrigger>`) trong Lobby hoặc màn hình 1v1 của cả 3 game để mở ngay khung chat 1-1 tương ứng.
+
+2. **Hiển thị Danh sách các User bạn đang chat (Active & Recent Chat List):**
+   - Bảng Chat trượt từ cạnh phải hiển thị **danh sách toàn bộ user mà bạn đang có đoạn chat 1-1**, tổng hợp từ:
+     - **Các cuộc chat đang mở hiện tại (`openChats`)** — kể cả cuộc chat vừa nhập username bắt đầu và chưa gửi tin nào.
+     - **Các cuộc chat có tin nhắn trong 24 giờ qua (`conversations`)** — tự động đồng bộ realtime khi có tin nhắn mới đến.
+   - **Sắp xếp thông minh:** Ưu tiên theo thời điểm hoạt động gần nhất (`lastAt` mới nhất lên đầu; cuộc chat vừa khởi tạo đứng đầu cho tới khi có hoạt động mới).
+   - **Thông tin tối giản trên mỗi dòng user:**
+     - **Avatar chữ cái đầu** (hình tròn gradient gọn `30px`) + chấm xanh nhỏ nếu cửa sổ chat của user đó đang mở.
+     - **Username** (in đậm khi có tin chưa đọc).
+     - **Dòng xem trước (Preview):** Tin nhắn gần nhất (cắt gọn 1 dòng) hoặc `"Bắt đầu trò chuyện..."` nếu vừa mới mở.
+     - **Metadata phải:** Giờ tin cuối (`HH:mm`) + **Badge số tin chưa đọc** (`1..9+`).
+   - Bấm vào bất kỳ user nào trong danh sách sẽ lập tức **mở rộng / focus** cửa sổ chat 1-1 với người đó (nếu đang thu gọn thì bung ra ngay).
+
+### 5.2. Wireframe UX-UI Tối Giản của Chat 1-1
+
+```text
+DESKTOP (Nổi gọn phía phải, không che sân game)
+                                      +------------------------+  +----+
+                                      | Chats               [✕]|  | 💬 | <- Rail nút nổi
+                                      | Tin nhắn tự xóa sau 24h|  | (3)|    (Tổng unread)
+                                      |------------------------|  +----+
+                                      | [ @username... ] [Chat]|  <- Nhập username bắt đầu 1-1
+                                      |------------------------|
+                                      | ĐANG CHAT (3)          |  <- List user đang chat
+  +------------------------+          | ● [A] alice       19:42|
+  | [A] alice        ▾  ✕  |          |       "Ván nữa nhé!" (2)|
+  |------------------------|          |   [B] bob         19:15|
+  |  Hey, chơi Battleship? |          |       "Tàu chữ Z ác!"  |
+  |                19:40   |          | ● [C] charlie      Mới |
+  |         Ok tạo phòng!  |          |       "Bắt đầu chat..."|
+  |                19:41   |          |                        |
+  |------------------------|          |------------------------|
+  | [ Nhắn tin... ] [ Gửi ]|          | Tự hủy sau 24h (RLS)   |
+  +------------------------+          +------------------------+
+  ^ Cửa sổ chat 1-1 (tối đa 3 cửa sổ song song, thu gọn thành thanh mảnh khi đang tập trung chơi)
+```
+
+- **Trên Mobile (`<= 640px`):** Nút rail `💬` giữ gọn bên mép phải; khi mở danh sách hoặc khung chat 1-1, chỉ hiển thị **1 bảng/cửa sổ duy nhất** vừa màn hình để không vỡ layout, đóng lại bằng 1 chạm `✕` để quay ngay về bàn cờ.
+
+### 5.3. Quy chuẩn tương tác giữa Chat 1-1 và 3 Game Redesign
+
+| Quy tắc | Yêu cầu chi tiết |
+| --- | --- |
+| **Cô lập phím tắt (Input Focus Guard)** | Toàn bộ listener bàn phím trong **Neon Snake** (`Arrow*`, `WASD`, `Space`, `P`, `Enter`), **Battleship** (`R`), và **Othello** PHẢI bỏ qua sự kiện khi `document.activeElement` nằm trong `input`, `textarea`, hoặc `[contenteditable]` → người chơi gõ chat trong trận tuyệt đối không làm rắn rẽ hay xoay tàu ngoài ý muốn! |
+| **Thu gọn nhanh khi đang đấu** | Cửa sổ chat hỗ trợ bấm `▾` thu gọn xuống chỉ còn thanh tiêu đề mảnh ở mép dưới phải (vẫn hiện badge tin chưa đọc) để vừa theo dõi tin nhắn từ bạn bè vừa giữ thoáng 100% bàn cờ. |
+| **Chính sách tạm thời 24h & Bảo mật** | Giữ nguyên kiến trúc hiện có: mọi tin nhắn chỉ 2 bên tham gia đọc được (RLS `sender_id` / `recipient_id`) và tự động xóa vĩnh viễn sau `24 giờ`. |
+| **Trạng thái chưa đăng nhập** | Khi chưa đăng nhập, vẫn hiển thị nút `💬` kèm thông báo gọn `"Đăng nhập để nhắn tin 1-1 với người chơi khác"` (hoặc mở nhanh `AuthModal`) thay vì ẩn hoàn toàn gây khó hiểu. |
+
+### 5.4. Các điểm nâng cấp cần bổ sung vào `ChatDock.tsx` / `ChatProvider.tsx` hiện tại
+
+Khi triển khai redesign, tinh chỉnh nhẹ 4 điểm sau trên hệ thống chat sẵn có để khớp 100% trải nghiệm trên:
+1. **Chuẩn hóa `@username`:** Tự động cắt dấu `@` ở đầu chuỗi nhập trong `handleStartChat` (vì placeholder gợi ý `Message @username` nhưng `validateUsername` hiện từ chối ký tự `@`).
+2. **Hiển thị ngay user vừa bắt đầu chat trong danh sách:** Hợp nhất `openChats` vào danh sách hiển thị của `ChatDock` để ngay khi nhập username và bấm `Chat`, user đó hiện ngay trong list "Đang chat" chứ không phải đợi gửi xong tin nhắn đầu tiên.
+3. **Thông báo lỗi tự chat rõ ràng:** Hiển thị thông báo cụ thể khi người dùng nhập trùng username của chính mình thay vì im lặng xóa ô nhập.
+4. **Đánh dấu cuộc chat đang mở (`active`):** Thêm chấm trạng thái / viền nhẹ trên dòng user tương ứng trong danh sách khi cửa sổ chat 1-1 của người đó đang mở trên màn hình.
+
+---
+
+## 6. Quy chuẩn Kỹ thuật chung (Tương thích tuyệt đối với ORZ Games)
 
 1. **Tích hợp `GameShell` (`GameComponentProps`):**
    - Luôn gọi `onScoreChange?.(score)` khi mount và khi điểm đổi.
@@ -153,11 +227,11 @@ Bên cạnh **1v1 Online**, người chơi có thể chọn nhanh **1v1 Local** 
 
 ---
 
-## 6. Lộ trình Triển khai Đề xuất (Implementation Roadmap)
+## 7. Lộ trình Triển khai Đề xuất (Implementation Roadmap)
 
 | Giai đoạn | Hạng mục | Độ phức tạp | Lý do ưu tiên |
 | --- | --- | :---: | --- |
 | **Phase 1** | **Othello Redesign** (`src/games/othelo/`) | Trung bình | Sửa ngay bug luật Pass nghiêm trọng của bản cũ; cơ chế turn-based khớp 100% với hạ tầng `matches.state` đã chạy ổn ở `TicTacToe`. |
 | **Phase 2** | **Battleship Redesign** (`src/games/battleship/`) | Cao | Trọng tâm sáng tạo nhất (Placement Phase đồng thời + Custom 8-Way Ship Shapes + AI xác suất + Fog of War). |
 | **Phase 3** | **Neon Snake Redesign** (`src/games/snake/`) | Trung bình - Cao | Nâng cấp mượt 60fps interpolation, Classic Options, Local 1v1 Shared Arena, và Online 1v1 (Dual-Arena Sabotage + Broadcast Shared Arena). |
-| **Phase 4** | **Polish & Cross-Game QA** | Thấp | Kiểm tra responsive mobile (`<= 640px`), Fullscreen mode, mất mạng giữa chừng, và `npm run typecheck && npm run build`. |
+| **Phase 4** | **Tinh chỉnh Chat 1-1 & Cross-Game QA** | Thấp | Bổ sung 4 tinh chỉnh UX của Chat 1-1 (`@username`, hiển thị user đang mở chat trong list, input focus guard), kiểm tra responsive mobile (`<= 640px`), Fullscreen mode, và `npm run typecheck && npm run build`. |

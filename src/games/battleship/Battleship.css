@@ -1,60 +1,379 @@
+/* Battleship: slim left column + asymmetric battle boards (minimum UI). */
+
 .battleship-root {
+  --battleship-max-h: max(240px, min(calc(100dvh - 330px), 1000px));
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.9rem;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.battleship-left {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.6rem;
+  width: 230px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.battleship-mode-group {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.battleship-mode-group .btn {
+  flex: 1;
+  justify-content: center;
+}
+
+.battleship-left .invite-panel {
+  padding: 12px;
+  max-width: 100%;
+}
+
+.battleship-panel {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 0.75rem;
-  width: 100%;
+  gap: 0.35rem;
+  padding: 10px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+  background: rgba(15, 23, 42, 0.7);
 }
 
-.battleship-mode-bar,
-.minesweeper-mode-bar,
-.tic-tac-toe-mode-bar,
-.othelo-mode-bar {
+.battleship-player-row {
   display: flex;
-  gap: 0.5rem;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.15));
+  font-size: 0.78rem;
 }
 
-.battleship-dual,
-.minesweeper-dual,
-.tic-tac-toe-dual,
-.othelo-dual {
+.battleship-ready-yes {
+  color: var(--accent-success, #4ade80);
+  font-weight: 700;
+}
+
+.battleship-stat-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted, #94a3b8);
+}
+
+.battleship-stat-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.battleship-detail {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-secondary, #94a3b8);
+}
+
+.battleship-notice {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent-warning, #fbbf24);
+}
+
+.battleship-actions {
   display: flex;
   flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.battleship-actions .btn {
+  flex: 1 1 auto;
   justify-content: center;
-  gap: 1rem;
+}
+
+.battleship-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.battleship-pill-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.battleship-pill-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted, #94a3b8);
+}
+
+.battleship-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.battleship-pill {
+  padding: 4px 8px;
+  font-size: 0.74rem;
+}
+
+.battleship-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.battleship-roster-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.15));
+  background: rgba(15, 23, 42, 0.6);
+  color: inherit;
+  font-size: 0.78rem;
+  text-align: left;
 }
 
-.battleship-dual > *,
-.minesweeper-dual > *,
-.tic-tac-toe-dual > *,
-.othelo-dual > * {
-  flex: 1 1 300px;
-  min-width: 0;
+.battleship-roster-item-active {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.1);
 }
 
-.battleship-solo,
-.minesweeper-solo,
-.tic-tac-toe-solo,
-.othelo-solo {
+.battleship-roster-item-static {
+  cursor: default;
+}
+
+.battleship-roster-code {
+  font-family: var(--font-mono, monospace);
+  font-weight: 800;
+  min-width: 2.2em;
+}
+
+.battleship-roster-dots {
+  display: inline-flex;
+  gap: 3px;
+  flex: 1 1 auto;
+}
+
+.battleship-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid;
+  background: transparent;
+}
+
+.battleship-dot-on {
+  background: currentColor;
+}
+
+.battleship-roster-count {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  color: var(--text-secondary, #94a3b8);
+}
+
+.battleship-sunk-label {
+  color: var(--accent-warning, #fbbf24);
+  font-weight: 700;
+}
+
+/* Play area */
+.battleship-play {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.5rem;
-  width: 100%;
+  gap: 0.55rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.battleship-board-wrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 1;
+}
+
+.battleship-board-wrap-single {
+  margin: 0 auto;
 }
 
 .battleship-canvas {
   display: block;
-  width: min(100%, calc(100dvh - 340px), 860px);
-  aspect-ratio: 1;
+  width: 100%;
+  height: 100%;
   border-radius: 12px;
   background: #070b14;
   box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+  cursor: pointer;
 }
 
-.battleship-hint {
-  margin: 0;
-  font-size: 0.82rem;
+.battleship-battle {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0.7rem;
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.battleship-board-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
+  flex: 1.65 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.battleship-board-pane .battleship-board-wrap {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  max-height: 100%;
+}
+
+.battleship-board-pane-own {
+  flex: 1 1 auto;
+}
+
+.battleship-pane-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
   color: var(--text-secondary, #94a3b8);
+}
+
+.battleship-board-pane-own .battleship-board-wrap {
+  opacity: 0.96;
+}
+
+.battleship-mobile-tabs {
+  display: none;
+  gap: 0.4rem;
+  width: 100%;
+}
+
+.battleship-mobile-tabs .btn {
+  flex: 1;
+  justify-content: center;
+}
+
+.battleship-locked-veil {
+  position: absolute;
+  inset: auto 12px 12px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  background: rgba(6, 20, 16, 0.82);
+  color: var(--accent-success, #4ade80);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+
+.battleship-shield {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem;
+  width: min(100%, 560px);
+  min-height: 320px;
+  padding: 28px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+  background: rgba(15, 23, 42, 0.85);
+  text-align: center;
+}
+
+.battleship-shield h2 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+
+.battleship-shield p {
+  margin: 0;
+  color: var(--text-secondary, #94a3b8);
+  line-height: 1.5;
+}
+
+.game-shell-stage:fullscreen .battleship-root {
+  --battleship-max-h: max(240px, calc(100dvh - 80px));
+}
+
+@media (max-width: 860px) {
+  .battleship-root {
+    flex-wrap: wrap;
+  }
+
+  .battleship-left {
+    width: 100%;
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .battleship-left .invite-panel,
+  .battleship-panel {
+    width: min(100%, 440px);
+    margin: 0 auto;
+  }
+
+  .battleship-play {
+    width: 100%;
+    height: auto;
+  }
+
+  .battleship-mobile-tabs {
+    display: flex;
+  }
+
+  .battleship-battle {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .battleship-board-pane-mobile-hidden {
+    display: none;
+  }
+
+  .battleship-board-pane,
+  .battleship-board-pane-own {
+    width: 100%;
+    flex: 0 0 auto;
+  }
+
+  .battleship-board-pane-own .battleship-board-wrap {
+    height: 100%;
+  }
 }
