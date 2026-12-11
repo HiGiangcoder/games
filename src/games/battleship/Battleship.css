@@ -1,7 +1,7 @@
 /* Battleship: slim left column + asymmetric battle boards (minimum UI). */
 
 .battleship-root {
-  --battleship-max-h: max(240px, min(calc(100dvh - 330px), 1000px));
+  --battleship-max-h: max(240px, min(calc(100dvh - 430px), 860px));
   display: flex;
   align-items: flex-start;
   justify-content: center;
