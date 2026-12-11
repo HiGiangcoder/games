@@ -18,7 +18,7 @@ import {
   validateUsername,
 } from '@/lib/auth';
 import { isOnlineEnabled } from '@/lib/supabase';
-import { playSfx } from '@/lib/audioAssets';
+import { playSfx, setMusicAutoMuted } from '@/lib/audioAssets';
 import { createGameStorage } from '@/lib/storage';
 import {
   broadcastToGroupMembers,
@@ -1518,6 +1518,26 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     },
     [me, myAvatar, openChats, savedPeers],
   );
+
+  const isVoiceInUse = useMemo(() => {
+    for (const [key, snap] of Object.entries(voiceSnapshots)) {
+      if (snap.micOn) return true;
+      if (
+        snap.remoteMicOn &&
+        !snap.pausedByOtherRoom &&
+        isLocalSpeakerEnabled(voiceSettings, key)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [voiceSettings, voiceSnapshots]);
+
+  // Automatically mute background game/hub music whenever voice chat is active.
+  useEffect(() => {
+    setMusicAutoMuted('voice-chat', isVoiceInUse);
+    return () => setMusicAutoMuted('voice-chat', false);
+  }, [isVoiceInUse]);
 
   const activeVoiceCount = useMemo(() => {
     const keys = new Set<string>();

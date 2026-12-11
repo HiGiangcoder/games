@@ -1000,6 +1000,10 @@
 }
 
 .chat-screen-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1071,6 +1075,10 @@
 }
 
 .chat-screen-stage-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1111,6 +1119,12 @@
   background: var(--bg-surface-elevated);
   font-size: 0.86rem;
   font-weight: 600;
+}
+
+.chat-screen-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
 }
 
 .chat-screen-modal-video {

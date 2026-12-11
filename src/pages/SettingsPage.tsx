@@ -16,10 +16,13 @@ import { AVATAR_PRESETS, presetValue, processAvatarUpload } from '@/lib/avatar';
 import { isOnlineEnabled } from '@/lib/supabase';
 import {
   getAudioSettings,
+  isMusicAutoMuted,
   playSfx,
   resetAudioSettings,
+  setMusicAutoMuted,
   setMusicVolume,
   setSfxVolume,
+  subscribeMusicAutoMuted,
   type AudioSettings,
 } from '@/lib/audioAssets';
 import { createProcessedMic, type ProcessedMicHandle } from '@/lib/voice';
@@ -62,6 +65,7 @@ export function SettingsPage() {
   const [profile, setProfile] = useState<AuthProfile>(getProfile);
   const [audio, setAudio] = useState<AudioSettings>(getAudioSettings);
   const [voice, setVoice] = useState<VoiceSettings>(getVoiceSettings);
+  const [musicMutedByVoice, setMusicMutedByVoice] = useState<boolean>(isMusicAutoMuted);
 
   const [avatarMsg, setAvatarMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -99,15 +103,19 @@ export function SettingsPage() {
       setVoice(next);
       micHandleRef.current?.updateSettings(next);
     });
+    const unsubscribeMusicMute = subscribeMusicAutoMuted(setMusicMutedByVoice);
     return () => {
       unsubscribe();
       unsubscribeVoice();
+      unsubscribeMusicMute();
+      setMusicAutoMuted('mic-check', false);
       micHandleRef.current?.stop();
       micHandleRef.current = null;
     };
   }, []);
 
   const stopMicCheck = useCallback(() => {
+    setMusicAutoMuted('mic-check', false);
     if (!micHandleRef.current) return;
     micHandleRef.current.stop();
     micHandleRef.current = null;
@@ -275,6 +283,7 @@ export function SettingsPage() {
       );
       micHandleRef.current = handle;
       setMicTesting(true);
+      setMusicAutoMuted('mic-check', true);
     } catch (err) {
       setMicTestError(err instanceof Error ? err.message : 'Could not access microphone.');
     }
@@ -743,7 +752,11 @@ export function SettingsPage() {
             <label className="settings-field">
               <span className="settings-label">
                 <span>🎵 Music volume</span>
-                <span className="settings-value">{Math.round(audio.musicVolume * 100)}%</span>
+                <span className="settings-value">
+                  {musicMutedByVoice
+                    ? `0% (Auto-muted during voice · saved ${Math.round(audio.musicVolume * 100)}%)`
+                    : `${Math.round(audio.musicVolume * 100)}%`}
+                </span>
               </span>
               <input
                 type="range"

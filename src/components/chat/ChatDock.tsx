@@ -7,7 +7,6 @@ import {
   type PointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
 import { AuthModal } from '@/components/AuthModal';
 import { UserAvatar } from '@/components/UserAvatar';
 import { normalizeChatUsername, searchChatPeers, type ChatPeer } from '@/lib/chat';
@@ -43,6 +42,48 @@ function isCompactViewport(): boolean {
 function stopGameHotkeys(event: KeyboardEvent<HTMLElement>): void {
   // Prevent typing in chat inputs from bubbling up to window game listeners (Snake, Block Stack, etc.).
   event.nativeEvent.stopPropagation();
+}
+
+/** Monitor with upward arrow: universally recognizable Share Screen icon. */
+function ShareScreenIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <path d="M8 21h8" />
+      <path d="M12 17v4" />
+      <path d="M12 13V7" />
+      <path d="m9 10 3-3 3 3" />
+    </svg>
+  );
+}
+
+/** Single circle knob sliding on a horizontal bar: intuitive volume adjustment icon. */
+function VolumeSliderIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <line x1="3" y1="12" x2="21" y2="12" />
+      <circle cx="14" cy="12" r="4" fill="currentColor" />
+    </svg>
+  );
 }
 
 function ScreenVideo({ stream, className }: { stream: MediaStream; className: string }) {
@@ -277,7 +318,7 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
             )}
             {chat.collapsed && (voice.screenSharing || voice.remoteScreen) && (
               <span className="chat-voice-pill chat-screen-pill" title="Screen sharing">
-                🖥
+                <ShareScreenIcon size={11} />
               </span>
             )}
             {chat.collapsed && unread > 0 && (
@@ -399,7 +440,7 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
                   disabled={!canChat || screenBusy}
                   onClick={() => void handleToggleScreen()}
                 >
-                  {screenBusy ? '…' : '🖥'}
+                  {screenBusy ? '…' : <ShareScreenIcon />}
                 </button>
                 {isGroup ? (
                   <button
@@ -410,7 +451,7 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
                     title="Members & per-user volume (0%-200%)"
                     onClick={() => setMembersOpen((prev) => !prev)}
                   >
-                    🎚
+                    <VolumeSliderIcon />
                   </button>
                 ) : (
                   <button
@@ -421,17 +462,9 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
                     title={`Adjust ${chat.username}'s volume (0%-200%)`}
                     onClick={() => setDmVolumeOpen((prev) => !prev)}
                   >
-                    🎚
+                    <VolumeSliderIcon />
                   </button>
                 )}
-                <Link
-                  to="/settings#voice"
-                  className="chat-voice-btn"
-                  aria-label="Open Account Voice & Mic Settings"
-                  title="Voice, Mic Check & Discord Filter Settings"
-                >
-                  ⚙
-                </Link>
               </span>
             </div>
 
@@ -575,8 +608,11 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
             {voice.screenSharing && (
               <div className="chat-screen-banner">
                 <span className="chat-screen-banner-text">
-                  🖥 Sharing screen
-                  {!voice.screenHasAudio && ' · no system audio'}
+                  <ShareScreenIcon size={13} />
+                  <span>
+                    Sharing screen
+                    {!voice.screenHasAudio && ' · no system audio'}
+                  </span>
                 </span>
                 <span className="chat-screen-banner-actions">
                   {voice.screenHasAudio && (
@@ -609,7 +645,8 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
                 />
                 <div className="chat-screen-stage-bar">
                   <span className="chat-screen-stage-label">
-                    🖥 @{voice.remoteScreen.from}&apos;s screen
+                    <ShareScreenIcon size={13} />
+                    <span>@{voice.remoteScreen.from}&apos;s screen</span>
                   </span>
                   <span className="chat-screen-banner-actions">
                     {voice.remoteScreen.hasAudio && (
@@ -727,7 +764,10 @@ function ChatWindow({ chat }: { chat: OpenChat }) {
           >
             <div className="chat-screen-modal-box" onClick={(e) => e.stopPropagation()}>
               <div className="chat-screen-modal-head">
-                <span>🖥 @{voice.remoteScreen.from}&apos;s screen</span>
+                <span className="chat-screen-modal-title">
+                  <ShareScreenIcon size={16} />
+                  <span>@{voice.remoteScreen.from}&apos;s screen</span>
+                </span>
                 <div className="chat-screen-banner-actions">
                   {voice.remoteScreen.hasAudio && voice.remoteScreen.sharerAudioEnabled && (
                     <button
@@ -1059,17 +1099,6 @@ export function ChatDock() {
                 + Group
               </button>
             )}
-            <Link
-              to="/settings#voice"
-              className="btn btn-ghost chat-icon-btn"
-              title="Account, Avatar & Voice Settings"
-              aria-label="Voice and account settings"
-              onClick={() => {
-                if (isCompactViewport()) setPanelOpen(false);
-              }}
-            >
-              ⚙
-            </Link>
             <button
               type="button"
               className="btn btn-ghost chat-icon-btn"
@@ -1342,7 +1371,7 @@ export function ChatDock() {
                               )}
                               {conversation.screenActive && (
                                 <span className="chat-voice-pill chat-screen-pill" title="Screen share active">
-                                  🖥
+                                  <ShareScreenIcon size={11} />
                                 </span>
                               )}
                             </span>

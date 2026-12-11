@@ -156,6 +156,41 @@ let currentTrack: MusicTrack | null = null;
 let desiredTrack: MusicTrack = 'hub';
 let musicStarted = false;
 const fadeTimers = new Set<number>();
+const musicMuteSources = new Set<string>();
+const musicMuteListeners = new Set<(muted: boolean) => void>();
+
+function effectiveMusicVolume(): number {
+  return musicMuteSources.size > 0 ? 0 : settings.musicVolume;
+}
+
+export function isMusicAutoMuted(): boolean {
+  return musicMuteSources.size > 0;
+}
+
+export function subscribeMusicAutoMuted(listener: (muted: boolean) => void): () => void {
+  musicMuteListeners.add(listener);
+  return () => {
+    musicMuteListeners.delete(listener);
+  };
+}
+
+/**
+ * Temporarily mute background music while voice chat or mic check is active,
+ * without overwriting the user's saved music volume setting.
+ */
+export function setMusicAutoMuted(source: string, muted: boolean): void {
+  const wasMuted = musicMuteSources.size > 0;
+  if (muted) musicMuteSources.add(source);
+  else musicMuteSources.delete(source);
+  const nowMuted = musicMuteSources.size > 0;
+  if (wasMuted === nowMuted) return;
+
+  for (const listener of musicMuteListeners) listener(nowMuted);
+  if (!musicEl) return;
+  clearFadeTimers();
+  const target = effectiveMusicVolume();
+  fadeTo(musicEl, musicEl.volume, target, nowMuted ? 160 : 300);
+}
 
 function clearFadeTimers(): void {
   for (const timer of fadeTimers) window.clearInterval(timer);
@@ -163,7 +198,7 @@ function clearFadeTimers(): void {
 }
 
 function applyMusicVolume(): void {
-  if (musicEl) musicEl.volume = settings.musicVolume;
+  if (musicEl) musicEl.volume = effectiveMusicVolume();
 }
 
 /** Fade an audio element to `to` over `durationMs`, calling `onDone` at the end. */
@@ -208,7 +243,7 @@ function swapTrack(track: MusicTrack): void {
   audio.play().catch(() => {
     // Music starts on the first user gesture if autoplay is blocked.
   });
-  fadeTo(audio, 0, settings.musicVolume, CROSSFADE_MS);
+  fadeTo(audio, 0, effectiveMusicVolume(), CROSSFADE_MS);
 }
 
 /**
