@@ -57,7 +57,7 @@ interface LobbyState {
   firstPlayer: Mark;
 }
 
-const WIN_LENGTH = 3;
+const WIN_LENGTH = 5;
 /** Visible area always extends this many cells beyond the ticked area. */
 const VIEW_MARGIN = 5;
 /** A move must be within this Chebyshev distance of the nearest ticked cell. */
@@ -321,9 +321,11 @@ function chooseAiMove(board: BoardState, aiMark: Mark): Point | null {
       const oppBehind = countRunSide(board.marks, x, y, -dx, -dy, opponent);
       const placed = myAhead + myBehind + 1;
       if (placed >= WIN_LENGTH) score += 1000;
-      else if (placed === 2) score += 140;
-      else if (myAhead + myBehind === 1) score += 18;
-      if (oppAhead + oppBehind === 2) score += 500;
+      else if (placed === WIN_LENGTH - 1) score += 240;
+      else if (placed === 3) score += 80;
+      else if (placed === 2) score += 18;
+      if (oppAhead + oppBehind === WIN_LENGTH - 2) score += 700;
+      else if (oppAhead + oppBehind === 2) score += 90;
       else if (oppAhead + oppBehind === 1) score += 8;
       // Reward open ends the AI could extend into next turn.
       if (!board.marks.has(keyOf(x + dx * (myAhead + 1), y + dy * (myAhead + 1)))) score += 6;
@@ -706,7 +708,7 @@ function ModeButtons({
 }
 
 const RULES_HINT =
-  'Three X or O in a row wins. The board is infinite: the view always extends 5 cells beyond the marks and grows as you play outward, and each move must land within 5 cells of an existing mark.';
+  'Five X or O in a row wins. The board is infinite: the view always extends 5 cells beyond the marks and grows as you play outward, and each move must land within 5 cells of an existing mark.';
 
 function RulesHint() {
   return <p className="tic-tac-toe-hint">{RULES_HINT}</p>;
@@ -824,7 +826,7 @@ function SoloGame({
       ? 'Your turn'
       : 'Machine thinking…';
   const statusDetail = board.winner
-    ? `Three ${board.winner} in a row.`
+    ? `Five ${board.winner} in a row.`
     : board.turn === HUMAN_MARK
       ? board.marks.size === 0
         ? 'Place an X anywhere in view.'
@@ -1152,7 +1154,7 @@ function OnlineGame({
   } else if (lobby?.phase === 'done' && lobby.result) {
     statusMark = lobby.result.winnerMark;
     statusTitle = lobby.result.winner === role ? 'You win!' : `${opponentName ?? 'Opponent'} wins`;
-    statusDetail = `Three ${lobby.result.winnerMark} in a row.`;
+    statusDetail = `Five ${lobby.result.winnerMark} in a row.`;
   } else if (lobby?.phase === 'running') {
     statusTitle = isMyTurn ? 'Your turn' : `${opponentName ?? 'Opponent'}'s turn`;
     statusDetail = isMyTurn
