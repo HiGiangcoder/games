@@ -7,13 +7,6 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
-# Vite inlines VITE_* values at build time. These must be supplied by CI/VPS
-# build args, otherwise the deployed app silently falls back to local-only
-# accounts/chat instead of the shared Supabase project.
-ARG VITE_SUPABASE_URL=
-ARG VITE_SUPABASE_ANON_KEY=
-ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL
-ENV VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY
 RUN npm run build
 
 # Stage 2: Serve static bundle with Nginx

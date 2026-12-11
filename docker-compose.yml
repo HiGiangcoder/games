@@ -1,4 +1,29 @@
 services:
+  orz-api:
+    image: ${API_IMAGE_NAME:-ghcr.io/higiangcoder/games-api:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: orz-api
+    restart: unless-stopped
+    environment:
+      PORT: "4000"
+      HOST: "0.0.0.0"
+      DATABASE_PATH: /data/orz-games.sqlite
+      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
+    expose:
+      - "4000"
+    volumes:
+      - ${DATA_DIR:-./data}:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
   games-web:
     image: ${IMAGE_NAME:-ghcr.io/higiangcoder/games:latest}
     build:
@@ -6,6 +31,8 @@ services:
       dockerfile: Dockerfile
     container_name: games-web
     restart: unless-stopped
+    depends_on:
+      - orz-api
     ports:
       - "127.0.0.1:8067:80"
     healthcheck:

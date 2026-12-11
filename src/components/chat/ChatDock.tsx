@@ -1310,7 +1310,7 @@ export function ChatDock() {
     setPanelOpen(!panelOpen);
   };
 
-  // Live username search verifying against registered users (online Supabase profiles or local accounts).
+  // Live username search verifying against registered users (online backend profiles or local accounts).
   useEffect(() => {
     const query = normalizeChatUsername(target);
     if (!panelOpen || !me || !canChat || query.length < 1) {

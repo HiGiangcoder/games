@@ -1,5 +1,5 @@
 import { createGameStorage } from '@/lib/storage';
-import { isOnlineEnabled, supabase } from '@/lib/supabase';
+import { backendFetch, BackendRequestError } from '@/lib/backend';
 
 const authStorage = createGameStorage('auth');
 
@@ -196,11 +196,6 @@ export function validateDisplayName(displayName: string): string | null {
   return null;
 }
 
-/** Supabase needs an email; derive a stable internal one from the username. */
-function deriveEmail(username: string): string {
-  return `${normalizeUsername(username)}@orz.games`;
-}
-
 function setLocalUser(username: string): void {
   authStorage.set('username', username.trim());
 }
@@ -211,28 +206,6 @@ function clearLocalUser(): void {
   authStorage.remove('avatar');
 }
 
-async function upsertProfile(
-  userId: string,
-  username: string,
-  displayName?: string | null,
-  avatar?: string | null,
-): Promise<boolean> {
-  if (!supabase) return false;
-  const row: Record<string, unknown> = {
-    id: userId,
-    username: normalizeUsername(username),
-    updated_at: new Date().toISOString(),
-  };
-  if (displayName !== undefined) {
-    row.display_name = displayName?.trim() ? displayName.trim() : null;
-  }
-  if (avatar !== undefined) {
-    row.avatar_url = avatar?.trim() ? avatar.trim() : null;
-  }
-  const { error } = await supabase.from('profiles').upsert(row);
-  return !error;
-}
-
 interface SessionProfileInfo {
   username: string;
   displayName: string | null;
@@ -241,75 +214,20 @@ interface SessionProfileInfo {
   isDisabled: boolean;
 }
 
-function userMetaString(user: { user_metadata?: Record<string, unknown> }, key: string): string | null {
-  const value = user.user_metadata?.[key];
-  return typeof value === 'string' && value.trim().length > 0 ? value : null;
-}
-
-function usernameFromSessionUser(
-  user: { email?: string; user_metadata?: Record<string, unknown> },
-): string | null {
-  const fromMeta = userMetaString(user, 'username');
-  if (fromMeta) return normalizeUsername(fromMeta);
-  const fromEmail = user.email?.split('@')[0];
-  if (fromEmail) return normalizeUsername(fromEmail);
-  const stored = getAuthUsername();
-  return stored ? normalizeUsername(stored) : null;
-}
-
-/**
- * Single source of truth for online identity: a Supabase session is only
- * usable once its matching `profiles` row exists. This runs on sign-in,
- * sign-up completion and session restore, so accounts created by older buggy
- * flows heal themselves instead of staying invisible to other users.
- */
-async function ensureProfileForSession(user: {
-  id: string;
-  email?: string;
-  user_metadata?: Record<string, unknown>;
-}): Promise<SessionProfileInfo | null> {
-  if (!supabase) return null;
-  const username = usernameFromSessionUser(user);
-  if (!username) return null;
-
-  const displayName =
-    userMetaString(user, 'displayName') ??
-    userMetaString(user, 'display_name') ??
-    getStoredDisplayName();
-  const avatar =
-    userMetaString(user, 'avatar') ??
-    userMetaString(user, 'avatar_url') ??
-    getStoredAvatar();
-
-  const { data: existing } = await supabase
-    .from('profiles')
-    .select('id, username, display_name, avatar_url, role, is_disabled')
-    .eq('id', user.id)
-    .maybeSingle();
-
-  if (existing) {
-    const existingUsername = normalizeUsername(String(existing.username ?? username));
-    if (existingUsername !== username) {
-      await upsertProfile(user.id, existingUsername, displayName, avatar);
-    }
-    return {
-      username: existingUsername,
-      displayName:
-        typeof existing.display_name === 'string' && existing.display_name.trim()
-          ? existing.display_name.trim()
-          : displayName,
-      avatar:
-        typeof existing.avatar_url === 'string' && existing.avatar_url.trim()
-          ? existing.avatar_url.trim()
-          : avatar,
-      role: existing.role === 'admin' ? 'admin' : 'user',
-      isDisabled: existing.is_disabled === true,
-    };
-  }
-
-  const created = await upsertProfile(user.id, username, displayName, avatar);
-  if (!created) return null;
-  return { username, displayName, avatar, role: 'user', isDisabled: false };
+function profileInfoFromServerUser(user: {
+  username: string;
+  displayName?: string | null;
+  avatar?: string | null;
+  role?: string;
+  isDisabled?: boolean;
+}): SessionProfileInfo {
+  return {
+    username: normalizeUsername(user.username),
+    displayName: user.displayName ?? null,
+    avatar: user.avatar ?? null,
+    role: user.role === 'admin' ? 'admin' : 'user',
+    isDisabled: user.isDisabled === true,
+  };
 }
 
 function applyOnlineSession(userId: string, info: SessionProfileInfo): void {
@@ -328,46 +246,25 @@ function applyOnlineSession(userId: string, info: SessionProfileInfo): void {
   notify();
 }
 
-/** Wire Supabase auth state into the cached user + localStorage mirror. */
+/** Restore the self-hosted backend session (cookie) into the local mirror. */
 export function initAuth(): void {
-  if (initialized || !supabase) return;
+  if (initialized) return;
   initialized = true;
-
-  const applySession = (user: {
-    id: string;
-    email?: string;
-    user_metadata?: Record<string, unknown>;
-  } | null) => {
-    if (!user) {
-      cachedUser = null;
-      clearLocalUser();
-      notify();
-      return;
-    }
-    void ensureProfileForSession(user).then((info) => {
-      if (!info) {
-        // Session exists but username/profile could not be resolved yet.
-        // Keep the local mirror untouched and retry on the next auth event
-        // instead of pretending to be a fully synced online user.
-        notify();
-        return;
+  void (async () => {
+    try {
+      const data = await backendFetch<{ user: { id: string; username: string; displayName?: string | null; avatar?: string | null; role?: string; isDisabled?: boolean } }>('/api/auth/me');
+      if (data.user?.id) {
+        applyOnlineSession(data.user.id, profileInfoFromServerUser(data.user));
       }
-      applyOnlineSession(user.id, info);
-    });
-  };
-
-  supabase.auth.getSession().then(({ data }) => {
-    if (data.session?.user) applySession(data.session.user);
-  });
-
-  supabase.auth.onAuthStateChange((_event, session) => {
-    applySession(session?.user ?? null);
-  });
+    } catch {
+      // 401/no backend in local dev: keep the offline local mirror as-is.
+    }
+  })();
 }
 
 /**
  * Sign in with username + password. When online accounts are configured this
- * uses Supabase (auto-registering on first login); otherwise it keeps the
+ * uses the self-hosted backend (auto-registering on first login); otherwise it keeps the
  * original local-only nickname behaviour. Returns an error or null.
  */
 export async function signIn(username: string, password: string): Promise<string | null> {
@@ -376,7 +273,7 @@ export async function signIn(username: string, password: string): Promise<string
   if (!password) return 'Please enter a password.';
   const name = username.trim();
 
-  if (!isOnlineEnabled || !supabase) {
+  if ((import.meta.env.VITE_FORCE_LOCAL_AUTH as string | undefined) === '1') {
     const existingProfile = findLocalProfile(name);
     const displayName = existingProfile?.displayName ?? getStoredDisplayName();
     const avatar = existingProfile?.avatar ?? getStoredAvatar();
@@ -397,85 +294,51 @@ export async function signIn(username: string, password: string): Promise<string
     return null;
   }
 
-  const email = deriveEmail(name);
   const savedDisplayName = getStoredDisplayName();
   const savedAvatar = getStoredAvatar();
-  const signedIn = await supabase.auth.signInWithPassword({ email, password });
-  if (!signedIn.error && signedIn.data.session && signedIn.data.user) {
-    const info = await ensureProfileForSession(signedIn.data.user);
-    if (!info) {
-      return 'Signed in, but your profile could not be synced. Please try again.';
-    }
-    applyOnlineSession(signedIn.data.user.id, info);
+  try {
+    const data = await backendFetch<{ user: { id: string; username: string; displayName?: string | null; avatar?: string | null; role?: string; isDisabled?: boolean } }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username: normalizeUsername(name), password, displayName: savedDisplayName, avatar: savedAvatar }),
+      },
+    );
+    const sessionUser = data.user;
+    if (!sessionUser?.id) return 'Signed in, but your profile could not be synced. Please try again.';
+    applyOnlineSession(sessionUser.id, profileInfoFromServerUser(sessionUser));
     return null;
+  } catch (error) {
+    if (error instanceof BackendRequestError) return error.message;
+    return 'Could not reach the server. Please try again.';
   }
-
-  if (signedIn.error && signedIn.error.message === 'Invalid login credentials') {
-    // Either the account does not exist yet, or the password is wrong. Try to
-    // create the account once; if creation succeeds but returns no session
-    // (email confirmation enabled), do NOT fake a logged-in state.
-    const signedUp = await supabase.auth.signUp({
-      email,
-      password,
-      options: { data: { username: normalizeUsername(name), displayName: savedDisplayName, avatar: savedAvatar } },
-    });
-    if (signedUp.error) {
-      return signedUp.data.user
-        ? 'Could not sign in. Please check your password.'
-        : 'Could not create this account. Try another username.';
-    }
-    if (signedUp.data.session && signedUp.data.user) {
-      const info = await ensureProfileForSession(signedUp.data.user);
-      if (!info) return 'Created your account, but your profile could not be synced. Please sign in again.';
-      applyOnlineSession(signedUp.data.user.id, info);
-      return null;
-    }
-    const retry = await supabase.auth.signInWithPassword({ email, password });
-    if (!retry.error && retry.data.session && retry.data.user) {
-      const info = await ensureProfileForSession(retry.data.user);
-      if (!info) return 'Signed in, but your profile could not be synced. Please try again.';
-      applyOnlineSession(retry.data.user.id, info);
-      return null;
-    }
-    return 'Account created, but this project requires email confirmation before sign-in. Disable email confirmation for @orz.games accounts in Supabase Auth, then try again.';
-  }
-
-  return signedIn.error
-    ? `Could not sign in: ${signedIn.error.message}`
-    : 'Could not sign in. Please try again.';
 }
 
 /** Sign out and clear the stored username. */
 export async function signOutUser(): Promise<void> {
   clearLocalUser();
   cachedUser = null;
-  if (supabase) {
-    await supabase.auth.signOut().catch(() => undefined);
+  try {
+    await backendFetch('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // Already signed out / offline: local state is cleared either way.
   }
   notify();
 }
 
-/** Resolve the current user id, refreshing from Supabase when needed. */
+/** Resolve the current user id, refreshing from the backend when needed. */
 export async function resolveUserId(): Promise<string | null> {
   if (cachedUser) return cachedUser.id;
-  if (!supabase) return null;
-  const { data } = await supabase.auth.getUser();
-  if (data.user) {
-    const username =
-      (data.user.user_metadata?.username as string | undefined) ?? getAuthUsername();
-    if (username) {
-      const info = await ensureProfileForSession(data.user);
-      if (!info) return null;
-      cachedUser = {
-        id: data.user.id,
-        username: info.username,
-        displayName: info.displayName,
-        avatar: info.avatar,
-        role: info.role,
-        isDisabled: info.isDisabled,
-      };
-      return cachedUser.id;
+  try {
+    const data = await backendFetch<{ user: { id: string; username: string; displayName?: string | null; avatar?: string | null; role?: string; isDisabled?: boolean } }>('/api/auth/me');
+    const sessionUser = data.user;
+    if (sessionUser && sessionUser.id) {
+      const resolvedId = sessionUser.id;
+      applyOnlineSession(resolvedId, profileInfoFromServerUser(sessionUser));
+      return resolvedId;
     }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -508,12 +371,14 @@ export async function updateDisplayName(displayName: string): Promise<string | n
   setStoredDisplayName(name);
   if (cachedUser) cachedUser = { ...cachedUser, displayName: name };
   recordLocalProfile(username, name, cachedUser?.avatar ?? getStoredAvatar());
-  if (supabase && isOnlineEnabled) {
-    const userId = await resolveUserId();
-    if (userId) {
-      await supabase.auth.updateUser({ data: { username, displayName: name } });
-      await upsertProfile(userId, username, name);
-    }
+  try {
+    const data = await backendFetch<{ user: { id: string; username: string; displayName?: string | null; avatar?: string | null; role?: string; isDisabled?: boolean } }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ displayName: name }),
+    });
+    if (data.user?.id) applyOnlineSession(data.user.id, profileInfoFromServerUser(data.user));
+  } catch (error) {
+    if (error instanceof BackendRequestError) return error.message;
   }
   notify();
   return null;
@@ -527,83 +392,75 @@ export async function updateAvatar(avatar: string | null): Promise<string | null
   setStoredAvatar(clean);
   if (cachedUser) cachedUser = { ...cachedUser, avatar: clean };
   recordLocalProfile(username, cachedUser?.displayName ?? getStoredDisplayName(), clean);
-  if (supabase && isOnlineEnabled) {
-    const userId = await resolveUserId();
-    if (userId) {
-      const displayName = cachedUser?.displayName ?? getStoredDisplayName();
-      await supabase.auth.updateUser({ data: { username, displayName, avatar: clean } }).catch(() => undefined);
-      await upsertProfile(userId, username, displayName, clean).catch(() => undefined);
-    }
+  try {
+    const data = await backendFetch<{ user: { id: string; username: string; displayName?: string | null; avatar?: string | null; role?: string; isDisabled?: boolean } }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ avatar: clean }),
+    });
+    if (data.user?.id) applyOnlineSession(data.user.id, profileInfoFromServerUser(data.user));
+  } catch {
+    // Local avatar mirror already updated; server sync will retry next change.
   }
   notify();
   return null;
 }
 
 /**
- * Change the username (the login id). Online this also moves the derived
- * internal email, so the Supabase project must have email confirmation off
- * (the derived @orz.games address cannot receive mail). Returns error or null.
+ * Change the username (the login id) on the self-hosted backend. The server
+ * checks uniqueness and updates the profile/session atomically; the local
+ * mirror is only updated after the server confirms.
  */
 export async function updateUsername(newUsername: string): Promise<string | null> {
   const err = validateUsername(newUsername);
   if (err) return err;
-  const name = newUsername.trim();
+  const name = normalizeUsername(newUsername);
   const current = cachedUser?.username ?? getAuthUsername();
   if (!current) return 'Please sign in first.';
-  if (name.toLowerCase() === current.toLowerCase()) return 'That is already your username.';
-  const displayName = cachedUser?.displayName ?? getStoredDisplayName();
-  const avatar = cachedUser?.avatar ?? getStoredAvatar();
+  if (name === normalizeUsername(current)) return 'That is already your username.';
 
-  if (!isOnlineEnabled || !supabase) {
+  if ((import.meta.env.VITE_FORCE_LOCAL_AUTH as string | undefined) === '1') {
     if (findLocalProfile(name)) return 'That username is already taken.';
     setLocalUser(name);
-    recordLocalProfile(name, displayName, avatar, current);
-    cachedUser = { id: `local:${normalizeUsername(name)}`, username: normalizeUsername(name), displayName, avatar, role: cachedUser?.role ?? 'user', isDisabled: cachedUser?.isDisabled ?? false };
+    recordLocalProfile(name, cachedUser?.displayName ?? getStoredDisplayName(), cachedUser?.avatar ?? getStoredAvatar(), current);
+    cachedUser = { id: `local:${name}`, username: name, displayName: cachedUser?.displayName ?? getStoredDisplayName(), avatar: cachedUser?.avatar ?? getStoredAvatar(), role: cachedUser?.role ?? 'user', isDisabled: cachedUser?.isDisabled ?? false };
     notify();
     return null;
   }
 
-  const userId = await resolveUserId();
-  if (!userId) return 'Please sign in again, then try changing your username.';
-  const { data: taken } = await supabase
-    .from('profiles')
-    .select('id')
-    .eq('username', name)
-    .neq('id', userId)
-    .maybeSingle();
-  if (taken) return 'That username is already taken.';
-  const { error } = await supabase.auth.updateUser({
-    email: deriveEmail(name),
-    data: { username: name, displayName, avatar },
-  });
-  if (error) return `Could not change username: ${error.message}`;
-  const ok = await upsertProfile(userId, name, displayName, avatar);
-  if (!ok) return 'Username changed in auth, but your public profile could not be updated.';
-  cachedUser = { id: userId, username: normalizeUsername(name), displayName, avatar, role: cachedUser?.role ?? 'user', isDisabled: cachedUser?.isDisabled ?? false };
-  setLocalUser(name);
-  notify();
-  return null;
+  try {
+    const data = await backendFetch<{ user: { id: string; username: string; displayName?: string | null; avatar?: string | null; role?: string; isDisabled?: boolean } }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ username: name }),
+    });
+    if (data.user?.id) applyOnlineSession(data.user.id, profileInfoFromServerUser(data.user));
+    return null;
+  } catch (error) {
+    if (error instanceof BackendRequestError) return error.message;
+    return 'Could not reach the server. Please try again.';
+  }
 }
 
-/** Change password. Online re-verifies the current password first. Returns error or null. */
+/** Change password. Online re-verifies the current password on the server. */
 export async function updatePassword(currentPassword: string, newPassword: string): Promise<string | null> {
   if (!currentPassword) return 'Please enter your current password.';
   if (newPassword.length < 6) return 'New password must be at least 6 characters.';
   const username = getAuthUsername();
   if (!username) return 'Please sign in first.';
 
-  if (!isOnlineEnabled || !supabase) {
+  if ((import.meta.env.VITE_FORCE_LOCAL_AUTH as string | undefined) === '1') {
     if (!(await checkLocalPassword(currentPassword))) return 'Current password is incorrect.';
     await setLocalPasswordHash(newPassword);
     return null;
   }
 
-  const verify = await supabase.auth.signInWithPassword({
-    email: deriveEmail(username),
-    password: currentPassword,
-  });
-  if (verify.error) return 'Current password is incorrect.';
-  const { error } = await supabase.auth.updateUser({ password: newPassword });
-  if (error) return `Could not change password: ${error.message}`;
-  return null;
+  try {
+    await backendFetch('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    return null;
+  } catch (error) {
+    if (error instanceof BackendRequestError) return error.message;
+    return 'Could not reach the server. Please try again.';
+  }
 }

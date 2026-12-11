@@ -17,7 +17,7 @@ export function PrivacyPage() {
         <ul>
           <li>
             <strong>Tài khoản:</strong> username, tên hiển thị, avatar tùy chọn và thông tin đăng
-            nhập do nhà cung cấp xác thực (Supabase Auth) xử lý.
+            nhập do hệ thống xác thực tự host trên máy chủ của dịch vụ xử lý.
           </li>
           <li>
             <strong>Tin nhắn chat 1-1 và nhóm:</strong> nội dung tin nhắn, người gửi/nhận, thời gian
@@ -44,7 +44,7 @@ export function PrivacyPage() {
         <p>
           Dữ liệu được xử lý để vận hành tài khoản, cung cấp chat/phòng chơi nhiều người, bảo vệ
           an toàn hệ thống, phòng chống lạm dụng và thực hiện quyền của người dùng theo yêu cầu
-          hợp lệ. Tên đăng nhập/mật khẩu do Supabase Auth xác thực; mật khẩu không được lưu trong
+          hợp lệ. Tên đăng nhập/mật khẩu do hệ thống xác thực tự host xử lý; mật khẩu không được lưu trong
           mã nguồn ứng dụng.
         </p>
       </section>

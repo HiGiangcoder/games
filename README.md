@@ -128,3 +128,26 @@ Pushing to `main` (or triggering **Build & Deploy to VPS** manually via `workflo
 docker compose up -d --build
 curl http://127.0.0.1:8067/health
 ```
+
+## Self-hosted backend (VPS)
+
+User data (accounts, chat, 1v1 matches/invites, presence and admin logs) is
+stored by the self-hosted `orz-api` service on your own server — there is no
+external database dependency.
+
+- `server/` — Node 22 API using only built-in modules (`node:http`,
+  `node:sqlite`, `node:crypto`). SQLite data lives on the `DATA_DIR` volume.
+- `docker-compose.yml` — starts `games-web` (static frontend) and `orz-api`
+  (internal only); nginx proxies `/api` and `/realtime` (SSE) to `orz-api`.
+- Create a VPS `.env` next to `docker-compose.yml` with at least:
+
+```dotenv
+DATA_DIR=/opt/orz-games/data
+ADMIN_BOOTSTRAP_USERNAME=your_admin_username
+SESSION_COOKIE_SECURE=true
+```
+
+- Sign in once with `ADMIN_BOOTSTRAP_USERNAME`; that account is granted the
+  `admin` role by the server. Open `/admin` to lock/remove junk accounts.
+- Back up the SQLite file while the API is stopped briefly, or use SQLite's
+  `.backup` command, and keep at least two recent copies.

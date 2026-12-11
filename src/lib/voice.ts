@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { subscribeRealtimeTopic, publishRealtime } from '@/lib/backend';
 import {
   getUserVolume,
   getVoiceSettings,
@@ -139,7 +139,7 @@ function getAudioContextClass(): typeof AudioContext {
 }
 
 /**
- * Lightweight Realtime Broadcast transport (uses Supabase Realtime Broadcast online,
+ * Lightweight Realtime Broadcast transport (uses the self-hosted SSE relay online,
  * or native BroadcastChannel for local multi-tab fallback when offline).
  */
 export function createBroadcastTransport<T>(
@@ -148,77 +148,39 @@ export function createBroadcastTransport<T>(
   onPayload: (payload: T) => void,
 ): BroadcastTransport<T> {
   let closed = false;
+  const queue: T[] = [];
+  let subscribed = false;
 
-  if (supabase) {
-    let subscribed = false;
-    const queue: T[] = [];
-    const channel = supabase.channel(topic, {
-      config: { broadcast: { self: false, ack: false } },
-    });
-
-    channel
-      .on('broadcast', { event: eventName }, (envelope: { payload?: unknown }) => {
-        if (closed || envelope.payload === undefined) return;
-        onPayload(envelope.payload as T);
-      })
-      .subscribe((status) => {
-        if (closed) return;
-        if (status === 'SUBSCRIBED') {
-          subscribed = true;
-          while (queue.length > 0) {
-            const next = queue.shift();
-            if (next !== undefined) {
-              void channel.send({ type: 'broadcast', event: eventName, payload: next });
-            }
-          }
-        }
-      });
-
-    return {
-      send: (payload: T) => {
-        if (closed) return;
-        if (!subscribed) {
-          queue.push(payload);
-          if (queue.length > 32) queue.shift();
-          return;
-        }
-        void channel.send({ type: 'broadcast', event: eventName, payload });
-      },
-      close: () => {
-        if (closed) return;
-        closed = true;
-        queue.length = 0;
-        if (supabase) void supabase.removeChannel(channel);
-      },
-    };
-  }
-
-  let bc: BroadcastChannel | null = null;
-  if (typeof BroadcastChannel !== 'undefined') {
-    bc = new BroadcastChannel(`orz:${topic}`);
-    bc.onmessage = (event: MessageEvent) => {
-      if (closed) return;
-      const data = event.data as { event?: string; payload?: T } | null;
-      if (data && data.event === eventName && data.payload !== undefined) {
-        onPayload(data.payload);
+  const unsubscribe = subscribeRealtimeTopic<T>(topic, eventName, (payload) => {
+    if (!closed) onPayload(payload);
+  }, () => {
+    subscribed = true;
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (next !== undefined) {
+        void publishRealtime(topic, eventName, next);
       }
-    };
-  }
+    }
+  });
 
   return {
     send: (payload: T) => {
-      if (closed || !bc) return;
-      try {
-        bc.postMessage({ event: eventName, payload });
-      } catch {
-        // Channel already closed
+      if (closed) return;
+      if (!subscribed) {
+        queue.push(payload);
+        if (queue.length > 32) queue.shift();
+        // Flush opportunistically as well; the server relay is fire-and-forget
+        // and the peer's own transport queues until its SSE connects.
+        void publishRealtime(topic, eventName, payload);
+        return;
       }
+      void publishRealtime(topic, eventName, payload);
     },
     close: () => {
       if (closed) return;
       closed = true;
-      bc?.close();
-      bc = null;
+      queue.length = 0;
+      unsubscribe();
     },
   };
 }

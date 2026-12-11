@@ -13,7 +13,7 @@ import {
   type AuthProfile,
 } from '@/lib/auth';
 import { AVATAR_PRESETS, presetValue, processAvatarUpload } from '@/lib/avatar';
-import { isOnlineEnabled } from '@/lib/supabase';
+import { isOnlineEnabled } from '@/lib/backend';
 import { exportMyChatData, recordAccessLogSafely } from '@/lib/chat';
 import { getCurrentUserId } from '@/lib/auth';
 import {
@@ -615,7 +615,7 @@ export function SettingsPage() {
 
                 {!isOnlineEnabled && (
                   <p className="settings-hint">
-                    Online accounts are not configured yet (no Supabase keys), so username/password are
+                    Online accounts are not configured yet, so username/password are
                     kept only in this browser for now.
                   </p>
                 )}

@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { backendFetch, subscribeRealtimeTopic } from '@/lib/backend';
 import { getAuthUsername, resolveUserId } from '@/lib/auth';
 import { createGameStorage } from '@/lib/storage';
 
@@ -60,7 +60,7 @@ export function parseMatchParams(search = window.location.search): { matchId: st
 }
 
 // ---------------------------------------------------------------------------
-// Local fallback (used when Supabase is not configured, and for guest links)
+// Local fallback (used when the backend is not configured, and for guest links)
 // ---------------------------------------------------------------------------
 
 function readLocalInvites(): Invite[] {
@@ -151,57 +151,53 @@ function notifyLocalStorageChanged(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Supabase-backed implementation
+// Self-hosted backend implementation (same-origin /api via nginx on the VPS)
 // ---------------------------------------------------------------------------
 
-async function sbCreateMatch(gameId: string, initialState: Record<string, unknown>): Promise<MatchRow> {
-  if (!supabase) return localCreateMatch(gameId, initialState);
-  const userId = await resolveUserId();
-  const { data, error } = await supabase
-    .from('matches')
-    .insert({
-      game_id: gameId,
-      host_user_id: userId,
-      host_username: getAuthUsername() ?? 'unknown',
-      status: 'waiting',
-      state: initialState,
-    })
-    .select()
-    .single();
-  if (error || !data) return localCreateMatch(gameId, initialState);
-  return mapMatch(data);
+async function backendCreateMatch(gameId: string, initialState: Record<string, unknown>): Promise<MatchRow> {
+  try {
+    const data = await backendFetch<{ match: MatchRow }>('/api/matches', {
+      method: 'POST',
+      body: JSON.stringify({ gameId, state: initialState }),
+    });
+    return data.match;
+  } catch {
+    return localCreateMatch(gameId, initialState);
+  }
 }
 
-async function sbGetMatch(matchId: string): Promise<MatchRow | null> {
-  if (!supabase) return localGetMatch(matchId);
-  const { data, error } = await supabase.from('matches').select('*').eq('id', matchId).single();
-  if (error || !data) return localGetMatch(matchId);
-  return mapMatch(data);
+async function backendGetMatch(matchId: string): Promise<MatchRow | null> {
+  try {
+    const data = await backendFetch<{ match: MatchRow }>(`/api/matches/${encodeURIComponent(matchId)}`);
+    return data.match;
+  } catch {
+    return localGetMatch(matchId);
+  }
 }
 
-async function sbJoinMatch(matchId: string, guestUsername: string): Promise<MatchRow | null> {
-  if (!supabase) return localJoinMatch(matchId, guestUsername);
-  const userId = await resolveUserId();
-  const { data, error } = await supabase
-    .from('matches')
-    .update({
-      guest_user_id: userId,
-      guest_username: guestUsername,
-      status: 'playing',
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', matchId)
-    .select()
-    .single();
-  if (error || !data) return localJoinMatch(matchId, guestUsername);
-  return mapMatch(data);
+async function backendJoinMatch(matchId: string, guestUsername: string): Promise<MatchRow | null> {
+  try {
+    const data = await backendFetch<{ match: MatchRow }>(`/api/matches/${encodeURIComponent(matchId)}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ guestUsername }),
+    });
+    return data.match;
+  } catch {
+    return localJoinMatch(matchId, guestUsername);
+  }
 }
 
-async function sbUpdateMatchState(
+async function backendUpdateMatchState(
   matchId: string,
   patch: { state?: Record<string, unknown>; turnUserId?: string | null; status?: MatchStatus; winnerUserId?: string | null },
 ): Promise<MatchRow | null> {
-  if (!supabase) {
+  try {
+    const data = await backendFetch<{ match: MatchRow }>(`/api/matches/${encodeURIComponent(matchId)}/state`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return data.match;
+  } catch {
     const matches = readLocalMatches();
     const match = matches.find((m) => m.id === matchId);
     if (!match) return null;
@@ -214,199 +210,117 @@ async function sbUpdateMatchState(
     notifyLocalStorageChanged();
     return match;
   }
-  const update: Record<string, unknown> = { updated_at: new Date().toISOString() };
-  if (patch.state) update.state = patch.state;
-  if (patch.turnUserId !== undefined) update.turn_user_id = patch.turnUserId;
-  if (patch.status) update.status = patch.status;
-  if (patch.winnerUserId !== undefined) update.winner_user_id = patch.winnerUserId;
-  const { data, error } = await supabase
-    .from('matches')
-    .update(update)
-    .eq('id', matchId)
-    .select()
-    .single();
-  if (error || !data) return null;
-  return mapMatch(data);
 }
 
-async function sbCreateInvite(input: CreateInviteInput): Promise<Invite> {
-  if (!supabase || input.kind === 'link') return localCreateInvite(input);
-  const fromId = await resolveUserId();
-  let toUserId: string | null = null;
-  if (input.toUsername) {
-    const { data } = await supabase
-      .from('profiles')
-      .select('id')
-      .eq('username', input.toUsername.trim())
-      .maybeSingle();
-    toUserId = data?.id ?? null;
+async function backendCreateInvite(input: CreateInviteInput): Promise<Invite> {
+  if (input.kind === 'link') return localCreateInvite(input);
+  try {
+    const data = await backendFetch<{ invite: Invite }>('/api/invites', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return data.invite;
+  } catch {
+    return localCreateInvite(input);
   }
-  const { data, error } = await supabase
-    .from('invites')
-    .insert({
-      game_id: input.gameId,
-      from_user_id: fromId,
-      from_username: getAuthUsername() ?? 'unknown',
-      to_user_id: toUserId,
-      to_username: input.toUsername ?? null,
-      kind: input.kind,
-      status: 'pending',
-      match_id: input.matchId ?? null,
-    })
-    .select()
-    .single();
-  if (error || !data) return localCreateInvite(input);
-  return mapInvite(data);
 }
 
-async function sbListInvitesFor(username: string | null, userId: string | null): Promise<Invite[]> {
-  if (!supabase) return localListInvitesFor(username);
-  let query = supabase.from('invites').select('*').order('created_at', { ascending: false }).limit(50);
-  if (userId) query = query.or(`to_user_id.eq.${userId},from_user_id.eq.${userId}`);
-  else if (username) query = query.eq('to_username', username);
-  const { data, error } = await query;
-  if (error || !data) return localListInvitesFor(username);
-  return data.map(mapInvite);
+async function backendListInvitesFor(username: string | null, userId: string | null): Promise<Invite[]> {
+  try {
+    const query = username ? `?username=${encodeURIComponent(username)}` : '';
+    const data = await backendFetch<{ invites: Invite[] }>(`/api/invites${query}`);
+    void userId;
+    return data.invites ?? [];
+  } catch {
+    return localListInvitesFor(username);
+  }
 }
 
-async function sbUpdateInvite(id: string, patch: Partial<Invite>): Promise<Invite | null> {
-  if (!supabase) {
+async function backendUpdateInvite(id: string, patch: Partial<Invite>): Promise<Invite | null> {
+  try {
+    const data = await backendFetch<{ invite: Invite }>(`/api/invites/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return data.invite;
+  } catch {
     const updated = localUpdateInvite(id, patch);
     notifyLocalStorageChanged();
     return updated;
   }
-  const update: Record<string, unknown> = {};
-  if (patch.status) update.status = patch.status;
-  if (patch.matchId !== undefined) update.match_id = patch.matchId;
-  if (patch.readAt !== undefined) update.read_at = patch.readAt;
-  const { data, error } = await supabase
-    .from('invites')
-    .update(update)
-    .eq('id', id)
-    .select()
-    .single();
-  if (error || !data) return localUpdateInvite(id, patch);
-  return mapInvite(data);
 }
 
-function mapMatch(row: Record<string, unknown>): MatchRow {
-  return {
-    id: String(row.id),
-    gameId: String(row.game_id),
-    hostUserId: (row.host_user_id as string | null) ?? null,
-    hostUsername: String(row.host_username ?? 'unknown'),
-    guestUserId: (row.guest_user_id as string | null) ?? null,
-    guestUsername: (row.guest_username as string | null) ?? null,
-    status: row.status as MatchStatus,
-    state: (row.state as Record<string, unknown>) ?? {},
-    turnUserId: (row.turn_user_id as string | null) ?? null,
-    winnerUserId: (row.winner_user_id as string | null) ?? null,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-  };
-}
 
-function mapInvite(row: Record<string, unknown>): Invite {
-  return {
-    id: String(row.id),
-    gameId: String(row.game_id),
-    fromUserId: (row.from_user_id as string | null) ?? null,
-    fromUsername: String(row.from_username ?? 'unknown'),
-    toUserId: (row.to_user_id as string | null) ?? null,
-    toUsername: (row.to_username as string | null) ?? null,
-    kind: row.kind as InviteKind,
-    status: row.status as InviteStatus,
-    matchId: (row.match_id as string | null) ?? null,
-    createdAt: String(row.created_at),
-    readAt: (row.read_at as string | null) ?? null,
-  };
-}
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-export const createMatch = sbCreateMatch;
-export const getMatch = sbGetMatch;
-export const joinMatch = sbJoinMatch;
-export const updateMatchState = sbUpdateMatchState;
-export const createInvite = sbCreateInvite;
-export const listInvitesFor = sbListInvitesFor;
-export const updateInvite = sbUpdateInvite;
+export const createMatch = backendCreateMatch;
+export const getMatch = backendGetMatch;
+export const joinMatch = backendJoinMatch;
+export const updateMatchState = backendUpdateMatchState;
+export const createInvite = backendCreateInvite;
+export const listInvitesFor = backendListInvitesFor;
+export const updateInvite = backendUpdateInvite;
 
 /**
  * Subscribe to realtime changes for a match. Falls back to polling local
- * storage events when Supabase is unavailable.
+ * storage events when the backend is unavailable.
  */
 export function subscribeToMatch(
   matchId: string,
   onChange: (match: MatchRow) => void,
 ): () => void {
   let disposed = false;
-  let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-
   const handleLocal = () => {
     const match = localGetMatch(matchId);
     if (match && !disposed) onChange(match);
   };
-
-  if (supabase) {
-    channel = supabase
-      .channel(`match:${matchId}`)
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'matches', filter: `id=eq.${matchId}` },
-        (payload) => {
-          if (!disposed) onChange(mapMatch(payload.new as Record<string, unknown>));
-        },
-      )
-      .subscribe();
-  }
-
+  const unsubscribe = subscribeRealtimeTopic<MatchRow>(`match:${matchId}`, 'match', (match) => {
+    if (!disposed) onChange(match);
+  });
   window.addEventListener('orz:multiplayer-changed', handleLocal);
   window.addEventListener('storage', handleLocal);
-
   return () => {
     disposed = true;
+    unsubscribe();
     window.removeEventListener('orz:multiplayer-changed', handleLocal);
     window.removeEventListener('storage', handleLocal);
-    if (channel && supabase) void supabase.removeChannel(channel);
   };
 }
 
 /**
  * Subscribe to invite notifications for the current user. The callback fires
- * with the unread count and the latest invites. Uses Supabase Realtime when
+ * with the unread count and the latest invites. Uses the self-hosted backend when
  * available, plus local-storage events for the fallback path.
  */
 export function subscribeToInvites(
   onChange: (invites: Invite[]) => void,
 ): () => void {
   let disposed = false;
-  let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
 
   const refresh = () => {
     if (disposed) return;
     void (async () => {
       const username = getAuthUsername();
       const userId = await resolveUserId();
-      const invites = await sbListInvitesFor(username, userId);
+      const invites = await backendListInvitesFor(username, userId);
       if (!disposed) onChange(invites);
     })();
   };
 
   refresh();
 
-  if (supabase) {
-    channel = supabase
-      .channel('invites:inbox')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'invites' },
-        () => refresh(),
-      )
-      .subscribe();
-  }
+  void (async () => {
+    const username = getAuthUsername();
+    const userId = await resolveUserId();
+    const topics = Array.from(new Set([userId, username].filter(Boolean).map((v) => `invites:${v}`)));
+    for (const topic of topics) {
+      const unsub = subscribeRealtimeTopic<unknown>(topic, 'invites', () => refresh());
+      void unsub;
+    }
+  })();
 
   const onStorage = () => refresh();
   window.addEventListener('orz:multiplayer-changed', onStorage);
@@ -416,7 +330,6 @@ export function subscribeToInvites(
     disposed = true;
     window.removeEventListener('orz:multiplayer-changed', onStorage);
     window.removeEventListener('storage', onStorage);
-    if (channel && supabase) void supabase.removeChannel(channel);
   };
 }
 

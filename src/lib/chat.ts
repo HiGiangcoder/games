@@ -1,12 +1,12 @@
-import { supabase } from '@/lib/supabase';
-import { findLocalProfile, listLocalProfiles, resolveUserId } from '@/lib/auth';
+import { backendFetch, subscribeRealtimeTopic } from '@/lib/backend';
+import { findLocalProfile, listLocalProfiles, resolveUserId, getCurrentUserId } from '@/lib/auth';
 import { createGameStorage } from '@/lib/storage';
 import { createBroadcastTransport } from '@/lib/voice';
 
 /**
  * Chat messages are retained long-term: there is no TTL and no automatic
  * time-based deletion. Deletion only happens through a lawful/user-approved
- * process (see supabase/schema.sql retention notes).
+ * process (see server retention notes).
  */
 export const CHAT_MAX_LENGTH = 1000;
 /** Soft local-cache cap for the offline fallback store (not a retention rule). */
@@ -97,9 +97,6 @@ function uid(): string {
   return `msg_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
 }
 
-function escapeLikePattern(value: string): string {
-  return value.replace(/[\\%_]/g, '\\$&');
-}
 
 /** Normalize user input for a chat target (trims spaces and leading "@" symbols). */
 export function normalizeChatUsername(raw: string): string {
@@ -144,30 +141,16 @@ function trimLocalCache(messages: ChatMessage[]): ChatMessage[] {
   return trimmed;
 }
 
-function mapMessage(row: Record<string, unknown>): ChatMessage {
-  return {
-    id: String(row.id),
-    fromUserId: (row.sender_id as string | null) ?? null,
-    fromUsername: String(row.sender_username ?? 'unknown'),
-    toUserId: (row.recipient_id as string | null) ?? null,
-    toUsername: String(row.recipient_username ?? 'unknown'),
-    body: String(row.body ?? ''),
-    createdAt: String(row.created_at),
-    // Legacy `expires_at` is intentionally ignored: it no longer drives
-    // visibility or deletion, so pre-change rows remain readable.
-  };
-}
-
 /**
  * Strictly check whether a user with `rawUsername` exists (case-insensitively).
- * Online: queries Supabase `profiles`. Offline: checks locally registered profiles.
+ * Online: queries the self-hosted backend profiles API. Offline: checks locally registered profiles.
  * Returns the canonical ChatPeer if found, or `null` if the user does NOT exist.
  */
 export async function verifyExistingUser(rawUsername: string): Promise<ChatPeer | null> {
   const username = normalizeChatUsername(rawUsername);
   if (!isChattableName(username)) return null;
 
-  if (!supabase) {
+  if (!getCurrentUserId()) {
     const local = findLocalProfile(username);
     if (!local) return null;
     return {
@@ -178,47 +161,21 @@ export async function verifyExistingUser(rawUsername: string): Promise<ChatPeer 
     };
   }
 
-  const pattern = escapeLikePattern(username);
-  let rows: Array<Record<string, unknown>> | null = null;
-  const withAvatar = await supabase
-    .from('profiles')
-    .select('id, username, display_name, avatar_url, is_disabled')
-    .ilike('username', pattern)
-    .limit(5);
-
-  if (!withAvatar.error && Array.isArray(withAvatar.data)) {
-    rows = withAvatar.data as Array<Record<string, unknown>>;
-  } else {
-    const fallback = await supabase
-      .from('profiles')
-      .select('id, username, display_name')
-      .ilike('username', pattern)
-      .limit(5);
-    if (!fallback.error && Array.isArray(fallback.data)) {
-      rows = fallback.data as Array<Record<string, unknown>>;
-    }
+  try {
+    const data = await backendFetch<{ user: { id: string; username: string; displayName?: string | null; avatar?: string | null; isDisabled?: boolean } | null }>(
+      `/api/profiles/by-username/${encodeURIComponent(username)}`,
+    );
+    const user = data.user;
+    if (!user || user.isDisabled === true) return null;
+    return {
+      username: user.username,
+      userId: user.id,
+      displayName: user.displayName ?? null,
+      avatar: user.avatar ?? null,
+    };
+  } catch {
+    return null;
   }
-
-  const exact = rows?.find(
-    (row) =>
-      typeof row.username === 'string' &&
-      row.username.toLowerCase() === username.toLowerCase() &&
-      row.is_disabled !== true,
-  );
-  if (!exact || typeof exact.id !== 'string') return null;
-
-  return {
-    username: String(exact.username),
-    userId: exact.id,
-    displayName:
-      typeof exact.display_name === 'string' && exact.display_name.trim()
-        ? exact.display_name.trim()
-        : null,
-    avatar:
-      typeof exact.avatar_url === 'string' && exact.avatar_url.trim()
-        ? exact.avatar_url.trim()
-        : null,
-  };
 }
 
 /**
@@ -250,7 +207,7 @@ export async function resolveChatPeer(peer: ChatPeer): Promise<ChatPeer | null> 
 
 /**
  * Search existing registered users starting with or containing `rawQuery`.
- * Online queries Supabase `profiles`; offline searches locally registered accounts.
+ * Online queries the self-hosted backend profiles API; offline searches locally registered accounts.
  */
 export async function searchChatPeers(
   rawQuery: string,
@@ -262,7 +219,7 @@ export async function searchChatPeers(
   const excluded = excludeUsername?.trim().toLowerCase() ?? null;
   const qLower = query.toLowerCase();
 
-  if (!supabase) {
+  if (!getCurrentUserId()) {
     return listLocalProfiles()
       .filter((profile) => {
         const lower = profile.username.toLowerCase();
@@ -285,61 +242,22 @@ export async function searchChatPeers(
       }));
   }
 
-  const escaped = escapeLikePattern(query);
-  let rows: Array<Record<string, unknown>> | null = null;
-  const withAvatar = await supabase
-    .from('profiles')
-    .select('id, username, display_name, avatar_url, is_disabled')
-    .ilike('username', `%${escaped}%`)
-    .order('username', { ascending: true })
-    .limit(limit + 3);
-
-  if (!withAvatar.error && Array.isArray(withAvatar.data)) {
-    rows = withAvatar.data as Array<Record<string, unknown>>;
-  } else {
-    const fallback = await supabase
-      .from('profiles')
-      .select('id, username, display_name')
-      .ilike('username', `%${escaped}%`)
-      .order('username', { ascending: true })
-      .limit(limit + 3);
-    if (!fallback.error && Array.isArray(fallback.data)) {
-      rows = fallback.data as Array<Record<string, unknown>>;
-    }
+  try {
+    const data = await backendFetch<{ users: Array<{ id: string; username: string; displayName?: string | null; avatar?: string | null; isDisabled?: boolean }> }>(
+      `/api/profiles/search?q=${encodeURIComponent(query)}&exclude=${encodeURIComponent(excludeUsername ?? '')}&limit=${limit}`,
+    );
+    return (data.users ?? [])
+      .filter((row) => row.isDisabled !== true && isChattableName(row.username))
+      .map((row) => ({
+        username: row.username,
+        userId: row.id,
+        displayName: row.displayName ?? null,
+        avatar: row.avatar ?? null,
+      }));
+  } catch {
+    return [];
   }
 
-  if (!rows) return [];
-
-  return rows
-    .filter((row) => {
-      if (typeof row.id !== 'string' || typeof row.username !== 'string') return false;
-      const lower = row.username.toLowerCase();
-      if (!isChattableName(row.username)) return false;
-      if (row.is_disabled === true) return false;
-      if (excluded && lower === excluded) return false;
-      return true;
-    })
-    .sort((a, b) => {
-      const aName = String(a.username);
-      const bName = String(b.username);
-      const aStarts = aName.toLowerCase().startsWith(qLower) ? 0 : 1;
-      const bStarts = bName.toLowerCase().startsWith(qLower) ? 0 : 1;
-      if (aStarts !== bStarts) return aStarts - bStarts;
-      return aName.localeCompare(bName);
-    })
-    .slice(0, limit)
-    .map((row) => ({
-      username: String(row.username),
-      userId: String(row.id),
-      displayName:
-        typeof row.display_name === 'string' && row.display_name.trim()
-          ? row.display_name.trim()
-          : null,
-      avatar:
-        typeof row.avatar_url === 'string' && row.avatar_url.trim()
-          ? row.avatar_url.trim()
-          : null,
-    }));
 }
 
 /**
@@ -351,20 +269,15 @@ export async function listMyMessages(
   meUsername: string,
   meUserId: string | null,
 ): Promise<ChatMessage[]> {
-  if (!supabase) {
+  if (!meUserId) {
     return readLocalMessages().filter((message) => isParticipant(message, meUsername));
   }
-  if (!meUserId) return [];
-  const { data, error } = await supabase
-    .from('chat_messages')
-    .select('*')
-    .or(`sender_id.eq.${meUserId},recipient_id.eq.${meUserId}`)
-    .order('created_at', { ascending: false })
-    .limit(500);
-  if (error || !data) return [];
-  return data
-    .map((row) => mapMessage(row as Record<string, unknown>))
-    .reverse();
+  try {
+    const data = await backendFetch<{ messages: ChatMessage[] }>(`/api/chat/messages?limit=500`);
+    return data.messages ?? [];
+  } catch {
+    return readLocalMessages().filter((message) => isParticipant(message, meUsername));
+  }
 }
 
 export function dmInboxTopic(userIdOrUsername: string): string {
@@ -407,6 +320,7 @@ export async function sendChatMessage(
   meUsername: string,
   meUserId: string | null,
 ): Promise<{ message?: ChatMessage; error?: string }> {
+  void meUserId;
   const text = body.trim();
   if (!text) return { error: 'Type a message first.' };
   if (text.length > CHAT_MAX_LENGTH) {
@@ -415,39 +329,19 @@ export async function sendChatMessage(
   const username = normalizeChatUsername(peer.username ?? '');
   if (!isChattableName(username)) return { error: 'You cannot chat with this player.' };
 
-  if (supabase) {
-    const senderId = meUserId ?? (await resolveUserId());
-    if (!senderId) return { error: 'Sign in to send chat messages.' };
+  try {
     const resolved = await resolveChatPeer({ username, userId: peer.userId });
     if (!resolved?.userId) {
       return { error: 'This player is not signed in yet, so online chat is unavailable.' };
     }
-    const { data: recipientProfile } = await supabase
-      .from('profiles')
-      .select('is_disabled')
-      .eq('id', resolved.userId)
-      .maybeSingle();
-    if (!recipientProfile) {
-      return { error: 'This player no longer exists, so online chat is unavailable.' };
-    }
-    if (recipientProfile.is_disabled === true) {
-      return { error: 'This player account is disabled, so online chat is unavailable.' };
-    }
-    const { data, error } = await supabase
-      .from('chat_messages')
-      .insert({
-        sender_id: senderId,
-        sender_username: meUsername,
-        recipient_id: resolved.userId,
-        recipient_username: resolved.username,
-        body: text,
-      })
-      .select()
-      .single();
-    if (error || !data) return { error: 'Could not send the message. Please try again.' };
-    const saved = mapMessage(data as Record<string, unknown>);
-    broadcastDirectMessage(saved);
-    return { message: saved };
+    const data = await backendFetch<{ message: ChatMessage }>('/api/chat/messages', {
+      method: 'POST',
+      body: JSON.stringify({ toUserId: resolved.userId, toUsername: resolved.username, body: text }),
+    });
+    return { message: data.message };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Could not send the message. Please try again.';
+    return { error: message };
   }
 
   const createdAt = new Date();
@@ -465,16 +359,15 @@ export async function sendChatMessage(
 }
 
 /**
- * Subscribe to incoming messages for the current user. Online uses Supabase
- * Realtime (RLS-scoped); offline listens to local-storage events.
+ * Subscribe to incoming messages for the current user. Online uses the self-hosted backend
+ * (participant-scoped); offline listens to local-storage events.
  */
 export function subscribeToChat(
   meUsername: string,
   onMessage: (message: ChatMessage) => void,
 ): () => void {
   let disposed = false;
-  let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
-  let dmTransport: ReturnType<typeof createBroadcastTransport<ChatMessage>> | null = null;
+  let dmUnsubscribe: (() => void) | null = null;
   const meLower = meUsername.toLowerCase();
   let known = new Set(readLocalMessages().map((message) => message.id));
 
@@ -489,59 +382,25 @@ export function subscribeToChat(
     known = new Set(all.map((message) => message.id));
   };
 
-  if (supabase) {
-    void resolveUserId().then((userId) => {
-      if (disposed || !userId || !supabase) return;
-      const handleInsert = (payload: { new: Record<string, unknown> }) => {
-        if (disposed) return;
-        const message = mapMessage(payload.new);
-        onMessage(message);
-      };
-      dmTransport = createBroadcastTransport<ChatMessage>(dmInboxTopic(userId), 'dm', (message) => {
-        if (!disposed) onMessage(message);
-      });
-      channel = supabase
-        .channel(`chat:${userId}`)
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'chat_messages',
-            filter: `recipient_id=eq.${userId}`,
-          },
-          handleInsert,
-        )
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'chat_messages',
-            filter: `sender_id=eq.${userId}`,
-          },
-          handleInsert,
-        )
-        .subscribe((status) => {
-          // When the channel (re)connects, anything inserted while it was
-          // warming up can be missed by postgres_changes. Signal a catch-up
-          // by re-delivering nothing here; ChatProvider polls/refreshes on
-          // visibility and interval to fill the gap without duplicates.
-          void status;
-        });
+  void (async () => {
+    const userId = getCurrentUserId() ?? (await resolveUserId());
+    if (disposed || !userId) {
+      if (!disposed) {
+        window.addEventListener('orz:chat-changed', handleLocal);
+        window.addEventListener('storage', handleLocal);
+      }
+      return;
+    }
+    dmUnsubscribe = subscribeRealtimeTopic<ChatMessage>(`dm:${userId}`, 'dm', (message) => {
+      if (!disposed) onMessage(message);
     });
-  } else {
-    window.addEventListener('orz:chat-changed', handleLocal);
-    window.addEventListener('storage', handleLocal);
-  }
+  })();
 
   return () => {
     disposed = true;
-    dmTransport?.close();
-    dmTransport = null;
+    dmUnsubscribe?.();
     window.removeEventListener('orz:chat-changed', handleLocal);
     window.removeEventListener('storage', handleLocal);
-    if (channel && supabase) void supabase.removeChannel(channel);
   };
 }
 
@@ -580,7 +439,7 @@ export async function exportMyChatData(
 /**
  * Best-effort audit write for data-rights and account events. The table is
  * append-only for authenticated writers and readable only by service_role
- * (see supabase/schema.sql); failures never block the user-facing flow.
+ * failures never block the user-facing flow.
  */
 export async function recordAccessLogSafely(input: {
   userId: string | null;
@@ -588,18 +447,14 @@ export async function recordAccessLogSafely(input: {
   eventType: string;
   metadata?: Record<string, unknown>;
 }): Promise<void> {
-  if (!supabase) return;
   try {
-    await supabase.from('access_logs').insert({
-      user_id: input.userId,
-      username: input.username,
-      event_type: input.eventType,
-      user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
-      metadata: input.metadata ?? {},
+    await backendFetch('/api/access-logs', {
+      method: 'POST',
+      body: JSON.stringify({ eventType: input.eventType, metadata: input.metadata ?? {} }),
     });
   } catch {
     // Audit logging is best-effort from the browser client; the authoritative
-    // infrastructure logs live with the hosting/Supabase providers.
+    // infrastructure logs live with the hosting providers.
   }
 }
 

@@ -53,7 +53,7 @@ export function isImageAvatar(value: string | null | undefined): value is string
 
 /**
  * Center-crop and compress an uploaded image file into a tiny 96x96 WebP/JPEG data URL
- * suitable for localStorage, Supabase user_metadata, and profile syncing.
+ * suitable for localStorage, auth metadata, and profile syncing.
  */
 export async function processAvatarUpload(file: File): Promise<{ dataUrl?: string; error?: string }> {
   if (!file.type.startsWith('image/')) {

@@ -1,13 +1,12 @@
 /**
  * Real-time online user presence for ORZ Games.
  *
- * Online: uses Supabase Realtime Presence (`orz-online-presence` channel).
+ * Online: uses self-hosted presence over /api + SSE.
  * Offline: falls back to BroadcastChannel + namespaced storage heartbeat so
  * multi-tab local sessions still track online counts and active accounts.
  */
 
-import type { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
+import { backendFetch, subscribeRealtimeTopic } from '@/lib/backend';
 import { createGameStorage } from '@/lib/storage';
 
 export interface OnlineUserEntry {
@@ -111,8 +110,8 @@ let snapshot: PresenceSnapshot = { totalOnline: 1, onlineUsers: [] };
 const listeners = new Set<(next: PresenceSnapshot) => void>();
 
 let started = false;
-let channel: RealtimeChannel | null = null;
-let channelSubscribed = false;
+let realtimeUnsubscribe: (() => void) | null = null;
+let backendHeartbeatTimer: number | null = null;
 let localBc: BroadcastChannel | null = null;
 let heartbeatTimer: number | null = null;
 let unloadBound = false;
@@ -165,32 +164,23 @@ function syncLocalTabs(includeSelf = true): void {
   }
 }
 
-function readSupabasePresence(): void {
-  if (!channel) return;
-  const state = channel.presenceState<Record<string, unknown>>();
-  const entries: OnlineUserEntry[] = [];
-  for (const [key, metas] of Object.entries(state)) {
-    if (!Array.isArray(metas)) continue;
-    for (const meta of metas) {
-      const entry = normalizeEntry(meta, key);
-      if (entry) entries.push(entry);
-    }
-  }
-  if (!entries.some((e) => e.tabId === myTabId)) {
-    entries.push(currentSelf);
-  }
-  emitSnapshot(aggregateEntries(entries));
+function readBackendPresence(): void {
+  void backendFetch<PresenceSnapshot>('/api/presence')
+    .then((snap) => {
+      if (snap && typeof snap.totalOnline === 'number') emitSnapshot(snap);
+    })
+    .catch(() => undefined);
 }
 
 function trackSelfOnline(): void {
   currentSelf = { ...currentSelf, updatedAt: Date.now() };
-  if (supabase && channel && channelSubscribed) {
-    void channel.track(currentSelf).catch(() => undefined);
-    return;
-  }
-  if (!supabase) {
+  void backendFetch('/api/presence/heartbeat', {
+    method: 'POST',
+    body: JSON.stringify(currentSelf),
+  }).catch(() => {
+    // Backend unreachable (local dev): fall back to same-browser tabs.
     syncLocalTabs(true);
-  }
+  });
 }
 
 function handleStorageEvent(event: StorageEvent): void {
@@ -227,29 +217,18 @@ export function startPresence(initial: PresenceSelfPayload): void {
     window.addEventListener('beforeunload', handleUnload);
   }
 
-  if (supabase) {
-    emitSnapshot(aggregateEntries([currentSelf]));
-    const ch = supabase.channel('orz-online-presence', {
-      config: { presence: { key: myTabId } },
-    });
-    channel = ch;
-    channelSubscribed = false;
-    ch.on('presence', { event: 'sync' }, readSupabasePresence)
-      .on('presence', { event: 'join' }, readSupabasePresence)
-      .on('presence', { event: 'leave' }, readSupabasePresence)
-      .subscribe((status) => {
-        if (channel !== ch) return;
-        if (status === 'SUBSCRIBED') {
-          channelSubscribed = true;
-          void ch.track(currentSelf).catch(() => undefined);
-        }
-      });
-    return;
-  }
+  emitSnapshot(aggregateEntries([currentSelf]));
+  realtimeUnsubscribe = subscribeRealtimeTopic<PresenceSnapshot>('presence', 'presence', (snap) => {
+    if (snap && typeof snap.totalOnline === 'number') emitSnapshot(snap);
+  });
+  trackSelfOnline();
+  backendHeartbeatTimer = window.setInterval(trackSelfOnline, LOCAL_HEARTBEAT_MS);
+  readBackendPresence();
+  return;
 
   if (typeof BroadcastChannel !== 'undefined') {
     localBc = new BroadcastChannel('orz:online-presence');
-    localBc.onmessage = () => {
+    (localBc as BroadcastChannel).onmessage = () => {
       const tabs = readLocalTabs();
       if (!tabs[myTabId]) tabs[myTabId] = currentSelf;
       emitSnapshot(aggregateEntries(Object.values(tabs)));
@@ -278,13 +257,15 @@ export function stopPresence(): void {
     unloadBound = false;
     window.removeEventListener('beforeunload', handleUnload);
   }
-  if (channel && supabase) {
-    const ch = channel;
-    channel = null;
-    channelSubscribed = false;
-    void ch.untrack().catch(() => undefined);
-    void supabase.removeChannel(ch);
+  if (realtimeUnsubscribe) {
+    realtimeUnsubscribe();
+    realtimeUnsubscribe = null;
   }
+  if (backendHeartbeatTimer !== null) {
+    window.clearInterval(backendHeartbeatTimer);
+    backendHeartbeatTimer = null;
+  }
+  void backendFetch('/api/presence/leave', { method: 'POST', body: JSON.stringify({ tabId: myTabId }) }).catch(() => undefined);
   if (heartbeatTimer !== null) {
     window.clearInterval(heartbeatTimer);
     heartbeatTimer = null;
@@ -294,7 +275,7 @@ export function stopPresence(): void {
     syncLocalTabs(false);
     localBc.close();
     localBc = null;
-  } else if (!supabase) {
+  } else {
     syncLocalTabs(false);
   }
 }

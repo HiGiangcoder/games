@@ -175,7 +175,7 @@ export function AdminPage() {
                           className="btn btn-danger"
                           disabled={busy || isSelf}
                           onClick={() => {
-                            if (window.confirm(`Xoá hồ sơ @${user.username}? Người này sẽ không còn tìm thấy được nữa. Tài khoản đăng nhập phía Supabase Auth vẫn còn nếu không xoá riêng ở Dashboard.`)) {
+                            if (window.confirm(`Xoá hồ sơ @${user.username}? Người này sẽ không còn tìm thấy được nữa. Tài khoản đăng nhập vẫn còn nếu không xoá riêng ở server.`)) {
                               void runAction(user.id, () => deleteAdminProfile(user), `Đã xoá hồ sơ @${user.username}.`);
                             }
                           }}

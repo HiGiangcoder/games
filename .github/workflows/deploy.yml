@@ -25,6 +25,7 @@ jobs:
       packages: write
     outputs:
       image_tag: ${{ steps.image.outputs.sha_tag }}
+      api_image_tag: ${{ steps.image.outputs.sha_api_tag }}
 
     steps:
       - name: Checkout repository
@@ -37,6 +38,9 @@ jobs:
           SHORT_SHA="${GITHUB_SHA::7}"
           echo "sha_tag=${REGISTRY}/${REPO_LOWER}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "latest_tag=${REGISTRY}/${REPO_LOWER}:latest" >> "$GITHUB_OUTPUT"
+          API_REPO="${REPO_LOWER}-api"
+          echo "sha_api_tag=${REGISTRY}/${API_REPO}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "latest_api_tag=${REGISTRY}/${API_REPO}:latest" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -53,12 +57,24 @@ jobs:
         with:
           context: .
           push: true
-          build-args: |
-            VITE_SUPABASE_URL=${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
-            VITE_SUPABASE_ANON_KEY=${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
           tags: |
             ${{ steps.image.outputs.sha_tag }}
             ${{ steps.image.outputs.latest_tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.api
+          push: true
+          tags: |
+            ${{ steps.image.outputs.sha_api_tag }}
+            ${{ steps.image.outputs.latest_api_tag }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -95,6 +111,8 @@ jobs:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          API_IMAGE_TAG: ${{ needs.build-and-push.outputs.api_image_tag }}
+          ADMIN_BOOTSTRAP_USERNAME: ${{ secrets.ADMIN_BOOTSTRAP_USERNAME || vars.ADMIN_BOOTSTRAP_USERNAME }}
         run: |
           set -euo pipefail
 
@@ -137,10 +155,11 @@ jobs:
           )
 
           # Ensure target directory exists on VPS (/mnt/SSD2/games)
-          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "mkdir -p '${REMOTE_DIR}'"
+          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "mkdir -p '${REMOTE_DIR}/data'"
 
           # Sync latest docker-compose.yml to /mnt/SSD2/games/docker-compose.yml
           scp "${SCP_OPTS[@]}" docker-compose.yml "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/docker-compose.yml"
+          scp "${SCP_OPTS[@]}" Dockerfile.api "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/Dockerfile.api"
 
           # Authenticate VPS against GHCR securely via stdin
           printf '%s\n' "${GHCR_TOKEN}" | ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
@@ -148,13 +167,15 @@ jobs:
 
           # Pull new image, restart service, verify health, and clean up credentials
           ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
-            bash -s -- "${REMOTE_DIR}" "${IMAGE_TAG}" "${HEALTH_URL}" "${REGISTRY}" <<'REMOTE_EOF'
+            bash -s -- "${REMOTE_DIR}" "${IMAGE_TAG}" "${HEALTH_URL}" "${REGISTRY}" "${API_IMAGE_TAG}" "${ADMIN_BOOTSTRAP_USERNAME:-}" <<'REMOTE_EOF'
           set -euo pipefail
 
           REMOTE_DIR="$1"
           IMAGE_TAG="$2"
           HEALTH_URL="$3"
           REGISTRY="$4"
+          API_IMAGE_TAG="$5"
+          ADMIN_BOOTSTRAP_USERNAME="$6"
 
           cleanup() {
             docker logout "${REGISTRY}" >/dev/null 2>&1 || true
@@ -172,7 +193,27 @@ jobs:
 
           cd "${REMOTE_DIR}"
 
-          printf 'IMAGE_NAME=%s\n' "${IMAGE_TAG}" > .env
+          # Self-hosted data lives right next to the deployment on this VPS.
+          # CI creates the directory automatically; nothing manual needed.
+          mkdir -p "${REMOTE_DIR}/data"
+
+          # Preserve an operator-provided bootstrap admin across deploys:
+          # keep the existing .env value if present, otherwise use the
+          # value supplied by CI (secret/variable), otherwise leave empty.
+          if [ -f .env ] && grep -q '^ADMIN_BOOTSTRAP_USERNAME=' .env; then
+            EXISTING_ADMIN="$(grep '^ADMIN_BOOTSTRAP_USERNAME=' .env | tail -n 1 | cut -d= -f2-)"
+            if [ -n "${EXISTING_ADMIN}" ]; then
+              ADMIN_BOOTSTRAP_USERNAME="${EXISTING_ADMIN}"
+            fi
+          fi
+
+          {
+            printf 'IMAGE_NAME=%s\n' "${IMAGE_TAG}"
+            printf 'API_IMAGE_NAME=%s\n' "${API_IMAGE_TAG}"
+            printf 'DATA_DIR=%s/data\n' "${REMOTE_DIR}"
+            printf 'ADMIN_BOOTSTRAP_USERNAME=%s\n' "${ADMIN_BOOTSTRAP_USERNAME}"
+            printf 'SESSION_COOKIE_SECURE=true\n'
+          } > .env
 
           "${COMPOSE_CMD[@]}" pull
           "${COMPOSE_CMD[@]}" up -d --no-build --remove-orphans
@@ -199,6 +240,21 @@ jobs:
             if [[ "${attempt}" -eq 10 ]]; then
               echo "Error: Health check failed after 10 attempts." >&2
               "${COMPOSE_CMD[@]}" logs --tail=50
+              exit 1
+            fi
+            sleep 2
+          done
+
+          # Verify the self-hosted API + SQLite volume came up through nginx.
+          echo "Checking API health at http://127.0.0.1:8067/api/health ..."
+          for attempt in $(seq 1 10); do
+            if curl -fsS http://127.0.0.1:8067/api/health >/dev/null 2>&1; then
+              echo "API health check passed!"
+              break
+            fi
+            if [ "${attempt}" -eq 10 ]; then
+              echo "API health check failed!" >&2
+              "${COMPOSE_CMD[@]}" logs --tail=80 orz-api >&2 || true
               exit 1
             fi
             sleep 2

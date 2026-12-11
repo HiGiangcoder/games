@@ -17,7 +17,7 @@ import {
   subscribeProfile,
   validateUsername,
 } from '@/lib/auth';
-import { isOnlineEnabled } from '@/lib/supabase';
+import { isOnlineEnabled } from '@/lib/backend';
 import { playSfx, setMusicAutoMuted } from '@/lib/audioAssets';
 import { createGameStorage } from '@/lib/storage';
 import {
