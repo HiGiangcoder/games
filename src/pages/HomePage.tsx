@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { AstralFlagshipHero } from '@/components/AstralFlagshipHero';
 import { GameCard } from '@/components/GameCard';
 import { StarfieldFooter } from '@/components/StarfieldFooter';
 import { ZodiacMarquee } from '@/components/ZodiacMarquee';
@@ -48,6 +49,8 @@ export function HomePage() {
           </p>
         </div>
       </section>
+
+      <AstralFlagshipHero />
 
       <section className="hub-toolbar" aria-label="Filter games">
         <div className="search-input-wrap">

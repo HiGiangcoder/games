@@ -30,6 +30,18 @@ export function GamePage() {
     return lazy(game.load);
   }, [game]);
 
+  const handleExtraStatsChange = useCallback((next: GameExtraStat[]) => {
+    setExtraStats((prev) => {
+      if (
+        prev.length === next.length &&
+        prev.every((item, i) => item.label === next[i]?.label && item.value === next[i]?.value)
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
   const handleRestart = useCallback(() => {
     setScore(0);
     setSessionKey((k) => k + 1);
@@ -53,7 +65,7 @@ export function GamePage() {
             key={sessionKey}
             onScoreChange={setScore}
             onHighScoreChange={setHighScore}
-            onExtraStatsChange={setExtraStats}
+            onExtraStatsChange={handleExtraStatsChange}
           />
         </Suspense>
       </ErrorBoundary>

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:api": "PORT=4100 DATABASE_PATH=./data/orz-games.sqlite node server/src/index.mjs",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --noEmit",
     "preview": "vite preview --host 127.0.0.1 --port 8067"

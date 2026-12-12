@@ -160,6 +160,16 @@ function handleSse(req, res, topic) {
   hub.subscribe(topic, res);
 }
 
+function handleMultiplexSse(req, res, topics) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  hub.subscribeMany(topics, res);
+}
+
 function currentUserFromToken(req) {
   return optionalUser(req);
 }
@@ -725,7 +735,20 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/realtime/publish') {
+      await handleRealtimePublish(req, res, pathname, method);
+      return;
+    }
+
+    if (pathname === '/realtime/stream') {
+      if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+      const topics = url.searchParams.getAll('t').filter(Boolean);
+      handleMultiplexSse(req, res, topics);
+      return;
+    }
+
     if (pathname.startsWith('/realtime/')) {
+      if (method !== 'GET') throw httpError(405, 'Method not allowed.');
       const topic = decodeURIComponent(pathname.slice('/realtime/'.length));
       if (!topic) throw httpError(400, 'Realtime topic is required.');
       handleSse(req, res, topic);
@@ -739,7 +762,6 @@ const server = createServer(async (req, res) => {
       (await handleMultiplayer(req, res, pathname, method, url)) ||
       (await handleAdmin(req, res, pathname, method, url)) ||
       (await handlePresence(req, res, pathname, method)) ||
-      (await handleRealtimePublish(req, res, pathname, method)) ||
       (await handleAccessLogs(req, res, pathname, method))
     ) {
       return;

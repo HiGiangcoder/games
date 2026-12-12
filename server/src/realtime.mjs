@@ -14,45 +14,76 @@ export class RealtimeHub {
   }
 
   subscribe(topic, res) {
-    let set = this.topics.get(topic);
-    if (!set) {
-      set = new Set();
-      this.topics.set(topic, set);
+    this._subscribeTopics([topic], res, false);
+  }
+
+  /**
+   * Multiplex multiple topics onto ONE SSE connection per browser tab.
+   * Avoids exhausting the browser's 6-connection-per-origin HTTP/1.1 limit.
+   */
+  subscribeMany(topics, res) {
+    const unique = [...new Set(topics.filter((t) => typeof t === 'string' && t.length > 0 && t.length <= 200))].slice(0, 64);
+    this._subscribeTopics(unique, res, true);
+  }
+
+  _subscribeTopics(topics, res, multiplexed) {
+    const client = { res, multiplexed };
+    for (const topic of topics) {
+      let set = this.topics.get(topic);
+      if (!set) {
+        set = new Set();
+        this.topics.set(topic, set);
+      }
+      set.add(client);
     }
-    set.add(res);
-    res.write(`event: ready\ndata: ${JSON.stringify({ topic })}\n\n`);
+    res.write(`event: ready\ndata: ${JSON.stringify({ topics })}\n\n`);
+
+    const cleanup = () => {
+      clearInterval(beat);
+      this.heartbeats.delete(beat);
+      for (const topic of topics) {
+        this.unsubscribe(topic, client);
+      }
+    };
 
     const beat = setInterval(() => {
       try {
         res.write(`: heartbeat\n\n`);
       } catch {
-        this.unsubscribe(topic, res);
+        cleanup();
       }
     }, HEARTBEAT_MS);
     this.heartbeats.add(beat);
-    res.on('close', () => {
-      clearInterval(beat);
-      this.heartbeats.delete(beat);
-      this.unsubscribe(topic, res);
-    });
+    res.on('close', cleanup);
   }
 
-  unsubscribe(topic, res) {
+  unsubscribe(topic, client) {
     const set = this.topics.get(topic);
     if (!set) return;
-    set.delete(res);
+    set.delete(client);
     if (set.size === 0) this.topics.delete(topic);
   }
 
   publish(topic, eventName, payload) {
     const set = this.topics.get(topic);
     if (!set || set.size === 0) return;
-    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const res of [...set]) {
+    let legacyFrame = null;
+    let muxFrame = null;
+    for (const client of [...set]) {
       try {
-        res.write(frame);
+        if (client.multiplexed) {
+          if (muxFrame === null) {
+            muxFrame = `event: msg\ndata: ${JSON.stringify({ topic, eventName, payload })}\n\n`;
+          }
+          client.res.write(muxFrame);
+        } else {
+          if (legacyFrame === null) {
+            legacyFrame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+          }
+          client.res.write(legacyFrame);
+        }
       } catch {
-        this.unsubscribe(topic, res);
+        this.unsubscribe(topic, client);
       }
     }
   }

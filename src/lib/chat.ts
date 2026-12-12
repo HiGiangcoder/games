@@ -1,4 +1,4 @@
-import { backendFetch, subscribeRealtimeTopic } from '@/lib/backend';
+import { backendFetch, publishRealtime, subscribeRealtimeTopic } from '@/lib/backend';
 import { findLocalProfile, listLocalProfiles, resolveUserId, getCurrentUserId } from '@/lib/auth';
 import { createGameStorage } from '@/lib/storage';
 import { createBroadcastTransport } from '@/lib/voice';
@@ -284,33 +284,13 @@ export function dmInboxTopic(userIdOrUsername: string): string {
   return `chat-dm:${userIdOrUsername.trim().toLowerCase()}`;
 }
 
-const dmBroadcastSenders = new Map<string, { transport: ReturnType<typeof createBroadcastTransport<ChatMessage>>; timer: number }>();
-
 /**
- * Best-effort instant DM wake-up over Realtime Broadcast. The DB row remains
- * the source of truth; this only makes the recipient popup immediately
- * instead of waiting for postgres_changes delivery.
+ * Best-effort instant DM wake-up over Realtime Broadcast (send-only; does not open SSE).
  */
 export function broadcastDirectMessage(message: ChatMessage): void {
   const recipientKey = message.toUserId ?? message.toUsername.trim().toLowerCase();
   if (!recipientKey) return;
-  const topic = dmInboxTopic(recipientKey);
-  let entry = dmBroadcastSenders.get(topic);
-  if (!entry) {
-    const transport = createBroadcastTransport<ChatMessage>(topic, 'dm', () => undefined);
-    entry = { transport, timer: 0 };
-    dmBroadcastSenders.set(topic, entry);
-  } else {
-    window.clearTimeout(entry.timer);
-  }
-  entry.transport.send(message);
-  const current = entry;
-  entry.timer = window.setTimeout(() => {
-    if (dmBroadcastSenders.get(topic) === current) {
-      current.transport.close();
-      dmBroadcastSenders.delete(topic);
-    }
-  }, 15_000);
+  void publishRealtime(dmInboxTopic(recipientKey), 'dm', message);
 }
 
 /** Send a message; returns the row to render, or a user-facing error. */
@@ -877,12 +857,7 @@ export function subscribeGroupInbox(
   return () => transport.close();
 }
 
-const groupInboxSenders = new Map<
-  string,
-  { transport: ReturnType<typeof createBroadcastTransport<GroupInboxEvent>>; timer: number }
->();
-
-/** Deliver a group sync or group message event to every other member's live inbox channel. */
+/** Deliver a group sync or group message event to every other member's live inbox channel (send-only). */
 export function broadcastToGroupMembers(
   group: ChatGroup,
   event: GroupInboxEvent,
@@ -892,27 +867,6 @@ export function broadcastToGroupMembers(
   for (const member of group.members) {
     const lower = member.username.trim().toLowerCase();
     if (!lower || lower === excluded) continue;
-    const topic = groupInboxTopic(member.username);
-    let entry = groupInboxSenders.get(topic);
-    if (!entry) {
-      const transport = createBroadcastTransport<GroupInboxEvent>(
-        topic,
-        'group',
-        () => undefined,
-      );
-      entry = { transport, timer: 0 };
-      groupInboxSenders.set(topic, entry);
-    } else {
-      window.clearTimeout(entry.timer);
-    }
-    entry.transport.send(event);
-    // Keep cached sender open briefly across rapid sends, then release cleanly on idle.
-    const currentEntry = entry;
-    entry.timer = window.setTimeout(() => {
-      if (groupInboxSenders.get(topic) === currentEntry) {
-        currentEntry.transport.close();
-        groupInboxSenders.delete(topic);
-      }
-    }, 15_000);
+    void publishRealtime(groupInboxTopic(member.username), 'group', event);
   }
 }

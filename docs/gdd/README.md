@@ -11,9 +11,10 @@
 | # | Tựa game | Slug hiện tại | Thư mục mã nguồn | Tài liệu GDD chi tiết | Điểm nhấn Redesign |
 | :-: | --- | --- | --- | --- | --- |
 | 0 | **Kiến trúc, UX-UI & Chat 1-1** | — | `src/components/`, `src/lib/` | `docs/gdd/README.md` *(file này)* | Hệ thống Minimalist Layout, Shared 1v1 Lobby, Sync Protocol & **Hệ thống Chat 1-1** |
-| 1 | **Neon Snake** | `snake` | `src/games/snake/` | [neon-snake-redesign.md](./neon-snake-redesign.md) | Độ khó & Map Classic, Bonus Orb, 1v1 Dual-Arena Sabotage & Shared Arena (Online + Local) |
-| 2 | **Battleship** | `battleship` | `src/games/battleship/` | [battleship-redesign.md](./battleship-redesign.md) | Flow `Ready → Setup → OK → Turn Battle`, AI 3 cấp xác suất, **Chế độ Tự Chọn Dạng Thuyền (8-hướng)** |
-| 3 | **Othello** | `othelo` | `src/games/othelo/` | [othello-redesign.md](./othello-redesign.md) | Chuẩn luật WOF (Pass đúng luật), AI 4 cấp Minimax/Alpha-Beta, Handicap, 1v1 Online/Local & Flip Animation |
+| 1 | **ASTRAL ARCANA ★ Flagship** | `astral-arcana` | `src/games/astral-arcana/` | [astral-arcana-gdd.md](./astral-arcana-gdd.md) | **Game chủ đạo:** Trải bài Tarot 3D Xuôi/Ngược, chuỗi combo & VFX 12 Cung Hoàng Đạo, **Xây Vòm Trời 12 Cung** dài hạn, Quẻ Ngày & 1v1 Duel of Fate |
+| 2 | **Neon Snake** | `snake` | `src/games/snake/` | [neon-snake-redesign.md](./neon-snake-redesign.md) | Độ khó & Map Classic, Bonus Orb, 1v1 Dual-Arena Sabotage & Shared Arena (Online + Local) |
+| 3 | **Battleship** | `battleship` | `src/games/battleship/` | [battleship-redesign.md](./battleship-redesign.md) | Flow `Ready → Setup → OK → Turn Battle`, AI 3 cấp xác suất, **Chế độ Tự Chọn Dạng Thuyền (8-hướng)** |
+| 4 | **Othello** | `othelo` | `src/games/othelo/` | [othello-redesign.md](./othello-redesign.md) | Chuẩn luật WOF (Pass đúng luật), AI 4 cấp Minimax/Alpha-Beta, Handicap, 1v1 Online/Local & Flip Animation |
 
 ---
 

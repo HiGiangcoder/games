@@ -7,6 +7,8 @@ export interface VoiceSettings {
   outputVolume: number;
   /** Screen share system audio playback volume (0..2.0 = 0%..200%, default 1.0 = 100%). */
   screenAudioVolume: number;
+  /** Outgoing screen share system audio volume for the sharer (0..2.0 = 0%..200%, default 1.0 = 100%). */
+  localScreenAudioVolume: number;
   /** Per-room (user or group) speaker switch. Missing key defaults to ON (true). */
   localSpeakers: Record<string, boolean>;
   /** Per-user volume multiplier (0..2.0 = 0%..200%, default 1.0 = 100%). Key is lowercase username. */
@@ -29,6 +31,7 @@ export const DISCORD_DEFAULT_VOICE_SETTINGS: Readonly<VoiceSettings> = {
   micVolume: 1,
   outputVolume: 1,
   screenAudioVolume: 1,
+  localScreenAudioVolume: 1,
   localSpeakers: {},
   userVolumes: {},
   echoCancellation: true,
@@ -36,7 +39,7 @@ export const DISCORD_DEFAULT_VOICE_SETTINGS: Readonly<VoiceSettings> = {
   autoGainControl: true,
   voiceIsolation: true,
   noiseGate: true,
-  noiseGateThresholdDb: -45,
+  noiseGateThresholdDb: -56,
 };
 
 const voiceStorage = createGameStorage('settings');
@@ -82,6 +85,12 @@ function loadVoiceSettings(): VoiceSettings {
       0,
       2,
       DISCORD_DEFAULT_VOICE_SETTINGS.screenAudioVolume,
+    ),
+    localScreenAudioVolume: clamp(
+      Number(raw.localScreenAudioVolume),
+      0,
+      2,
+      DISCORD_DEFAULT_VOICE_SETTINGS.localScreenAudioVolume,
     ),
     localSpeakers: sanitizeLocalSpeakers(raw.localSpeakers),
     userVolumes: sanitizeUserVolumes(raw.userVolumes),
@@ -160,6 +169,10 @@ export function updateVoiceSettings(patch: Partial<VoiceSettings>): VoiceSetting
       patch.screenAudioVolume !== undefined
         ? clamp(patch.screenAudioVolume, 0, 2, currentSettings.screenAudioVolume)
         : currentSettings.screenAudioVolume,
+    localScreenAudioVolume:
+      patch.localScreenAudioVolume !== undefined
+        ? clamp(patch.localScreenAudioVolume, 0, 2, currentSettings.localScreenAudioVolume)
+        : currentSettings.localScreenAudioVolume,
     localSpeakers:
       patch.localSpeakers !== undefined
         ? sanitizeLocalSpeakers(patch.localSpeakers)

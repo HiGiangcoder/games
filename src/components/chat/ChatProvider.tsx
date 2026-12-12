@@ -75,6 +75,7 @@ import {
   setLocalSpeakerEnabled,
   setUserVolume,
   subscribeVoiceSettings,
+  updateVoiceSettings,
   type VoiceSettings,
 } from '@/lib/voiceSettings';
 
@@ -161,6 +162,10 @@ interface ChatContextValue {
   switchVoiceFocusTo: (key: string) => void;
   userVolumeFor: (username: string) => number;
   setUserVolumeFor: (username: string, volume: number) => void;
+  setMyMicVolume: (volume: number) => void;
+  setLocalScreenVolume: (volume: number) => void;
+  setRemoteScreenVolume: (volume: number) => void;
+  watchRemoteScreenFor: (key: string) => void;
   toggleScreenShareFor: (key: string) => Promise<string | null>;
   toggleShareAudioFor: (key: string) => void;
   toggleRemoteScreenAudioFor: (key: string) => void;
@@ -744,9 +749,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const topic = topicForRoom(roomKey);
         if (topic) {
           const session = getOrCreateSession(roomKey, topic);
-          if (session && session.getSnapshot().status === 'idle') {
-            session.joinListenOnly(senderName, screenActive);
-          }
+          session?.ensurePeerListening(senderName, micActive, screenActive);
         }
       }
     });
@@ -1411,9 +1414,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       if (topic && ring && Object.keys(ring.senders).length > 0) {
         const session = getOrCreateSession(key, topic);
         if (session) {
-          if (session.getSnapshot().status === 'idle') {
-            const first = Object.values(ring.senders)[0];
-            session.joinListenOnly(first?.username, first?.screenActive);
+          for (const sender of Object.values(ring.senders)) {
+            session.ensurePeerListening(sender.username, sender.micActive, sender.screenActive);
           }
           void session.unlockPlayback();
         }
@@ -1452,9 +1454,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (topic && ring && Object.keys(ring.senders).length > 0) {
           const session = getOrCreateSession(key, topic);
           if (session) {
-            if (session.getSnapshot().status === 'idle') {
-              const first = Object.values(ring.senders)[0];
-              session.joinListenOnly(first?.username, first?.screenActive);
+            for (const sender of Object.values(ring.senders)) {
+              session.ensurePeerListening(sender.username, sender.micActive, sender.screenActive);
             }
             void session.unlockPlayback();
           }
@@ -1592,31 +1593,67 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setUserVolume(username, volume);
   }, []);
 
+  const setMyMicVolume = useCallback((volume: number) => {
+    updateVoiceSettings({ micVolume: volume });
+  }, []);
+
+  const setLocalScreenVolume = useCallback((volume: number) => {
+    updateVoiceSettings({ localScreenAudioVolume: volume });
+  }, []);
+
+  const setRemoteScreenVolume = useCallback((volume: number) => {
+    updateVoiceSettings({ screenAudioVolume: volume });
+  }, []);
+
+  const watchRemoteScreenFor = useCallback(
+    (key: string) => {
+      const topic = topicForRoom(key);
+      if (!topic) return;
+      const session = getOrCreateSession(key, topic);
+      if (!session) return;
+      const ring = remoteRingMap[key];
+      if (ring) {
+        for (const sender of Object.values(ring.senders)) {
+          session.ensurePeerListening(sender.username, sender.micActive, sender.screenActive);
+        }
+      } else {
+        session.ensurePeerListening(undefined, false, true);
+      }
+      void session.unlockPlayback();
+    },
+    [getOrCreateSession, remoteRingMap, topicForRoom],
+  );
+
   const voiceFor = useCallback(
     (key: string): VoiceRoomSnapshot => {
       const snap = voiceSnapshots[key];
       const ring = remoteRingMap[key];
-      const ringMicPeers = ring
-        ? Object.values(ring.senders)
-            .filter((s) => s.micActive)
-            .map((s) => s.username)
-        : [];
+      const ringSenders = ring ? Object.values(ring.senders) : [];
+      const ringMicPeers = ringSenders
+        .filter((s) => s.micActive)
+        .map((s) => s.username);
+      const ringScreenSharer = ringSenders.find((s) => s.screenActive)?.username ?? null;
+
       if (!snap) {
-        if (ringMicPeers.length === 0) return IDLE_VOICE_SNAPSHOT;
+        if (ringMicPeers.length === 0 && !ringScreenSharer) return IDLE_VOICE_SNAPSHOT;
         return {
           ...IDLE_VOICE_SNAPSHOT,
-          remoteMicOn: true,
+          remoteMicOn: ringMicPeers.length > 0,
           remoteActivePeers: ringMicPeers,
+          remoteScreenSharer: ringScreenSharer,
           pausedByOtherRoom:
-            activeVoiceRoomRef.current !== null && activeVoiceRoomRef.current !== key,
+            ringMicPeers.length > 0 &&
+            activeVoiceRoomRef.current !== null &&
+            activeVoiceRoomRef.current !== key,
         };
       }
-      if (ringMicPeers.length === 0) return snap;
+      if (ringMicPeers.length === 0 && !ringScreenSharer) return snap;
       const mergedPeers = [...new Set([...snap.remoteActivePeers, ...ringMicPeers])];
       return {
         ...snap,
-        remoteMicOn: true,
+        remoteMicOn: snap.remoteMicOn || mergedPeers.length > 0,
         remoteActivePeers: mergedPeers,
+        remoteScreenSharer: snap.remoteScreenSharer ?? ringScreenSharer,
       };
     },
     [remoteRingMap, voiceSnapshots],
@@ -1705,6 +1742,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       switchVoiceFocusTo,
       userVolumeFor,
       setUserVolumeFor,
+      setMyMicVolume,
+      setLocalScreenVolume,
+      setRemoteScreenVolume,
+      watchRemoteScreenFor,
       toggleScreenShareFor,
       toggleShareAudioFor,
       toggleRemoteScreenAudioFor,
@@ -1742,6 +1783,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       switchVoiceFocusTo,
       userVolumeFor,
       setUserVolumeFor,
+      setMyMicVolume,
+      setLocalScreenVolume,
+      setRemoteScreenVolume,
+      watchRemoteScreenFor,
       toggleScreenShareFor,
       toggleShareAudioFor,
       toggleRemoteScreenAudioFor,

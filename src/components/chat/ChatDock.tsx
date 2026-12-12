@@ -434,8 +434,15 @@ function ScreenVideo({ stream, className }: { stream: MediaStream; className: st
     const el = videoRef.current;
     if (!el) return;
     el.srcObject = stream;
-    void el.play().catch(() => undefined);
+    const tryPlay = () => {
+      void el.play().catch(() => undefined);
+    };
+    tryPlay();
+    el.addEventListener('loadedmetadata', tryPlay);
+    stream.addEventListener('addtrack', tryPlay);
     return () => {
+      el.removeEventListener('loadedmetadata', tryPlay);
+      stream.removeEventListener('addtrack', tryPlay);
       el.srcObject = null;
     };
   }, [stream]);
@@ -462,13 +469,17 @@ function ChatWindow({
     toggleChat,
     markRead,
     unreadFor,
-    setPanelOpen,
+    voiceSettings,
     toggleLocalMicFor,
     toggleLocalSpeakerFor,
     isLocalSpeakerOn,
     switchVoiceFocusTo,
     userVolumeFor,
     setUserVolumeFor,
+    setMyMicVolume,
+    setLocalScreenVolume,
+    setRemoteScreenVolume,
+    watchRemoteScreenFor,
     toggleScreenShareFor,
     toggleShareAudioFor,
     toggleRemoteScreenAudioFor,
@@ -483,7 +494,12 @@ function ChatWindow({
   const [screenBusy, setScreenBusy] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [dmVolumeOpen, setDmVolumeOpen] = useState(false);
-  const [screenExpanded, setScreenExpanded] = useState(false);
+  const [localWindowOpen, setLocalWindowOpen] = useState(false);
+  const [localWindowCollapsed, setLocalWindowCollapsed] = useState(false);
+  const [remoteWindowOpen, setRemoteWindowOpen] = useState(false);
+  const [remoteWindowCollapsed, setRemoteWindowCollapsed] = useState(false);
+  const [expandedTarget, setExpandedTarget] = useState<'local' | 'remote' | null>(null);
+  const [windowMaximized, setWindowMaximized] = useState(false);
   const [newMember, setNewMember] = useState('');
   const [memberError, setMemberError] = useState<string | null>(null);
   const [addingMember, setAddingMember] = useState(false);
@@ -497,6 +513,7 @@ function ChatWindow({
   const speakerOn = isLocalSpeakerOn(chat.key);
   const peerNeedsAccount = !isGroup && online && !chat.userId;
   const dmAvatar = !isGroup ? (chat.avatar ?? avatarForUsername(chat.username)) : null;
+  const remoteSharerName = voice.remoteScreen?.from ?? voice.remoteScreenSharer;
 
   useEffect(() => {
     if (chat.collapsed || document.visibilityState !== 'visible') return;
@@ -523,8 +540,37 @@ function ChatWindow({
   }, [chat.collapsed, chat.key, markRead]);
 
   useEffect(() => {
-    if (!voice.remoteScreen) setScreenExpanded(false);
-  }, [voice.remoteScreen]);
+    if (!remoteSharerName) {
+      setRemoteWindowOpen(false);
+      setRemoteWindowCollapsed(false);
+      setExpandedTarget((prev) => (prev === 'remote' ? null : prev));
+    }
+  }, [remoteSharerName]);
+
+  useEffect(() => {
+    if (voice.screenSharing) {
+      setLocalWindowOpen(true);
+      setLocalWindowCollapsed(false);
+    } else {
+      setLocalWindowOpen(false);
+      setLocalWindowCollapsed(false);
+      setExpandedTarget((prev) => (prev === 'local' ? null : prev));
+    }
+  }, [voice.screenSharing]);
+
+  useEffect(() => {
+    if (!expandedTarget) {
+      setWindowMaximized(false);
+      return;
+    }
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setExpandedTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expandedTarget]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -608,9 +654,301 @@ function ChatWindow({
   const speakingSet = new Set(voice.remoteSpeakingPeers.map((u) => u.toLowerCase()));
   const activeMicSet = new Set(voice.remoteActivePeers.map((u) => u.toLowerCase()));
   const dmPeerVolPct = Math.round(userVolumeFor(chat.username) * 100);
+  const myMicVolPct = Math.round(voiceSettings.micVolume * 100);
+  const localScreenVolPct = Math.round(voiceSettings.localScreenAudioVolume * 100);
+  const remoteScreenVolPct = Math.round(voiceSettings.screenAudioVolume * 100);
+
+  const openRemoteWatch = (maximizeWindow = false) => {
+    watchRemoteScreenFor(chat.key);
+    setRemoteWindowOpen(true);
+    setRemoteWindowCollapsed(false);
+    if (maximizeWindow) {
+      setExpandedTarget('remote');
+      setWindowMaximized(true);
+    }
+  };
 
   return (
     <>
+      {/* Dedicated Pop-Out Window for Local Shared Screen (collapsible like a chat window) */}
+      {voice.screenSharing && localWindowOpen && (
+        <div
+          role="region"
+          className={`chat-screen-window ${localWindowCollapsed ? 'chat-screen-window-collapsed' : ''}`}
+          aria-label={`Your shared screen in ${chat.title}`}
+          onKeyDown={stopGameHotkeys}
+        >
+          <header
+            className="chat-window-head chat-screen-window-head"
+            onClick={() => {
+              if (localWindowCollapsed) setLocalWindowCollapsed(false);
+            }}
+          >
+            <span className="chat-screen-live-dot" aria-hidden="true" />
+            <ShareScreenIcon size={15} />
+            <span className="chat-window-title">
+              <span className="chat-window-name">Your screen · {chat.title}</span>
+            </span>
+            <span className="chat-window-actions">
+              {voice.localScreenStream && (
+                <button
+                  type="button"
+                  className="chat-window-btn"
+                  aria-label="Expand your shared screen to fill window"
+                  title="Expand across browser window"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setExpandedTarget('local');
+                    setWindowMaximized(true);
+                  }}
+                >
+                  ⛶
+                </button>
+              )}
+              <button
+                type="button"
+                className="chat-window-btn"
+                aria-label={localWindowCollapsed ? 'Show screen preview' : 'Hide screen preview'}
+                title={localWindowCollapsed ? 'Show' : 'Hide down'}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setLocalWindowCollapsed((prev) => !prev);
+                }}
+              >
+                {localWindowCollapsed ? '▴' : '▾'}
+              </button>
+              <button
+                type="button"
+                className="chat-window-btn"
+                aria-label="Close screen preview window"
+                title="Close preview window (keeps sharing)"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setLocalWindowOpen(false);
+                }}
+              >
+                ✕
+              </button>
+            </span>
+          </header>
+
+          {!localWindowCollapsed && (
+            <>
+              <div
+                className="chat-screen-window-body"
+                onClick={() => {
+                  if (voice.localScreenStream) {
+                    setExpandedTarget('local');
+                    setWindowMaximized(false);
+                  }
+                }}
+                title="Click to enlarge your shared screen preview"
+              >
+                {voice.localScreenStream ? (
+                  <ScreenVideo
+                    stream={voice.localScreenStream}
+                    className="chat-screen-window-video"
+                  />
+                ) : (
+                  <div className="chat-screen-connecting">Preparing screen preview…</div>
+                )}
+              </div>
+
+              <div className="chat-screen-window-foot">
+                {voice.screenHasAudio ? (
+                  <div className="chat-screen-audio-row chat-screen-audio-row-inline">
+                    <button
+                      type="button"
+                      className={`chat-screen-audio-btn ${voice.screenAudioEnabled ? 'chat-screen-audio-on' : 'chat-screen-audio-off'}`}
+                      onClick={() => toggleShareAudioFor(chat.key)}
+                      title="Toggle sharing system audio (separate from your mic)"
+                    >
+                      {voice.screenAudioEnabled ? '🔊 Audio' : '🔇 Off'}
+                    </button>
+                    <label
+                      className="chat-screen-vol-slider"
+                      title="Adjust volume of your shared screen audio sent to viewers (0%-200%)"
+                    >
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={5}
+                        disabled={!voice.screenAudioEnabled}
+                        value={localScreenVolPct}
+                        onChange={(e) => setLocalScreenVolume(Number(e.target.value) / 100)}
+                        aria-label="Shared screen outgoing audio volume"
+                      />
+                      <span className="chat-member-vol-val">{localScreenVolPct}%</span>
+                    </label>
+                  </div>
+                ) : (
+                  <span className="chat-screen-no-audio">No system audio</span>
+                )}
+                <button
+                  type="button"
+                  className="chat-screen-stop-btn"
+                  onClick={() => void handleToggleScreen()}
+                >
+                  Stop
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Dedicated Pop-Out Window for Watching Remote Shared Screen (collapsible like a chat window) */}
+      {remoteSharerName && remoteWindowOpen && (
+        <div
+          role="region"
+          className={`chat-screen-window chat-screen-window-remote ${remoteWindowCollapsed ? 'chat-screen-window-collapsed' : ''}`}
+          aria-label={`${remoteSharerName}'s shared screen`}
+          onKeyDown={stopGameHotkeys}
+        >
+          <header
+            className="chat-window-head chat-screen-window-head chat-screen-window-head-remote"
+            onClick={() => {
+              if (remoteWindowCollapsed) {
+                watchRemoteScreenFor(chat.key);
+                setRemoteWindowCollapsed(false);
+              }
+            }}
+          >
+            <span className="chat-screen-live-dot" aria-hidden="true" />
+            <ShareScreenIcon size={15} />
+            <span className="chat-window-title">
+              <span className="chat-window-name">@{remoteSharerName}&apos;s screen</span>
+            </span>
+            <span className="chat-window-actions">
+              <button
+                type="button"
+                className="chat-window-btn"
+                aria-label="Expand shared screen across browser window"
+                title="Expand across browser window (not fullscreen)"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  watchRemoteScreenFor(chat.key);
+                  setExpandedTarget('remote');
+                  setWindowMaximized(true);
+                }}
+              >
+                ⛶
+              </button>
+              <button
+                type="button"
+                className="chat-window-btn"
+                aria-label={remoteWindowCollapsed ? 'Show shared screen' : 'Hide shared screen'}
+                title={remoteWindowCollapsed ? 'Show' : 'Hide down'}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setRemoteWindowCollapsed((prev) => !prev);
+                }}
+              >
+                {remoteWindowCollapsed ? '▴' : '▾'}
+              </button>
+              <button
+                type="button"
+                className="chat-window-btn"
+                aria-label="Close shared screen window"
+                title="Close screen viewer"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setRemoteWindowOpen(false);
+                }}
+              >
+                ✕
+              </button>
+            </span>
+          </header>
+
+          {!remoteWindowCollapsed && (
+            <>
+              <div
+                className="chat-screen-window-body"
+                onClick={() => {
+                  watchRemoteScreenFor(chat.key);
+                  setExpandedTarget('remote');
+                  setWindowMaximized(false);
+                }}
+                title="Click to enlarge shared screen"
+              >
+                {voice.remoteScreen ? (
+                  <ScreenVideo
+                    stream={voice.remoteScreen.stream}
+                    className="chat-screen-window-video"
+                  />
+                ) : (
+                  <div className="chat-screen-connecting">
+                    Connecting to @{remoteSharerName}&apos;s screen…
+                  </div>
+                )}
+              </div>
+
+              <div className="chat-screen-window-foot">
+                {voice.remoteScreen?.hasAudio ? (
+                  <div className="chat-screen-audio-row chat-screen-audio-row-inline">
+                    <button
+                      type="button"
+                      className={`chat-screen-audio-btn ${
+                        voice.remoteScreenAudioEnabled && voice.remoteScreen.sharerAudioEnabled
+                          ? 'chat-screen-audio-on'
+                          : 'chat-screen-audio-off'
+                      }`}
+                      disabled={!voice.remoteScreen.sharerAudioEnabled}
+                      onClick={() => toggleRemoteScreenAudioFor(chat.key)}
+                      title={
+                        voice.remoteScreen.sharerAudioEnabled
+                          ? 'Toggle screen share system audio (independent of voice speaker)'
+                          : 'Sharer muted screen audio'
+                      }
+                    >
+                      {!voice.remoteScreen.sharerAudioEnabled
+                        ? '🔇 Sharer muted'
+                        : voice.remoteScreenAudioEnabled
+                          ? '🔊 Audio'
+                          : '🔇 Muted'}
+                    </button>
+                    <label
+                      className="chat-screen-vol-slider"
+                      title="Adjust shared screen playback volume (0%-200%)"
+                    >
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={5}
+                        disabled={
+                          !voice.remoteScreen.sharerAudioEnabled || !voice.remoteScreenAudioEnabled
+                        }
+                        value={remoteScreenVolPct}
+                        onChange={(e) => setRemoteScreenVolume(Number(e.target.value) / 100)}
+                        aria-label="Remote shared screen audio volume"
+                      />
+                      <span className="chat-member-vol-val">{remoteScreenVolPct}%</span>
+                    </label>
+                  </div>
+                ) : (
+                  <span className="chat-screen-no-audio">Screen audio not shared</span>
+                )}
+                <button
+                  type="button"
+                  className="chat-screen-expand-btn"
+                  onClick={() => {
+                    watchRemoteScreenFor(chat.key);
+                    setExpandedTarget('remote');
+                    setWindowMaximized(true);
+                  }}
+                  title="Expand across browser window"
+                >
+                  ⬜ Full Window
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       <section
         className={`chat-window ${isGroup ? 'chat-window-group' : ''} ${chat.collapsed ? 'chat-window-collapsed' : ''}`}
         aria-label={isGroup ? `Group chat ${chat.title}` : `Chat with ${chat.title}`}
@@ -622,17 +960,6 @@ function ChatWindow({
             if (chat.collapsed) toggleChat(chat.key);
           }}
         >
-          <button
-            type="button"
-            className="chat-window-btn chat-window-back"
-            aria-label="Back to chat list"
-            onClick={(event) => {
-              event.stopPropagation();
-              setPanelOpen(true);
-            }}
-          >
-            ‹
-          </button>
           <span className="chat-avatar-status-wrap">
             <UserAvatar
               label={chat.title}
@@ -861,7 +1188,7 @@ function ChatWindow({
                   {chat.members.map((member) => {
                     const lower = member.username.toLowerCase();
                     const isMe = me != null && lower === me.toLowerCase();
-                    const volPct = Math.round(userVolumeFor(member.username) * 100);
+                    const volPct = isMe ? myMicVolPct : Math.round(userVolumeFor(member.username) * 100);
                     const isSpeaking = isMe ? voice.localSpeaking : speakingSet.has(lower);
                     const isMicLive = isMe ? voice.micOn : activeMicSet.has(lower);
                     return (
@@ -884,7 +1211,7 @@ function ChatWindow({
                           </span>
                           <span className="chat-group-member-name">
                             @{member.username}
-                            {isMe && <span className="chat-group-you-tag"> (you)</span>}
+                            {isMe && <span className="chat-group-you-tag"> (you · mic)</span>}
                           </span>
                           {isMicLive && (
                             <span className="chat-voice-pill" title="Mic ON">
@@ -892,22 +1219,29 @@ function ChatWindow({
                             </span>
                           )}
                         </div>
-                        {!isMe && (
-                          <label className="chat-member-vol">
-                            <input
-                              type="range"
-                              min={0}
-                              max={200}
-                              step={5}
-                              value={volPct}
-                              onChange={(e) =>
-                                setUserVolumeFor(member.username, Number(e.target.value) / 100)
-                              }
-                              aria-label={`Volume for ${member.username}`}
-                            />
-                            <span className="chat-member-vol-val">{volPct}%</span>
-                          </label>
-                        )}
+                        <label
+                          className="chat-member-vol"
+                          title={
+                            isMe
+                              ? 'Adjust your own microphone volume (0%-200%)'
+                              : `Adjust @${member.username}'s volume (0%-200%)`
+                          }
+                        >
+                          <input
+                            type="range"
+                            min={0}
+                            max={200}
+                            step={5}
+                            value={volPct}
+                            onChange={(e) => {
+                              const nextVol = Number(e.target.value) / 100;
+                              if (isMe) setMyMicVolume(nextVol);
+                              else setUserVolumeFor(member.username, nextVol);
+                            }}
+                            aria-label={isMe ? 'Your microphone volume' : `Volume for ${member.username}`}
+                          />
+                          <span className="chat-member-vol-val">{volPct}%</span>
+                        </label>
                       </li>
                     );
                   })}
@@ -945,7 +1279,7 @@ function ChatWindow({
               </div>
             )}
 
-            {/* Personal 1-1 Peer Volume Slider (0%-200%) */}
+            {/* Personal 1-1 Peer & Self Mic Volume Sliders (0%-200%) */}
             {!isGroup && dmVolumeOpen && (
               <div className="chat-dm-volume">
                 <label className="chat-voice-slider">
@@ -965,30 +1299,46 @@ function ChatWindow({
                     aria-label={`Volume for ${chat.username}`}
                   />
                 </label>
+                <label className="chat-voice-slider">
+                  <span className="chat-voice-slider-row">
+                    <span>
+                      🎙 Your mic volume {voice.micOn ? '(Live)' : '(Mic off)'}
+                    </span>
+                    <span className="chat-member-vol-val">{myMicVolPct}%</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={myMicVolPct}
+                    onChange={(e) => setMyMicVolume(Number(e.target.value) / 100)}
+                    aria-label="Your microphone volume"
+                  />
+                </label>
               </div>
             )}
 
-            {/* Local Screen Share Controls (separate System Audio toggle, never from mic) */}
-            {voice.screenSharing && (
+            {/* Compact 1-line Screen Share Status Strips inside chat (video lives in its own pop-out window!) */}
+            {voice.screenSharing && !localWindowOpen && (
               <div className="chat-screen-banner">
                 <span className="chat-screen-banner-text">
+                  <span className="chat-screen-live-dot" aria-hidden="true" />
                   <ShareScreenIcon size={13} />
-                  <span>
-                    Sharing screen
-                    {!voice.screenHasAudio && ' · no system audio'}
-                  </span>
+                  <span>Sharing screen</span>
                 </span>
                 <span className="chat-screen-banner-actions">
-                  {voice.screenHasAudio && (
-                    <button
-                      type="button"
-                      className={`chat-screen-audio-btn ${voice.screenAudioEnabled ? 'chat-screen-audio-on' : 'chat-screen-audio-off'}`}
-                      onClick={() => toggleShareAudioFor(chat.key)}
-                      title="Toggle sharing system audio (separate from your mic)"
-                    >
-                      {voice.screenAudioEnabled ? '🔊 Share Audio' : '🔇 Audio Off'}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="chat-screen-watch-btn"
+                    onClick={() => {
+                      setLocalWindowOpen(true);
+                      setLocalWindowCollapsed(false);
+                    }}
+                    title="Open your shared screen preview window"
+                  >
+                    👁 Check
+                  </button>
                   <button
                     type="button"
                     className="chat-screen-stop-btn"
@@ -1000,52 +1350,31 @@ function ChatWindow({
               </div>
             )}
 
-            {/* Incoming Remote Screen Share Preview (with independent Screen Audio toggle + Expand) */}
-            {voice.remoteScreen && (
-              <div className="chat-screen-stage">
-                <ScreenVideo
-                  stream={voice.remoteScreen.stream}
-                  className="chat-screen-video"
-                />
-                <div className="chat-screen-stage-bar">
-                  <span className="chat-screen-stage-label">
-                    <ShareScreenIcon size={13} />
-                    <span>@{voice.remoteScreen.from}&apos;s screen</span>
-                  </span>
-                  <span className="chat-screen-banner-actions">
-                    {voice.remoteScreen.hasAudio && (
-                      <button
-                        type="button"
-                        className={`chat-screen-audio-btn ${
-                          voice.remoteScreenAudioEnabled && voice.remoteScreen.sharerAudioEnabled
-                            ? 'chat-screen-audio-on'
-                            : 'chat-screen-audio-off'
-                        }`}
-                        disabled={!voice.remoteScreen.sharerAudioEnabled}
-                        onClick={() => toggleRemoteScreenAudioFor(chat.key)}
-                        title={
-                          voice.remoteScreen.sharerAudioEnabled
-                            ? 'Toggle screen share system audio (independent of voice speaker)'
-                            : 'Sharer muted screen audio'
-                        }
-                      >
-                        {!voice.remoteScreen.sharerAudioEnabled
-                          ? '🔇 Sharer muted'
-                          : voice.remoteScreenAudioEnabled
-                            ? '🔊 Screen Audio'
-                            : '🔇 Screen Muted'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="chat-screen-expand-btn"
-                      onClick={() => setScreenExpanded(true)}
-                      title="Expand shared screen"
-                    >
-                      ⛶
-                    </button>
-                  </span>
-                </div>
+            {remoteSharerName && !remoteWindowOpen && (
+              <div className="chat-screen-banner chat-screen-banner-remote">
+                <span className="chat-screen-banner-text">
+                  <span className="chat-screen-live-dot" aria-hidden="true" />
+                  <ShareScreenIcon size={13} />
+                  <span>@{remoteSharerName} is sharing screen</span>
+                </span>
+                <span className="chat-screen-banner-actions">
+                  <button
+                    type="button"
+                    className="chat-screen-watch-btn chat-screen-watch-primary"
+                    onClick={() => openRemoteWatch(false)}
+                    title={`Open @${remoteSharerName}'s shared screen window`}
+                  >
+                    👁 Watch
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-screen-expand-btn"
+                    onClick={() => openRemoteWatch(true)}
+                    title="Watch expanded across the browser window"
+                  >
+                    ⛶
+                  </button>
+                </span>
               </div>
             )}
 
@@ -1116,50 +1445,141 @@ function ChatWindow({
         )}
       </section>
 
-      {screenExpanded &&
-        voice.remoteScreen &&
+      {expandedTarget &&
+        ((expandedTarget === 'local' && voice.localScreenStream) ||
+          (expandedTarget === 'remote' && remoteSharerName)) &&
         createPortal(
           <div
-            className="chat-screen-modal"
+            className={`chat-screen-modal ${windowMaximized ? 'chat-screen-modal-maximized' : ''}`}
             role="dialog"
             aria-modal="true"
-            aria-label={`${voice.remoteScreen.from}'s shared screen`}
-            onClick={() => setScreenExpanded(false)}
+            aria-label={
+              expandedTarget === 'local'
+                ? 'Your shared screen preview'
+                : `${remoteSharerName}'s shared screen`
+            }
+            onClick={() => setExpandedTarget(null)}
           >
             <div className="chat-screen-modal-box" onClick={(e) => e.stopPropagation()}>
               <div className="chat-screen-modal-head">
                 <span className="chat-screen-modal-title">
+                  <span className="chat-screen-live-dot" aria-hidden="true" />
                   <ShareScreenIcon size={16} />
-                  <span>@{voice.remoteScreen.from}&apos;s screen</span>
+                  <span>
+                    {expandedTarget === 'local'
+                      ? 'Your shared screen (Preview)'
+                      : `@${remoteSharerName}'s screen`}
+                  </span>
                 </span>
-                <div className="chat-screen-banner-actions">
-                  {voice.remoteScreen.hasAudio && voice.remoteScreen.sharerAudioEnabled && (
-                    <button
-                      type="button"
-                      className={`chat-screen-audio-btn ${
-                        voice.remoteScreenAudioEnabled
-                          ? 'chat-screen-audio-on'
-                          : 'chat-screen-audio-off'
-                      }`}
-                      onClick={() => toggleRemoteScreenAudioFor(chat.key)}
-                    >
-                      {voice.remoteScreenAudioEnabled ? '🔊 Screen Audio ON' : '🔇 Screen Audio OFF'}
-                    </button>
+                <div className="chat-screen-modal-controls">
+                  {expandedTarget === 'local' && voice.screenHasAudio && (
+                    <div className="chat-screen-modal-audio">
+                      <button
+                        type="button"
+                        className={`chat-screen-audio-btn ${
+                          voice.screenAudioEnabled
+                            ? 'chat-screen-audio-on'
+                            : 'chat-screen-audio-off'
+                        }`}
+                        onClick={() => toggleShareAudioFor(chat.key)}
+                      >
+                        {voice.screenAudioEnabled ? '🔊 Share Audio' : '🔇 Audio Off'}
+                      </button>
+                      <label
+                        className="chat-screen-vol-slider"
+                        title="Outgoing shared screen volume (0%-200%)"
+                      >
+                        <input
+                          type="range"
+                          min={0}
+                          max={200}
+                          step={5}
+                          disabled={!voice.screenAudioEnabled}
+                          value={localScreenVolPct}
+                          onChange={(e) => setLocalScreenVolume(Number(e.target.value) / 100)}
+                          aria-label="Outgoing shared screen volume"
+                        />
+                        <span className="chat-member-vol-val">{localScreenVolPct}%</span>
+                      </label>
+                    </div>
+                  )}
+                  {expandedTarget === 'remote' && voice.remoteScreen?.hasAudio && (
+                    <div className="chat-screen-modal-audio">
+                      <button
+                        type="button"
+                        className={`chat-screen-audio-btn ${
+                          voice.remoteScreenAudioEnabled && voice.remoteScreen.sharerAudioEnabled
+                            ? 'chat-screen-audio-on'
+                            : 'chat-screen-audio-off'
+                        }`}
+                        disabled={!voice.remoteScreen.sharerAudioEnabled}
+                        onClick={() => toggleRemoteScreenAudioFor(chat.key)}
+                      >
+                        {!voice.remoteScreen.sharerAudioEnabled
+                          ? '🔇 Sharer muted'
+                          : voice.remoteScreenAudioEnabled
+                            ? '🔊 Screen Audio'
+                            : '🔇 Screen Muted'}
+                      </button>
+                      <label
+                        className="chat-screen-vol-slider"
+                        title="Shared screen playback volume (0%-200%)"
+                      >
+                        <input
+                          type="range"
+                          min={0}
+                          max={200}
+                          step={5}
+                          disabled={
+                            !voice.remoteScreen.sharerAudioEnabled || !voice.remoteScreenAudioEnabled
+                          }
+                          value={remoteScreenVolPct}
+                          onChange={(e) => setRemoteScreenVolume(Number(e.target.value) / 100)}
+                          aria-label="Remote shared screen volume"
+                        />
+                        <span className="chat-member-vol-val">{remoteScreenVolPct}%</span>
+                      </label>
+                    </div>
                   )}
                   <button
                     type="button"
+                    className="chat-screen-expand-btn"
+                    onClick={() => setWindowMaximized((prev) => !prev)}
+                    title={
+                      windowMaximized
+                        ? 'Restore theater size'
+                        : 'Expand across the full browser window (not fullscreen)'
+                    }
+                  >
+                    {windowMaximized ? '🗗 Restore' : '⬜ Full Window'}
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-ghost chat-icon-btn"
-                    onClick={() => setScreenExpanded(false)}
+                    onClick={() => setExpandedTarget(null)}
                     aria-label="Close expanded screen"
                   >
                     ✕
                   </button>
                 </div>
               </div>
-              <ScreenVideo
-                stream={voice.remoteScreen.stream}
-                className="chat-screen-modal-video"
-              />
+              <div className="chat-screen-modal-body">
+                {expandedTarget === 'local' && voice.localScreenStream ? (
+                  <ScreenVideo
+                    stream={voice.localScreenStream}
+                    className="chat-screen-modal-video"
+                  />
+                ) : expandedTarget === 'remote' && voice.remoteScreen ? (
+                  <ScreenVideo
+                    stream={voice.remoteScreen.stream}
+                    className="chat-screen-modal-video"
+                  />
+                ) : (
+                  <div className="chat-screen-connecting chat-screen-connecting-lg">
+                    Connecting to @{remoteSharerName}&apos;s screen…
+                  </div>
+                )}
+              </div>
             </div>
           </div>,
           document.body,

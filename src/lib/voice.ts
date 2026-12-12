@@ -10,10 +10,14 @@ import {
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
-const NOISE_GATE_HOLD_MS = 230;
+const NOISE_GATE_HOLD_MS = 280;
 const METER_INTERVAL_MS = 35;
+const HANDSHAKE_RETRY_MS = 2500;
+const AUDIO_UNLOCK_TIMEOUT_MS = 350;
 
 export type VoiceConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error';
 
@@ -39,6 +43,8 @@ export interface VoiceRoomSnapshot {
   screenHasAudio: boolean;
   screenAudioEnabled: boolean;
   localScreenStream: MediaStream | null;
+  /** Username of a remote peer actively sharing their screen (available even while stream connects). */
+  remoteScreenSharer: string | null;
   /** Remote screen share currently being received in this room. */
   remoteScreen: RemoteScreenShare | null;
   /** Viewer's own toggle for hearing remote screen share system audio (default ON). */
@@ -60,6 +66,7 @@ export const IDLE_VOICE_SNAPSHOT: VoiceRoomSnapshot = {
   screenHasAudio: false,
   screenAudioEnabled: true,
   localScreenStream: null,
+  remoteScreenSharer: null,
   remoteScreen: null,
   remoteScreenAudioEnabled: true,
   autoplayBlocked: false,
@@ -140,7 +147,7 @@ function getAudioContextClass(): typeof AudioContext {
 
 /**
  * Lightweight Realtime Broadcast transport (uses the self-hosted SSE relay online,
- * or native BroadcastChannel for local multi-tab fallback when offline).
+ * with automatic BroadcastChannel fallback in backend.ts when offline).
  */
 export function createBroadcastTransport<T>(
   topic: string,
@@ -151,26 +158,29 @@ export function createBroadcastTransport<T>(
   const queue: T[] = [];
   let subscribed = false;
 
-  const unsubscribe = subscribeRealtimeTopic<T>(topic, eventName, (payload) => {
-    if (!closed) onPayload(payload);
-  }, () => {
-    subscribed = true;
-    while (queue.length > 0) {
-      const next = queue.shift();
-      if (next !== undefined) {
-        void publishRealtime(topic, eventName, next);
+  const unsubscribe = subscribeRealtimeTopic<T>(
+    topic,
+    eventName,
+    (payload) => {
+      if (!closed) onPayload(payload);
+    },
+    () => {
+      subscribed = true;
+      while (queue.length > 0) {
+        const next = queue.shift();
+        if (next !== undefined) {
+          void publishRealtime(topic, eventName, next);
+        }
       }
-    }
-  });
+    },
+  );
 
   return {
     send: (payload: T) => {
       if (closed) return;
       if (!subscribed) {
         queue.push(payload);
-        if (queue.length > 32) queue.shift();
-        // Flush opportunistically as well; the server relay is fire-and-forget
-        // and the peer's own transport queues until its SSE connects.
+        if (queue.length > 40) queue.shift();
         void publishRealtime(topic, eventName, payload);
         return;
       }
@@ -201,14 +211,15 @@ export function createVoiceRingSender(targetUsername: string): {
   notify: (event: VoiceRingEvent) => void;
   close: () => void;
 } {
-  const transport = createBroadcastTransport<VoiceRingEvent>(
-    ringTopic(targetUsername),
-    'ring',
-    () => undefined,
-  );
+  const topic = ringTopic(targetUsername);
+  let closed = false;
   return {
-    notify: (event) => transport.send(event),
-    close: () => transport.close(),
+    notify: (event) => {
+      if (!closed) void publishRealtime(topic, 'ring', event);
+    },
+    close: () => {
+      closed = true;
+    },
   };
 }
 
@@ -225,27 +236,30 @@ function measureDb(analyser: AnalyserNode, buffer: Float32Array<ArrayBuffer>): n
 }
 
 /**
- * Estimate whether current microphone energy is concentrated in the human vocal band (250Hz..3400Hz)
- * vs broadband music/rumble/high-frequency artifacts.
+ * Compute linear power ratio concentrated inside the human vocal band (100Hz..3800Hz)
+ * vs audible spectrum (60Hz..8000Hz). Uses true linear power from float dB bins so deep
+ * male and soft voices are never falsely rejected by noise-floor scaling.
  */
 function computeSpeechBandRatio(
   analyser: AnalyserNode,
   sampleRate: number,
-  freqBuffer: Uint8Array<ArrayBuffer>,
+  freqDbBuffer: Float32Array<ArrayBuffer>,
 ): number {
-  analyser.getByteFrequencyData(freqBuffer);
+  analyser.getFloatFrequencyData(freqDbBuffer);
   const binHz = sampleRate / analyser.fftSize;
-  let speechEnergy = 0;
-  let totalEnergy = 0;
-  for (let i = 1; i < freqBuffer.length; i += 1) {
+  let speechPower = 0;
+  let totalPower = 0;
+  for (let i = 1; i < freqDbBuffer.length; i += 1) {
     const hz = i * binHz;
-    const mag = freqBuffer[i];
-    const power = mag * mag;
-    if (hz <= 8000) totalEnergy += power;
-    if (hz >= 250 && hz <= 3400) speechEnergy += power;
+    if (hz < 60 || hz > 8000) continue;
+    const db = freqDbBuffer[i];
+    if (!Number.isFinite(db) || db <= -110) continue;
+    const power = Math.pow(10, db / 10);
+    totalPower += power;
+    if (hz >= 100 && hz <= 3800) speechPower += power;
   }
-  if (totalEnergy <= 1) return 0;
-  return speechEnergy / totalEnergy;
+  if (totalPower <= 1e-12) return 0;
+  return speechPower / totalPower;
 }
 
 export interface ProcessedMicHandle {
@@ -259,9 +273,9 @@ export interface ProcessedMicHandle {
 /**
  * Acquire the physical microphone and process it through a Discord-style speech-only DSP chain:
  *  - Hardware AEC + Noise Suppression + AGC (prevents system/YouTube audio bleed)
- *  - Vocal band-shaping (110Hz HPF + 2.1kHz speech presence + 4.4kHz LPF when voice isolation is ON)
+ *  - Vocal band-shaping (95Hz HPF + 2.1kHz speech presence + 4.8kHz LPF when voice isolation is ON)
  *  - Input Mic Gain (0%..200% amplification) into a smooth DynamicsCompressor
- *  - Spectral Speech-Formant VAD + Noise Gate (mutes ambient noise/music between spoken phrases)
+ *  - True linear-power Spectral VAD + Noise Gate
  *  - Optional self-monitoring loopback for Check Mic in Settings
  */
 export async function createProcessedMic(
@@ -277,6 +291,11 @@ export async function createProcessedMic(
   let monitorOn = Boolean(options?.monitorLoopback);
   let rawStream: MediaStream;
 
+  // Create & resume AudioContext eagerly inside the user gesture before awaiting getUserMedia.
+  const AudioCtx = getAudioContextClass();
+  const ctx = new AudioCtx();
+  void ctx.resume().catch(() => undefined);
+
   try {
     rawStream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -288,6 +307,7 @@ export async function createProcessedMic(
       video: false,
     });
   } catch (err) {
+    void ctx.close().catch(() => undefined);
     const domErr = err as { name?: string };
     if (domErr?.name === 'NotAllowedError' || domErr?.name === 'PermissionDeniedError') {
       throw new Error('Microphone permission denied.');
@@ -301,13 +321,15 @@ export async function createProcessedMic(
   const rawTrack = rawStream.getAudioTracks()[0];
   if (!rawTrack) {
     rawStream.getTracks().forEach((t) => t.stop());
+    void ctx.close().catch(() => undefined);
     throw new Error('No audio input track available.');
   }
 
-  const AudioCtx = getAudioContextClass();
-  const ctx = new AudioCtx();
   if (ctx.state === 'suspended') {
-    await ctx.resume().catch(() => undefined);
+    await Promise.race([
+      ctx.resume().catch(() => undefined),
+      new Promise<void>((resolve) => window.setTimeout(resolve, AUDIO_UNLOCK_TIMEOUT_MS)),
+    ]);
   }
 
   const source = ctx.createMediaStreamSource(rawStream);
@@ -335,7 +357,7 @@ export async function createProcessedMic(
 
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 512;
-  analyser.smoothingTimeConstant = 0.35;
+  analyser.smoothingTimeConstant = 0.3;
 
   const gateGain = ctx.createGain();
   gateGain.gain.value = settings.noiseGate ? 0 : 1;
@@ -362,11 +384,11 @@ export async function createProcessedMic(
     settings = next;
     const now = ctx.currentTime;
 
-    const hpFreq = next.voiceIsolation ? 110 : next.noiseSuppression ? 85 : 20;
-    const lpFreq = next.voiceIsolation ? 4400 : next.noiseSuppression ? 7600 : 20000;
+    const hpFreq = next.voiceIsolation ? 95 : next.noiseSuppression ? 80 : 20;
+    const lpFreq = next.voiceIsolation ? 4800 : next.noiseSuppression ? 7600 : 20000;
     highPass.frequency.setTargetAtTime(hpFreq, now, 0.02);
     lowPass.frequency.setTargetAtTime(lpFreq, now, 0.02);
-    speechPresence.gain.setTargetAtTime(next.voiceIsolation ? 2.5 : 0, now, 0.02);
+    speechPresence.gain.setTargetAtTime(next.voiceIsolation ? 2.2 : 0, now, 0.02);
     micGain.gain.setTargetAtTime(Math.max(0, Math.min(2, next.micVolume)), now, 0.02);
 
     if (next.autoGainControl || next.micVolume > 1) {
@@ -395,21 +417,24 @@ export async function createProcessedMic(
   applyDsp(settings);
 
   const sampleBuffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
-  const freqBuffer = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+  const freqDbBuffer = new Float32Array(new ArrayBuffer(analyser.frequencyBinCount * 4));
   let gateOpen = !settings.noiseGate;
   let lastSpeechAt = 0;
 
   const meterTimer = window.setInterval(() => {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
     const db = measureDb(analyser, sampleBuffer);
     const nowMs = Date.now();
     const threshold = settings.noiseGateThresholdDb;
     const loudEnough = db >= threshold;
     const speechRatio = settings.voiceIsolation
-      ? computeSpeechBandRatio(analyser, ctx.sampleRate, freqBuffer)
+      ? computeSpeechBandRatio(analyser, ctx.sampleRate, freqDbBuffer)
       : 1;
-    // Allow loud speech directly, or require vocal-band dominance near the threshold to reject music/bleed.
+    // True linear vocal energy check: opens cleanly on human speech while rejecting out-of-band hum/hiss.
     const speechDetected =
-      loudEnough && (!settings.voiceIsolation || db >= threshold + 14 || speechRatio >= 0.4);
+      loudEnough && (!settings.voiceIsolation || db >= threshold + 10 || speechRatio >= 0.25);
 
     if (speechDetected) lastSpeechAt = nowMs;
 
@@ -420,12 +445,12 @@ export async function createProcessedMic(
         gateGain.gain.setTargetAtTime(
           gateOpen ? 1 : 0,
           ctx.currentTime,
-          gateOpen ? 0.015 : 0.055,
+          gateOpen ? 0.012 : 0.06,
         );
       }
       onLevel?.(db, gateOpen);
     } else {
-      onLevel?.(db, db >= -50);
+      onLevel?.(db, db >= -54);
     }
   }, METER_INTERVAL_MS);
 
@@ -441,7 +466,11 @@ export async function createProcessedMic(
       monitorOn = enabled;
       if (!stopped) {
         if (enabled && ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
-        monitorGain.gain.setTargetAtTime(enabled ? Math.min(2, settings.outputVolume) : 0, ctx.currentTime, 0.02);
+        monitorGain.gain.setTargetAtTime(
+          enabled ? Math.min(2, settings.outputVolume) : 0,
+          ctx.currentTime,
+          0.02,
+        );
       }
     },
     stop: () => {
@@ -464,13 +493,101 @@ export async function createProcessedMic(
   };
 }
 
+interface ProcessedScreenAudioHandle {
+  track: MediaStreamTrack;
+  setVolume: (volume: number) => void;
+  setEnabled: (enabled: boolean) => void;
+  stop: () => void;
+}
+
+/**
+ * Isolated outgoing screen-share system audio gain chain (0%..200%).
+ * Never mixes with the microphone and never loops back to the sharer's speakers.
+ */
+function createProcessedScreenAudio(
+  rawAudioTrack: MediaStreamTrack,
+  initialVolume: number,
+): ProcessedScreenAudioHandle {
+  let volume = Math.max(0, Math.min(2, initialVolume));
+  let enabled = true;
+
+  try {
+    const AudioCtx = getAudioContextClass();
+    const ctx = new AudioCtx();
+    void ctx.resume().catch(() => undefined);
+
+    const rawStream = new MediaStream([rawAudioTrack]);
+    const source = ctx.createMediaStreamSource(rawStream);
+    const gainNode = ctx.createGain();
+    gainNode.gain.value = volume;
+
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -2;
+    limiter.knee.value = 6;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.08;
+
+    const destination = ctx.createMediaStreamDestination();
+    const outputTrack = destination.stream.getAudioTracks()[0];
+
+    source.connect(gainNode);
+    gainNode.connect(limiter);
+    limiter.connect(destination);
+
+    let stopped = false;
+    const syncGain = () => {
+      if (stopped) return;
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+      gainNode.gain.setTargetAtTime(enabled ? volume : 0, ctx.currentTime, 0.02);
+      outputTrack.enabled = enabled;
+    };
+
+    return {
+      track: outputTrack,
+      setVolume: (nextVol) => {
+        volume = Math.max(0, Math.min(2, nextVol));
+        syncGain();
+      },
+      setEnabled: (nextEnabled) => {
+        enabled = nextEnabled;
+        syncGain();
+      },
+      stop: () => {
+        if (stopped) return;
+        stopped = true;
+        rawAudioTrack.stop();
+        destination.stream.getTracks().forEach((t) => t.stop());
+        source.disconnect();
+        gainNode.disconnect();
+        limiter.disconnect();
+        void ctx.close().catch(() => undefined);
+      },
+    };
+  } catch {
+    return {
+      track: rawAudioTrack,
+      setVolume: () => undefined,
+      setEnabled: (nextEnabled) => {
+        enabled = nextEnabled;
+        rawAudioTrack.enabled = enabled;
+      },
+      stop: () => {
+        rawAudioTrack.stop();
+      },
+    };
+  }
+}
+
 /**
  * Amplifiable WebRTC remote audio output supporting 0%..200%+ gain (via Web Audio GainNode
  * + safety limiter) while attaching a muted <audio> sink to keep Chromium WebRTC decoding alive.
+ * Automatically unlocks on the first user gesture and never hangs when autoplay is blocked.
  */
 interface AmplifiedAudioOutput {
   setGain: (gain: number) => void;
   unlock: () => Promise<boolean>;
+  isRunning: () => boolean;
   measureDb: () => number;
   dispose: () => void;
 }
@@ -478,6 +595,7 @@ interface AmplifiedAudioOutput {
 function createAmplifiedRemoteAudio(
   stream: MediaStream,
   initialGain: number,
+  onAutoUnlocked?: () => void,
 ): { output: AmplifiedAudioOutput; unlockedPromise: Promise<boolean> } {
   const sinkAudio = new Audio();
   sinkAudio.srcObject = stream;
@@ -508,16 +626,54 @@ function createAmplifiedRemoteAudio(
 
   const sampleBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
   let disposed = false;
+  let gestureBound = false;
+
+  const unbindGesture = () => {
+    if (!gestureBound) return;
+    gestureBound = false;
+    window.removeEventListener('pointerdown', onGesture, true);
+    window.removeEventListener('keydown', onGesture, true);
+  };
+
+  const onGesture = () => {
+    if (disposed) {
+      unbindGesture();
+      return;
+    }
+    void unlock().then((ok) => {
+      if (ok) {
+        unbindGesture();
+        onAutoUnlocked?.();
+      }
+    });
+  };
+
+  const bindGesture = () => {
+    if (gestureBound || disposed) return;
+    gestureBound = true;
+    window.addEventListener('pointerdown', onGesture, true);
+    window.addEventListener('keydown', onGesture, true);
+  };
 
   const unlock = async (): Promise<boolean> => {
     if (disposed) return false;
     try {
-      await sinkAudio.play().catch(() => undefined);
+      await Promise.race([
+        sinkAudio.play().catch(() => undefined),
+        new Promise<void>((resolve) => window.setTimeout(resolve, AUDIO_UNLOCK_TIMEOUT_MS)),
+      ]);
       if (ctx.state === 'suspended') {
-        await ctx.resume();
+        await Promise.race([
+          ctx.resume().catch(() => undefined),
+          new Promise<void>((resolve) => window.setTimeout(resolve, AUDIO_UNLOCK_TIMEOUT_MS)),
+        ]);
       }
-      return ctx.state === 'running';
+      const running = ctx.state === 'running';
+      if (running) unbindGesture();
+      else bindGesture();
+      return running;
     } catch {
+      bindGesture();
       return false;
     }
   };
@@ -533,10 +689,12 @@ function createAmplifiedRemoteAudio(
         gainNode.gain.setTargetAtTime(clamped, ctx.currentTime, 0.02);
       },
       unlock,
+      isRunning: () => !disposed && ctx.state === 'running',
       measureDb: () => (disposed ? -100 : measureDb(analyser, sampleBuf)),
       dispose: () => {
         if (disposed) return;
         disposed = true;
+        unbindGesture();
         sinkAudio.pause();
         sinkAudio.srcObject = null;
         source.disconnect();
@@ -552,11 +710,12 @@ function createAmplifiedRemoteAudio(
 interface RemotePeerEntry {
   key: string;
   username: string;
+  /** Polite peer (meLower < peerLower) acts as Answerer; Impolite peer acts as Offerer. */
   polite: boolean;
   pc: RTCPeerConnection;
-  micTransceiver: RTCRtpTransceiver;
-  screenVideoTransceiver: RTCRtpTransceiver;
-  screenAudioTransceiver: RTCRtpTransceiver;
+  micTransceiver: RTCRtpTransceiver | null;
+  screenVideoTransceiver: RTCRtpTransceiver | null;
+  screenAudioTransceiver: RTCRtpTransceiver | null;
   makingOffer: boolean;
   ignoreOffer: boolean;
   pendingCandidates: RTCIceCandidateInit[];
@@ -571,6 +730,7 @@ interface RemotePeerEntry {
   screenAudioEnabled: boolean;
   autoplayBlocked: boolean;
   connected: boolean;
+  iceRestartCount: number;
 }
 
 /**
@@ -585,8 +745,9 @@ interface ExtendedDisplayMediaOptions extends DisplayMediaStreamOptions {
 
 /**
  * Unified WebRTC Voice + Screen Share Room supporting BOTH 1-1 DM and multi-user Group rooms.
- * - Separate transceivers keep Voice Mic (speech-only) and Screen Share System Audio 100% isolated.
- * - Supports 0%..200% amplification for self mic, per-user voice volume, and screen system audio.
+ * - Deterministic Offerer/Answerer 3-transceiver layout keeps Mic (#0), Screen Video (#1),
+ *   and Screen System Audio (#2) cleanly aligned with zero SDP glare or duplicate transceivers.
+ * - Supports 0%..200% amplification for self mic, per-user voice, sharer screen audio, and viewer screen audio.
  */
 export class VoiceRoomSession {
   private readonly roomKey: string;
@@ -600,8 +761,9 @@ export class VoiceRoomSession {
   private mic: ProcessedMicHandle | null = null;
   private localScreenStream: MediaStream | null = null;
   private localScreenVideoTrack: MediaStreamTrack | null = null;
-  private localScreenAudioTrack: MediaStreamTrack | null = null;
+  private localScreenAudio: ProcessedScreenAudioHandle | null = null;
   private unsubscribeSettings: (() => void) | null = null;
+  private handshakeTimer: number | null = null;
 
   private micOn = false;
   private localSpeaking = false;
@@ -635,6 +797,7 @@ export class VoiceRoomSession {
     const remoteSpeakingPeers: string[] = [];
     let anyConnected = false;
     let anyAutoplayBlocked = false;
+    let remoteScreenSharer: string | null = null;
     let remoteScreen: RemoteScreenShare | null = null;
 
     for (const peer of this.peers.values()) {
@@ -642,13 +805,16 @@ export class VoiceRoomSession {
       if (peer.speaking && !this.outputSuppressed) remoteSpeakingPeers.push(peer.username);
       if (peer.connected) anyConnected = true;
       if (peer.autoplayBlocked) anyAutoplayBlocked = true;
-      if (peer.screenActive && peer.screenVideoStream && !remoteScreen) {
-        remoteScreen = {
-          from: peer.username,
-          stream: peer.screenVideoStream,
-          hasAudio: peer.screenHasAudio,
-          sharerAudioEnabled: peer.screenAudioEnabled,
-        };
+      if (peer.screenActive) {
+        if (!remoteScreenSharer) remoteScreenSharer = peer.username;
+        if (peer.screenVideoStream && !remoteScreen) {
+          remoteScreen = {
+            from: peer.username,
+            stream: peer.screenVideoStream,
+            hasAudio: peer.screenHasAudio,
+            sharerAudioEnabled: peer.screenAudioEnabled,
+          };
+        }
       }
     }
 
@@ -674,6 +840,7 @@ export class VoiceRoomSession {
       screenHasAudio: this.screenHasAudio,
       screenAudioEnabled: this.screenAudioEnabled,
       localScreenStream: this.localScreenStream,
+      remoteScreenSharer,
       remoteScreen,
       remoteScreenAudioEnabled: this.remoteScreenAudioEnabled,
       autoplayBlocked: anyAutoplayBlocked,
@@ -709,6 +876,7 @@ export class VoiceRoomSession {
 
   private applySettings(settings: VoiceSettings): void {
     this.mic?.updateSettings(settings);
+    this.localScreenAudio?.setVolume(settings.localScreenAudioVolume);
     for (const peer of this.peers.values()) {
       peer.voiceOutput?.setGain(this.computePeerVoiceGain(peer.username, settings));
       peer.screenAudioOutput?.setGain(this.computeScreenAudioGain(peer, settings));
@@ -725,6 +893,118 @@ export class VoiceRoomSession {
         void this.handleSignal(msg);
       },
     );
+    this.ensureHandshakeLoop();
+  }
+
+  private sendHello(toPeer?: string): void {
+    this.transport?.send({
+      type: 'hello',
+      from: this.meLower,
+      fromDisplay: this.meUsername,
+      ...(toPeer ? { to: toPeer } : {}),
+      micOn: this.micOn,
+      screenOn: this.screenSharing,
+      screenHasAudio: this.screenHasAudio,
+      screenAudioOn: this.screenAudioEnabled,
+      ts: Date.now(),
+    });
+  }
+
+  private ensureHandshakeLoop(): void {
+    if (this.handshakeTimer !== null || this.disposed) return;
+    this.handshakeTimer = window.setInterval(() => {
+      if (this.disposed || !this.transport) return;
+
+      let anyDisconnected = false;
+      for (const peer of this.peers.values()) {
+        if (peer.connected) continue;
+        anyDisconnected = true;
+        const iceState = peer.pc.iceConnectionState;
+        if (!peer.polite) {
+          if (!peer.makingOffer) {
+            if (peer.pc.signalingState === 'have-local-offer' && peer.pc.localDescription) {
+              // Resend pending offer in case peer missed it while subscribing to SSE.
+              this.transport?.send({
+                type: 'offer',
+                from: this.meLower,
+                fromDisplay: this.meUsername,
+                to: peer.key,
+                sdp: peer.pc.localDescription.toJSON(),
+              });
+            } else if (
+              peer.pc.signalingState === 'stable' &&
+              iceState !== 'checking' &&
+              iceState !== 'connected' &&
+              iceState !== 'completed'
+            ) {
+              void this.negotiatePeer(peer, { iceRestart: peer.pc.localDescription !== null });
+            }
+          }
+        } else if (!peer.pc.remoteDescription) {
+          // Polite answerer keeps nudging offerer until the initial SDP offer arrives.
+          this.sendHello(peer.key);
+        }
+      }
+
+      if (!anyDisconnected && (this.micOn || this.screenSharing) && this.peers.size === 0) {
+        this.sendHello();
+      }
+    }, HANDSHAKE_RETRY_MS);
+  }
+
+  private async syncLocalTracksOnPeer(entry: RemotePeerEntry): Promise<void> {
+    if (entry.micTransceiver) {
+      if (entry.micTransceiver.direction !== 'sendrecv') {
+        entry.micTransceiver.direction = 'sendrecv';
+      }
+      await entry.micTransceiver.sender
+        .replaceTrack(this.micOn && this.mic ? this.mic.track : null)
+        .catch(() => undefined);
+    }
+    if (entry.screenVideoTransceiver) {
+      if (entry.screenVideoTransceiver.direction !== 'sendrecv') {
+        entry.screenVideoTransceiver.direction = 'sendrecv';
+      }
+      await entry.screenVideoTransceiver.sender
+        .replaceTrack(this.screenSharing ? this.localScreenVideoTrack : null)
+        .catch(() => undefined);
+    }
+    if (entry.screenAudioTransceiver) {
+      if (entry.screenAudioTransceiver.direction !== 'sendrecv') {
+        entry.screenAudioTransceiver.direction = 'sendrecv';
+      }
+      await entry.screenAudioTransceiver.sender
+        .replaceTrack(this.screenSharing && this.localScreenAudio ? this.localScreenAudio.track : null)
+        .catch(() => undefined);
+    }
+  }
+
+  private bindRemoteTransceivers(entry: RemotePeerEntry): void {
+    const transceivers = entry.pc.getTransceivers();
+    if (!entry.micTransceiver && transceivers[0]) {
+      entry.micTransceiver = transceivers[0];
+    }
+    if (!entry.screenVideoTransceiver && transceivers[1]) {
+      entry.screenVideoTransceiver = transceivers[1];
+    }
+    if (!entry.screenAudioTransceiver && transceivers[2]) {
+      entry.screenAudioTransceiver = transceivers[2];
+    }
+  }
+
+  private ensureRemoteScreenMediaFromTransceivers(entry: RemotePeerEntry): void {
+    if (entry.screenVideoTransceiver && !entry.screenVideoStream) {
+      const videoTrack = entry.screenVideoTransceiver.receiver.track;
+      if (videoTrack) {
+        entry.screenVideoStream = new MediaStream([videoTrack]);
+      }
+    }
+    if (entry.screenAudioTransceiver && !entry.screenAudioOutput) {
+      const audioTrack = entry.screenAudioTransceiver.receiver.track;
+      if (audioTrack) {
+        this.attachRemoteScreenAudio(entry, new MediaStream([audioTrack]));
+      }
+    }
   }
 
   private getOrCreatePeer(peerLower: string, peerUsername: string): RemotePeerEntry {
@@ -734,26 +1014,26 @@ export class VoiceRoomSession {
       return existing;
     }
 
+    const polite = this.meLower < peerLower;
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    // Fixed 3-transceiver layout keeps Mic Audio (#0), Screen Video (#1), and Screen System Audio (#2) cleanly isolated!
-    const micTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
-    const screenVideoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
-    const screenAudioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
 
-    if (this.mic) {
-      void micTransceiver.sender.replaceTrack(this.mic.track).catch(() => undefined);
-    }
-    if (this.localScreenVideoTrack) {
-      void screenVideoTransceiver.sender.replaceTrack(this.localScreenVideoTrack).catch(() => undefined);
-    }
-    if (this.localScreenAudioTrack) {
-      void screenAudioTransceiver.sender.replaceTrack(this.localScreenAudioTrack).catch(() => undefined);
+    // Only the Offerer (!polite) creates the 3 fixed transceivers upfront; the Answerer (polite)
+    // binds to the exact 3 remote transceivers created by setRemoteDescription(offer) so both
+    // sides share identical mid 0=mic, 1=screenVideo, 2=screenAudio with zero duplication/glare.
+    let micTransceiver: RTCRtpTransceiver | null = null;
+    let screenVideoTransceiver: RTCRtpTransceiver | null = null;
+    let screenAudioTransceiver: RTCRtpTransceiver | null = null;
+
+    if (!polite) {
+      micTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+      screenVideoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
+      screenAudioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
     }
 
     const entry: RemotePeerEntry = {
       key: peerLower,
       username: peerUsername || peerLower,
-      polite: this.meLower < peerLower,
+      polite,
       pc,
       micTransceiver,
       screenVideoTransceiver,
@@ -772,7 +1052,12 @@ export class VoiceRoomSession {
       screenAudioEnabled: true,
       autoplayBlocked: false,
       connected: false,
+      iceRestartCount: 0,
     };
+
+    if (!polite) {
+      void this.syncLocalTracksOnPeer(entry);
+    }
 
     pc.onicecandidate = (event) => {
       if (event.candidate && !this.disposed) {
@@ -785,37 +1070,54 @@ export class VoiceRoomSession {
       }
     };
 
-    pc.onnegotiationneeded = () => {
-      void this.negotiatePeer(entry);
-    };
-
-    pc.onconnectionstatechange = () => {
+    const syncConnectionState = () => {
       if (this.disposed) return;
-      const state = pc.connectionState;
-      entry.connected = state === 'connected';
-      if (state === 'failed' || state === 'closed') {
+      const conn = pc.connectionState;
+      const ice = pc.iceConnectionState;
+      const nowConnected = conn === 'connected' || ice === 'connected' || ice === 'completed';
+      entry.connected = nowConnected;
+      if (nowConnected) {
+        entry.iceRestartCount = 0;
+        this.error = null;
+      } else if (conn === 'failed' || ice === 'failed') {
+        entry.speaking = false;
+        if (!entry.polite && entry.iceRestartCount < 2) {
+          entry.iceRestartCount += 1;
+          void this.negotiatePeer(entry, { iceRestart: true });
+        }
+      } else if (conn === 'closed' || ice === 'closed') {
         entry.speaking = false;
       }
       this.emit();
     };
 
+    pc.onconnectionstatechange = syncConnectionState;
+    pc.oniceconnectionstatechange = syncConnectionState;
+
     pc.ontrack = (event) => {
       if (this.disposed) return;
+      this.bindRemoteTransceivers(entry);
       const track = event.track;
       const stream = new MediaStream([track]);
+      const transceivers = pc.getTransceivers();
+      const idx = transceivers.indexOf(event.transceiver);
 
-      if (event.transceiver === entry.screenVideoTransceiver || track.kind === 'video') {
+      if (
+        event.transceiver === entry.screenVideoTransceiver ||
+        idx === 1 ||
+        track.kind === 'video'
+      ) {
         entry.screenVideoStream = stream;
         this.emit();
         return;
       }
 
-      if (event.transceiver === entry.screenAudioTransceiver) {
+      if (event.transceiver === entry.screenAudioTransceiver || idx === 2) {
         this.attachRemoteScreenAudio(entry, stream);
         return;
       }
 
-      // Default / Transceiver #0: remote voice microphone track
+      // Transceiver #0: remote voice microphone track
       this.attachRemoteVoice(entry, stream);
     };
 
@@ -831,7 +1133,11 @@ export class VoiceRoomSession {
     entry.voiceOutput?.dispose();
 
     const gain = this.computePeerVoiceGain(entry.username);
-    const { output, unlockedPromise } = createAmplifiedRemoteAudio(stream, gain);
+    const { output, unlockedPromise } = createAmplifiedRemoteAudio(stream, gain, () => {
+      if (this.disposed) return;
+      entry.autoplayBlocked = false;
+      this.emit();
+    });
     entry.voiceOutput = output;
 
     void unlockedPromise.then((ok) => {
@@ -839,13 +1145,16 @@ export class VoiceRoomSession {
       if (!ok && this.canHearVoice()) {
         entry.autoplayBlocked = true;
         this.emit();
+      } else if (ok && entry.autoplayBlocked) {
+        entry.autoplayBlocked = false;
+        this.emit();
       }
     });
 
     entry.voiceMeterTimer = window.setInterval(() => {
       if (this.disposed) return;
       const db = output.measureDb();
-      const speaking = entry.micOn && db >= -52;
+      const speaking = entry.micOn && db >= -54;
       if (speaking !== entry.speaking) {
         entry.speaking = speaking;
         this.emit();
@@ -856,13 +1165,20 @@ export class VoiceRoomSession {
   private attachRemoteScreenAudio(entry: RemotePeerEntry, stream: MediaStream): void {
     entry.screenAudioOutput?.dispose();
     const gain = this.computeScreenAudioGain(entry);
-    const { output, unlockedPromise } = createAmplifiedRemoteAudio(stream, gain);
+    const { output, unlockedPromise } = createAmplifiedRemoteAudio(stream, gain, () => {
+      if (this.disposed) return;
+      entry.autoplayBlocked = false;
+      this.emit();
+    });
     entry.screenAudioOutput = output;
 
     void unlockedPromise.then((ok) => {
       if (this.disposed) return;
       if (!ok && gain > 0) {
         entry.autoplayBlocked = true;
+        this.emit();
+      } else if (ok && entry.autoplayBlocked) {
+        entry.autoplayBlocked = false;
         this.emit();
       }
     });
@@ -890,6 +1206,7 @@ export class VoiceRoomSession {
     entry.pc.onicecandidate = null;
     entry.pc.onnegotiationneeded = null;
     entry.pc.onconnectionstatechange = null;
+    entry.pc.oniceconnectionstatechange = null;
     entry.pc.ontrack = null;
     entry.pc.close();
     this.peers.delete(peerLower);
@@ -900,16 +1217,13 @@ export class VoiceRoomSession {
     entry: RemotePeerEntry,
     options?: { iceRestart?: boolean },
   ): Promise<void> {
-    if (this.disposed || entry.makingOffer) return;
+    if (this.disposed || entry.makingOffer || entry.polite) return;
     try {
       entry.makingOffer = true;
-      if (options?.iceRestart) {
-        const offer = await entry.pc.createOffer({ iceRestart: true });
-        if (this.disposed) return;
-        await entry.pc.setLocalDescription(offer);
-      } else {
-        await entry.pc.setLocalDescription();
-      }
+      await this.syncLocalTracksOnPeer(entry);
+      const offer = await entry.pc.createOffer({ iceRestart: Boolean(options?.iceRestart) });
+      if (this.disposed) return;
+      await entry.pc.setLocalDescription(offer);
       if (entry.pc.localDescription) {
         this.transport?.send({
           type: 'offer',
@@ -920,7 +1234,7 @@ export class VoiceRoomSession {
         });
       }
     } catch {
-      // Glare handled by polite negotiation
+      // Transient glare / closed peer
     } finally {
       entry.makingOffer = false;
     }
@@ -945,11 +1259,21 @@ export class VoiceRoomSession {
           this.disposePeer(msg.from);
           return;
         }
+        existing.voiceOutput?.setGain(this.computePeerVoiceGain(existing.username));
+        if (msg.micOn && existing.voiceOutput && this.canHearVoice() && !existing.voiceOutput.isRunning()) {
+          void existing.voiceOutput.unlock().then((ok) => {
+            if (!this.disposed && !ok) {
+              existing.autoplayBlocked = true;
+              this.emit();
+            }
+          });
+        }
         this.emit();
       } else if (msg.micOn && this.canHearVoice()) {
         const created = this.getOrCreatePeer(msg.from, msg.fromDisplay);
         created.micOn = true;
-        if (!created.polite) void this.negotiatePeer(created, { iceRestart: true });
+        if (!created.polite) void this.negotiatePeer(created);
+        else this.sendHello(created.key);
         this.emit();
       }
       return;
@@ -961,12 +1285,19 @@ export class VoiceRoomSession {
         existing.screenActive = msg.active;
         existing.screenHasAudio = msg.hasAudio;
         existing.screenAudioEnabled = msg.audioEnabled;
-        if (!msg.active) {
-          existing.screenVideoStream = null;
-          existing.screenAudioOutput?.dispose();
-          existing.screenAudioOutput = null;
-        } else {
-          existing.screenAudioOutput?.setGain(this.computeScreenAudioGain(existing));
+        if (msg.active) {
+          this.ensureRemoteScreenMediaFromTransceivers(existing);
+        }
+        // Keep video/audio receivers attached across stop -> re-share cycles; simply mute audio gain when stopped!
+        const nextScreenGain = this.computeScreenAudioGain(existing);
+        existing.screenAudioOutput?.setGain(nextScreenGain);
+        if (msg.active && nextScreenGain > 0 && existing.screenAudioOutput && !existing.screenAudioOutput.isRunning()) {
+          void existing.screenAudioOutput.unlock().then((ok) => {
+            if (!this.disposed && !ok) {
+              existing.autoplayBlocked = true;
+              this.emit();
+            }
+          });
         }
         if (!existing.micOn && !existing.screenActive && !this.micOn && !this.screenSharing) {
           this.disposePeer(msg.from);
@@ -978,7 +1309,8 @@ export class VoiceRoomSession {
         created.screenActive = true;
         created.screenHasAudio = msg.hasAudio;
         created.screenAudioEnabled = msg.audioEnabled;
-        if (!created.polite) void this.negotiatePeer(created, { iceRestart: true });
+        if (!created.polite) void this.negotiatePeer(created);
+        else this.sendHello(created.key);
         this.emit();
       }
       return;
@@ -996,6 +1328,9 @@ export class VoiceRoomSession {
       entry.screenActive = msg.screenOn;
       entry.screenHasAudio = msg.screenHasAudio;
       entry.screenAudioEnabled = msg.screenAudioOn;
+      if (msg.screenOn) this.ensureRemoteScreenMediaFromTransceivers(entry);
+      entry.screenAudioOutput?.setGain(this.computeScreenAudioGain(entry));
+
       this.transport?.send({
         type: 'hello-ack',
         from: this.meLower,
@@ -1006,8 +1341,9 @@ export class VoiceRoomSession {
         screenHasAudio: this.screenHasAudio,
         screenAudioOn: this.screenAudioEnabled,
       });
-      if (!entry.polite) {
-        void this.negotiatePeer(entry, { iceRestart: true });
+
+      if (!entry.polite && !entry.connected) {
+        void this.negotiatePeer(entry, { iceRestart: entry.pc.localDescription !== null });
       }
       this.emit();
       return;
@@ -1025,8 +1361,11 @@ export class VoiceRoomSession {
       entry.screenActive = msg.screenOn;
       entry.screenHasAudio = msg.screenHasAudio;
       entry.screenAudioEnabled = msg.screenAudioOn;
-      if (!entry.polite) {
-        void this.negotiatePeer(entry, { iceRestart: true });
+      if (msg.screenOn) this.ensureRemoteScreenMediaFromTransceivers(entry);
+      entry.screenAudioOutput?.setGain(this.computeScreenAudioGain(entry));
+
+      if (!entry.polite && !entry.connected) {
+        void this.negotiatePeer(entry, { iceRestart: entry.pc.localDescription !== null });
       }
       this.emit();
       return;
@@ -1035,18 +1374,26 @@ export class VoiceRoomSession {
     if (msg.type === 'offer' || msg.type === 'answer') {
       const entry = this.getOrCreatePeer(msg.from, msg.fromDisplay);
       const description = msg.sdp;
-      const offerCollision =
-        description.type === 'offer' &&
-        (entry.makingOffer || entry.pc.signalingState !== 'stable');
 
-      entry.ignoreOffer = !entry.polite && offerCollision;
-      if (entry.ignoreOffer) return;
+      if (description.type === 'offer' && !entry.polite) {
+        // Impolite peer is always the Offerer; ignore unexpected reverse offers.
+        return;
+      }
+
+      if (description.type === 'answer' && entry.pc.signalingState !== 'have-local-offer') {
+        return;
+      }
 
       try {
         await entry.pc.setRemoteDescription(description);
+        this.bindRemoteTransceivers(entry);
         await this.flushCandidates(entry);
+
         if (description.type === 'offer') {
-          await entry.pc.setLocalDescription();
+          await this.syncLocalTracksOnPeer(entry);
+          const answer = await entry.pc.createAnswer();
+          if (this.disposed) return;
+          await entry.pc.setLocalDescription(answer);
           if (entry.pc.localDescription) {
             this.transport?.send({
               type: 'answer',
@@ -1058,14 +1405,14 @@ export class VoiceRoomSession {
           }
         }
       } catch {
-        // Transient glare
+        // Transient SDP timing — handshake retry loop will recover automatically
       }
       return;
     }
 
     if (msg.type === 'ice') {
       const entry = this.peers.get(msg.from);
-      if (!entry || entry.ignoreOffer) return;
+      if (!entry) return;
       if (!entry.pc.remoteDescription) {
         entry.pendingCandidates.push(msg.candidate);
         return;
@@ -1073,7 +1420,7 @@ export class VoiceRoomSession {
       try {
         await entry.pc.addIceCandidate(msg.candidate);
       } catch {
-        // Ignore late ICE candidates
+        // Ignore stale ICE candidates
       }
     }
   }
@@ -1091,29 +1438,37 @@ export class VoiceRoomSession {
     }
   }
 
-  /** Join room as listener / viewer (no mic or screen permission needed). */
+  /** Join or refresh room as listener / viewer (no mic or screen permission needed). */
   joinListenOnly(knownRemoteUsername?: string, screenActive = false): void {
+    this.ensurePeerListening(knownRemoteUsername, !screenActive, screenActive);
+  }
+
+  /** Ensure we are subscribed and handshaking with an active remote speaker or screen sharer. */
+  ensurePeerListening(
+    knownRemoteUsername?: string,
+    micActive = false,
+    screenActive = false,
+  ): void {
     if (this.disposed) return;
     this.ensureTransport();
+    let shouldNegotiate: RemotePeerEntry | null = null;
     if (knownRemoteUsername) {
       const peerLower = knownRemoteUsername.trim().toLowerCase();
       if (peerLower && peerLower !== this.meLower) {
         const entry = this.getOrCreatePeer(peerLower, knownRemoteUsername);
-        if (screenActive) entry.screenActive = true;
-        else entry.micOn = true;
+        if (micActive) entry.micOn = true;
+        if (screenActive) {
+          entry.screenActive = true;
+          this.ensureRemoteScreenMediaFromTransceivers(entry);
+        }
+        if (!entry.connected) shouldNegotiate = entry;
       }
     }
     this.error = null;
-    this.transport?.send({
-      type: 'hello',
-      from: this.meLower,
-      fromDisplay: this.meUsername,
-      micOn: this.micOn,
-      screenOn: this.screenSharing,
-      screenHasAudio: this.screenHasAudio,
-      screenAudioOn: this.screenAudioEnabled,
-      ts: Date.now(),
-    });
+    this.sendHello(shouldNegotiate?.key);
+    if (shouldNegotiate && !shouldNegotiate.polite && !shouldNegotiate.makingOffer) {
+      void this.negotiatePeer(shouldNegotiate);
+    }
     this.emit();
   }
 
@@ -1141,19 +1496,13 @@ export class VoiceRoomSession {
       this.ensureTransport();
 
       for (const peer of this.peers.values()) {
-        await peer.micTransceiver.sender.replaceTrack(mic.track).catch(() => undefined);
+        await this.syncLocalTracksOnPeer(peer);
+        if (!peer.polite && !peer.connected) {
+          void this.negotiatePeer(peer);
+        }
       }
 
-      this.transport?.send({
-        type: 'hello',
-        from: this.meLower,
-        fromDisplay: this.meUsername,
-        micOn: true,
-        screenOn: this.screenSharing,
-        screenHasAudio: this.screenHasAudio,
-        screenAudioOn: this.screenAudioEnabled,
-        ts: Date.now(),
-      });
+      this.sendHello();
       this.transport?.send({
         type: 'mic-state',
         from: this.meLower,
@@ -1182,7 +1531,9 @@ export class VoiceRoomSession {
     this.error = null;
 
     for (const peer of this.peers.values()) {
-      await peer.micTransceiver.sender.replaceTrack(null).catch(() => undefined);
+      if (peer.micTransceiver) {
+        await peer.micTransceiver.sender.replaceTrack(null).catch(() => undefined);
+      }
     }
 
     this.transport?.send({
@@ -1203,7 +1554,7 @@ export class VoiceRoomSession {
   }
 
   /**
-   * Start screen sharing with optional isolated system audio (NEVER from the microphone,
+   * Start screen sharing with optional isolated system audio (0%..200% gain, NEVER from mic,
    * and excludes this web tab by default to avoid self-web audio feedback).
    */
   async startScreenShare(): Promise<string | null> {
@@ -1244,13 +1595,18 @@ export class VoiceRoomSession {
         return 'No screen video track selected.';
       }
 
-      const audioTrack = stream.getAudioTracks()[0] ?? null;
+      const rawAudioTrack = stream.getAudioTracks()[0] ?? null;
+      const settings = getVoiceSettings();
+      const processedAudio = rawAudioTrack
+        ? createProcessedScreenAudio(rawAudioTrack, settings.localScreenAudioVolume)
+        : null;
+
       this.localScreenStream = stream;
       this.localScreenVideoTrack = videoTrack;
-      this.localScreenAudioTrack = audioTrack;
+      this.localScreenAudio = processedAudio;
       this.screenSharing = true;
-      this.screenHasAudio = Boolean(audioTrack);
-      this.screenAudioEnabled = Boolean(audioTrack);
+      this.screenHasAudio = Boolean(processedAudio);
+      this.screenAudioEnabled = Boolean(processedAudio);
 
       videoTrack.onended = () => {
         void this.stopScreenShare();
@@ -1258,22 +1614,13 @@ export class VoiceRoomSession {
 
       this.ensureTransport();
       for (const peer of this.peers.values()) {
-        await peer.screenVideoTransceiver.sender.replaceTrack(videoTrack).catch(() => undefined);
-        if (audioTrack) {
-          await peer.screenAudioTransceiver.sender.replaceTrack(audioTrack).catch(() => undefined);
+        await this.syncLocalTracksOnPeer(peer);
+        if (!peer.polite && !peer.connected) {
+          void this.negotiatePeer(peer);
         }
       }
 
-      this.transport?.send({
-        type: 'hello',
-        from: this.meLower,
-        fromDisplay: this.meUsername,
-        micOn: this.micOn,
-        screenOn: true,
-        screenHasAudio: this.screenHasAudio,
-        screenAudioOn: this.screenAudioEnabled,
-        ts: Date.now(),
-      });
+      this.sendHello();
       this.transport?.send({
         type: 'screen-state',
         from: this.meLower,
@@ -1303,9 +1650,9 @@ export class VoiceRoomSession {
       this.localScreenVideoTrack.stop();
       this.localScreenVideoTrack = null;
     }
-    if (this.localScreenAudioTrack) {
-      this.localScreenAudioTrack.stop();
-      this.localScreenAudioTrack = null;
+    if (this.localScreenAudio) {
+      this.localScreenAudio.stop();
+      this.localScreenAudio = null;
     }
     if (this.localScreenStream) {
       this.localScreenStream.getTracks().forEach((t) => t.stop());
@@ -1318,8 +1665,12 @@ export class VoiceRoomSession {
     this.screenAudioEnabled = false;
 
     for (const peer of this.peers.values()) {
-      await peer.screenVideoTransceiver.sender.replaceTrack(null).catch(() => undefined);
-      await peer.screenAudioTransceiver.sender.replaceTrack(null).catch(() => undefined);
+      if (peer.screenVideoTransceiver) {
+        await peer.screenVideoTransceiver.sender.replaceTrack(null).catch(() => undefined);
+      }
+      if (peer.screenAudioTransceiver) {
+        await peer.screenAudioTransceiver.sender.replaceTrack(null).catch(() => undefined);
+      }
     }
 
     if (wasSharing) {
@@ -1345,9 +1696,9 @@ export class VoiceRoomSession {
 
   /** Sharer toggles ONLY the system audio track of their screen share (independent from mic). */
   toggleLocalScreenAudio(): void {
-    if (!this.screenSharing || !this.localScreenAudioTrack) return;
+    if (!this.screenSharing || !this.localScreenAudio) return;
     this.screenAudioEnabled = !this.screenAudioEnabled;
-    this.localScreenAudioTrack.enabled = this.screenAudioEnabled;
+    this.localScreenAudio.setEnabled(this.screenAudioEnabled);
     this.transport?.send({
       type: 'screen-state',
       from: this.meLower,
@@ -1382,6 +1733,10 @@ export class VoiceRoomSession {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.handshakeTimer !== null) {
+      window.clearInterval(this.handshakeTimer);
+      this.handshakeTimer = null;
+    }
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
     if (this.mic) {
@@ -1393,9 +1748,9 @@ export class VoiceRoomSession {
       this.localScreenVideoTrack.stop();
       this.localScreenVideoTrack = null;
     }
-    if (this.localScreenAudioTrack) {
-      this.localScreenAudioTrack.stop();
-      this.localScreenAudioTrack = null;
+    if (this.localScreenAudio) {
+      this.localScreenAudio.stop();
+      this.localScreenAudio = null;
     }
     if (this.localScreenStream) {
       this.localScreenStream.getTracks().forEach((t) => t.stop());
