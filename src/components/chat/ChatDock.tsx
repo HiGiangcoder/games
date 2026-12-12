@@ -33,7 +33,7 @@ import {
   type ChatPeer,
   type ReportReason,
 } from '@/lib/chat';
-import { joinMatch, updateInvite } from '@/lib/multiplayer';
+import { enterMatchAsParticipant, updateInvite } from '@/lib/multiplayer';
 import {
   CHAT_STICKERS,
   EMOJI_CATEGORIES,
@@ -1039,7 +1039,7 @@ function ChatWindow({
         await document.exitFullscreen().catch(() => undefined);
       }
       if (!isMine && invite.matchId) {
-        await joinMatch(invite.matchId, me ?? 'unknown').catch(() => null);
+        await enterMatchAsParticipant(invite.matchId, me ?? 'unknown').catch(() => null);
       }
       if (invite.inviteId) {
         void updateInvite(invite.inviteId, {

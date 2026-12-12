@@ -4,8 +4,8 @@ import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
+  enterMatchAsParticipant,
   getMatch,
-  joinMatch,
   parseMatchParams,
   subscribeToMatch,
   updateMatchState,
@@ -921,24 +921,32 @@ function OnlineGame({
     [claimFirstPlayer],
   );
 
-  // Join a match opened from an invite link (?match=...&mode=online).
+  // Join or rejoin a match opened from an invite link (?match=...&mode=online).
   useEffect(() => {
     const { matchId: urlMatchId, mode: urlMode } = parseMatchParams();
     if (!urlMatchId || urlMode !== 'online') return;
-    roleRef.current = 'guest';
-    setRole('guest');
-    matchIdRef.current = urlMatchId;
-    setMatchId(urlMatchId);
+    let cancelled = false;
     void (async () => {
-      const existing = await getMatch(urlMatchId);
-      if (!existing) {
-        setJoinError('This match link is invalid or expired. Create a new invite from the 1v1 panel.');
+      const entered = await enterMatchAsParticipant(urlMatchId);
+      if (cancelled) return;
+      if (!entered.match || !entered.role) {
+        setJoinError(
+          entered.error ??
+            'This match link is invalid or expired. Create a new invite from the 1v1 panel.',
+        );
         return;
       }
-      const guestName = getAuthUsername() ?? 'unknown';
-      if (!existing.guestUsername) await joinMatch(urlMatchId, guestName);
+      setJoinError(null);
+      roleRef.current = entered.role;
+      matchIdRef.current = urlMatchId;
+      setRole(entered.role);
+      setMatchId(urlMatchId);
+      applyMatch(entered.match);
     })();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [applyMatch]);
 
   // Live subscription for the match (lobby transitions + shared board).
   useEffect(() => {

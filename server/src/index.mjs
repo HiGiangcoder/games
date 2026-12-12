@@ -1315,20 +1315,76 @@ async function handleMultiplayer(req, res, pathname, method, url) {
     if (method === 'POST' && action === 'join') {
       const user = optionalUser(req);
       const body = await readJson(req).catch(() => ({}));
-      const guestUsername = user?.username ?? String(body.guestUsername || 'unknown').slice(0, 32);
-      db.prepare(
-        `UPDATE matches SET guest_user_id = COALESCE(?, guest_user_id), guest_username = ?, status = 'playing', updated_at = ? WHERE id = ?`,
-      ).run(user?.id ?? null, guestUsername, nowIso(), matchId);
       const row = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
       if (!row) throw httpError(404, 'Match not found.');
+
+      const callerUserId = user?.id ?? null;
+      const callerUsername = user?.username ?? String(body.guestUsername || 'unknown').slice(0, 32);
+      const callerLower = normalizeUsername(callerUsername);
+      const hostLower = normalizeUsername(row.host_username || '');
+      const guestLower = normalizeUsername(row.guest_username || '');
+
+      const isHost =
+        Boolean(callerUserId && row.host_user_id && callerUserId === row.host_user_id) ||
+        Boolean(callerLower && callerLower !== 'unknown' && hostLower && callerLower === hostLower);
+
+      // Host re-clicking an invite link MUST stay host and NEVER overwrite guest or reset state.
+      if (isHost) {
+        if (callerUserId && !row.host_user_id) {
+          db.prepare('UPDATE matches SET host_user_id = ? WHERE id = ?').run(callerUserId, matchId);
+        }
+        const fresh = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
+        sendJson(res, 200, { match: mapMatch(fresh), role: 'host' });
+        return true;
+      }
+
+      const isExistingGuest =
+        Boolean(callerUserId && row.guest_user_id && callerUserId === row.guest_user_id) ||
+        Boolean(callerLower && callerLower !== 'unknown' && guestLower && callerLower === guestLower);
+
+      // Existing guest re-clicking the link keeps their seat and original match status/state.
+      if (isExistingGuest) {
+        if (callerUserId && !row.guest_user_id) {
+          db.prepare('UPDATE matches SET guest_user_id = ? WHERE id = ?').run(callerUserId, matchId);
+        }
+        const fresh = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
+        sendJson(res, 200, { match: mapMatch(fresh), role: 'guest' });
+        return true;
+      }
+
+      // Match already has a guest — block any 3rd player from hijacking the guest seat.
+      if (row.guest_username) {
+        throw httpError(409, 'This match already has two players.');
+      }
+
+      db.prepare(
+        `UPDATE matches
+         SET guest_user_id = COALESCE(?, guest_user_id),
+             guest_username = ?,
+             status = CASE WHEN status = 'waiting' THEN 'playing' ELSE status END,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(callerUserId, callerUsername, nowIso(), matchId);
+      const fresh = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
       publishMatch(matchId);
-      sendJson(res, 200, { match: mapMatch(row) });
+      sendJson(res, 200, { match: mapMatch(fresh), role: 'guest' });
       return true;
     }
     if (method === 'PATCH' && action === 'state') {
+      const user = optionalUser(req);
       const body = await readJson(req);
       const row = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
       if (!row) throw httpError(404, 'Match not found.');
+      if (
+        user &&
+        row.host_user_id &&
+        row.guest_user_id &&
+        user.id !== row.host_user_id &&
+        user.id !== row.guest_user_id &&
+        user.role !== 'admin'
+      ) {
+        throw httpError(403, 'Only participants of this match can update its state.');
+      }
       const nextState = body.state && typeof body.state === 'object' ? JSON.stringify(body.state) : row.state_json;
       db.prepare(
         `UPDATE matches SET

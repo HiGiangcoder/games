@@ -4,8 +4,8 @@ import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
+  enterMatchAsParticipant,
   getMatch,
-  joinMatch,
   parseMatchParams,
   subscribeToMatch,
   updateMatchState,
@@ -2552,6 +2552,32 @@ function OnlineGame({
     [onExtraStatsChange],
   );
 
+interface OnlineFleetBackup {
+  fleet: PlacedShip[];
+  salt: string | null;
+  locked: boolean;
+  pins: Point[];
+}
+
+function onlineFleetKey(id: string, r: Role, round: number): string {
+  return `online-fleet:${id}:${r}:${round}`;
+}
+
+function saveOnlineFleetBackup(id: string, r: Role, round: number, backup: OnlineFleetBackup): void {
+  storage.set(onlineFleetKey(id, r, round), backup);
+}
+
+function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetBackup | null {
+  const raw = storage.get<OnlineFleetBackup | null>(onlineFleetKey(id, r, round), null);
+  if (!raw || !Array.isArray(raw.fleet)) return null;
+  return {
+    fleet: raw.fleet,
+    salt: typeof raw.salt === 'string' ? raw.salt : null,
+    locked: raw.locked === true,
+    pins: Array.isArray(raw.pins) ? raw.pins : [],
+  };
+}
+
   const applyMatch = useCallback(
     (m: MatchRow) => {
       setMatchRow(m);
@@ -2570,34 +2596,67 @@ function OnlineGame({
         saltRef.current = null;
         setCustomDraft([]);
         setMyPins([]);
+      } else {
+        const currentRole = roleRef.current;
+        if (currentRole && fleetRef.current.length === 0) {
+          const backup = loadOnlineFleetBackup(m.id, currentRole, parsed.lobby.round);
+          const revealed =
+            parsed.lobby.phase === 'done'
+              ? currentRole === 'host'
+                ? parsed.commits.hostFleetReveal ?? null
+                : parsed.commits.guestFleetReveal ?? null
+              : null;
+          const restoredFleet = backup?.fleet.length ? backup.fleet : revealed ?? [];
+          if (restoredFleet.length > 0) {
+            fleetRef.current = restoredFleet;
+            setMyFleet(restoredFleet);
+            saltRef.current = backup?.salt ?? null;
+            const serverLocked =
+              currentRole === 'host' ? parsed.lobby.setupLocked.host : parsed.lobby.setupLocked.guest;
+            localLockedRef.current = Boolean(backup?.locked || serverLocked);
+            if (backup?.pins?.length && parsed.lobby.phase === 'battle') {
+              setMyPins(backup.pins);
+            }
+          }
+        }
       }
     },
     [claimFirstPlayer],
   );
+
+  // Persist local fleet/pins across reloads or repeated invite-link rejoins.
+  useEffect(() => {
+    if (!matchId || !role || !lobby) return;
+    if (lobby.phase !== 'setup' && lobby.phase !== 'battle') return;
+    if (myFleet.length === 0) return;
+    saveOnlineFleetBackup(matchId, role, lobby.round, {
+      fleet: myFleet,
+      salt: saltRef.current,
+      locked: localLockedRef.current,
+      pins: myPins,
+    });
+  }, [matchId, role, lobby, myFleet, myPins]);
 
   useEffect(() => {
     const { matchId: urlMatchId, mode: urlMode } = parseMatchParams();
     if (!urlMatchId || urlMode !== 'online') return;
     let cancelled = false;
     void (async () => {
-      const existing = await getMatch(urlMatchId);
-      if (!existing) {
-        if (!cancelled) setJoinError('This match link is invalid or expired. Create a new invite from the 1v1 panel.');
+      const entered = await enterMatchAsParticipant(urlMatchId);
+      if (cancelled) return;
+      if (!entered.match || !entered.role) {
+        setJoinError(
+          entered.error ??
+            'This match link is invalid or expired. Create a new invite from the 1v1 panel.',
+        );
         return;
       }
-      const guestName = getAuthUsername() ?? 'unknown';
-      let current = existing;
-      if (!existing.guestUsername && existing.hostUsername !== guestName) {
-        current = (await joinMatch(urlMatchId, guestName)) ?? current;
-      }
-      if (cancelled) return;
-      // The host created the match; everyone else who opens the link is guest.
-      const isHost = current.hostUsername === guestName && !current.guestUsername;
-      roleRef.current = isHost ? 'host' : 'guest';
+      setJoinError(null);
+      roleRef.current = entered.role;
       matchIdRef.current = urlMatchId;
-      setRole(isHost ? 'host' : 'guest');
+      setRole(entered.role);
       setMatchId(urlMatchId);
-      applyMatch(current);
+      applyMatch(entered.match);
     })();
     return () => {
       cancelled = true;
@@ -2906,6 +2965,12 @@ function OnlineGame({
     localLockedRef.current = true;
     const salt = randomSalt();
     saltRef.current = salt;
+    saveOnlineFleetBackup(id, r, lobbyRef.current?.round ?? 1, {
+      fleet: fleetToLock,
+      salt,
+      locked: true,
+      pins: [],
+    });
     const hash = await sha256Hex(fleetPayload(fleetToLock, salt));
     setNotice(null);
     playSfx('confirmation');

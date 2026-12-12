@@ -4,8 +4,8 @@ import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
+  enterMatchAsParticipant,
   getMatch,
-  joinMatch,
   parseMatchParams,
   subscribeToMatch,
   updateMatchState,
@@ -814,24 +814,36 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
     setOpponent(opp);
   }, []);
 
-  // Join a match opened from an invite link (?match=...&mode=online).
+  const [joinError, setJoinError] = useState<string | null>(null);
+
+  // Join or rejoin a match opened from an invite link (?match=...&mode=online).
   useEffect(() => {
     const { matchId: urlMatchId, mode: urlMode } = parseMatchParams();
-    if (urlMatchId && urlMode === 'online') {
-      uiModeRef.current = '1v1';
-      setUiMode('1v1');
-      roleRef.current = 'guest';
-      setRole('guest');
+    if (!urlMatchId || urlMode !== 'online') return;
+    uiModeRef.current = '1v1';
+    setUiMode('1v1');
+    let cancelled = false;
+    void (async () => {
+      const entered = await enterMatchAsParticipant(urlMatchId);
+      if (cancelled) return;
+      if (!entered.match || !entered.role) {
+        setJoinError(
+          entered.error ??
+            'This match link is invalid or expired. Create a new invite from the 1v1 panel.',
+        );
+        return;
+      }
+      setJoinError(null);
+      roleRef.current = entered.role;
       matchIdRef.current = urlMatchId;
+      setRole(entered.role);
       setMatchId(urlMatchId);
-      void (async () => {
-        const existing = await getMatch(urlMatchId);
-        if (!existing) return;
-        const guestName = getAuthUsername() ?? 'unknown';
-        if (!existing.guestUsername) await joinMatch(urlMatchId, guestName);
-      })();
-    }
-  }, []);
+      applyMatch(entered.match);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyMatch]);
 
   // Live subscription for the match (lobby transitions + opponent board).
   useEffect(() => {
@@ -919,13 +931,15 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
   const versusDone = uiMode === '1v1' && lobby?.phase === 'done' && lobby.result !== null;
   const versusWon = versusDone && lobby?.result?.winner === role;
 
-  const lobbyStatus = !matchId
-    ? 'Share the invite link to open the lobby.'
-    : !matchRow?.guestUsername
-      ? 'Waiting for the opponent to join the lobby…'
-      : lobby?.phase === 'running'
-        ? 'Match in progress.'
-        : 'Both players press Ready — the game starts together.';
+  const lobbyStatus = joinError
+    ? joinError
+    : !matchId
+      ? 'Share the invite link to open the lobby.'
+      : !matchRow?.guestUsername
+        ? 'Waiting for the opponent to join the lobby…'
+        : lobby?.phase === 'running'
+          ? 'Match in progress.'
+          : 'Both players press Ready — the game starts together.';
 
   return (
     <div className="block-stack-root">

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { GameComponentProps, GameExtraStat } from '@/games/types';
 import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
-import { getAuthUsername, resolveUserId } from '@/lib/auth';
+import { getAuthUsername } from '@/lib/auth';
 import {
+  enterMatchAsParticipant,
   getMatch,
-  joinMatch,
   parseMatchParams,
   subscribeToMatch,
   updateMatchState,
@@ -1860,26 +1860,21 @@ function OnlineGame({
     if (!urlMatchId || urlMode !== 'online') return;
     let cancelled = false;
     void (async () => {
-      const myId = await resolveUserId();
-      let current = await getMatch(urlMatchId);
-      if (!current) {
-        if (!cancelled) setJoinError('This match link is invalid or expired. Create a new invite from the 1v1 panel.');
+      const entered = await enterMatchAsParticipant(urlMatchId);
+      if (cancelled) return;
+      if (!entered.match || !entered.role) {
+        setJoinError(
+          entered.error ??
+            'This match link is invalid or expired. Create a new invite from the 1v1 panel.',
+        );
         return;
       }
-      const guestName = getAuthUsername() ?? 'unknown';
-      const isHost =
-        myId != null && current.hostUserId === myId
-          ? true
-          : current.hostUserId == null && !current.guestUsername && current.hostUsername !== 'unknown' && current.hostUsername === guestName;
-      if (!isHost && !current.guestUsername) {
-        current = (await joinMatch(urlMatchId, guestName)) ?? current;
-      }
-      if (cancelled) return;
-      roleRef.current = isHost ? 'host' : 'guest';
+      setJoinError(null);
+      roleRef.current = entered.role;
       matchIdRef.current = urlMatchId;
-      setRole(isHost ? 'host' : 'guest');
+      setRole(entered.role);
       setMatchId(urlMatchId);
-      applyMatch(current);
+      applyMatch(entered.match);
     })();
     return () => {
       cancelled = true;

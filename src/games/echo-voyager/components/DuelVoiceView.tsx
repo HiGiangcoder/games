@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { InvitePanel } from '@/components/InvitePanel';
 import { getAuthUsername } from '@/lib/auth';
+import { createGameStorage } from '@/lib/storage';
 import {
-  getMatch,
-  joinMatch,
+  enterMatchAsParticipant,
   parseMatchParams,
   subscribeToMatch,
   updateMatchState,
+  type MatchParticipantRole,
   type MatchRow,
 } from '@/lib/multiplayer';
 import type {
@@ -207,11 +208,16 @@ export function DuelVoiceView({
   const reportedRef = useRef(false);
   const reactionTimerRef = useRef<number | null>(null);
 
-  // Stable, unique client id so an invite link can tell host from guest even
-  // when both players are signed out.
-  const [clientId] = useState(
-    () => `c_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-4)}`,
-  );
+  // Persistent client id so invite links preserve host vs guest identity across reloads/rejoins
+  // even when players are not signed in.
+  const [clientId] = useState(() => {
+    const store = createGameStorage('echo-voyager');
+    const saved = store.get<string>('duelClientId', '');
+    if (saved) return saved;
+    const fresh = `c_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-4)}`;
+    store.set('duelClientId', fresh);
+    return fresh;
+  });
   const playerName = useMemo(
     () => getAuthUsername() ?? `Guest-${clientId.slice(-4).toUpperCase()}`,
     [clientId],
@@ -219,6 +225,7 @@ export function DuelVoiceView({
 
   const [matchId, setMatchId] = useState<string | null>(null);
   const [onlineMatch, setOnlineMatch] = useState<MatchRow | null>(null);
+  const [onlineRole, setOnlineRole] = useState<MatchParticipantRole | null>(null);
   const [onlineNotice, setOnlineNotice] = useState<string | null>(null);
   const [onlineBusy, setOnlineBusy] = useState(false);
   const onlineReportedRef = useRef(false);
@@ -228,10 +235,12 @@ export function DuelVoiceView({
     return onlineMatch.state;
   }, [onlineMatch]);
 
-  const isHost = Boolean(onlineState && onlineState.hostClient === clientId);
+  const isHost =
+    onlineRole === 'host' ||
+    (onlineRole === null && Boolean(onlineState && onlineState.hostClient === clientId));
   const myOnlineRole: 'host' | 'guest' = isHost ? 'host' : 'guest';
   const myOnlineTurn = Boolean(
-    onlineState && onlineState.phase !== 'done' && onlineState.turn === myOnlineRole,
+    onlineState && onlineRole !== null && onlineState.phase !== 'done' && onlineState.turn === myOnlineRole,
   );
 
   const roundSeed = duelMode === 'online' && matchId ? hashString(matchId) : sessionSeed;
@@ -258,26 +267,35 @@ export function DuelVoiceView({
     if (!matchId) return;
     let cancelled = false;
     const load = async () => {
-      const match = await getMatch(matchId);
-      if (cancelled || !match) return;
+      const entered = await enterMatchAsParticipant(matchId, playerName);
+      if (cancelled) return;
+      if (!entered.match || !entered.role) {
+        setOnlineNotice(
+          entered.error ?? 'This duel room is full or expired. Create a new room to play.',
+        );
+        return;
+      }
+      const match = entered.match;
+      const resolvedRole: MatchParticipantRole =
+        isOnlineDuelState(match.state) && match.state.hostClient === clientId
+          ? 'host'
+          : entered.role;
+      setOnlineRole(resolvedRole);
       setOnlineMatch(match);
+
       if (!isOnlineDuelState(match.state)) return;
-      if (match.state.hostClient !== clientId) {
+      if (resolvedRole === 'guest') {
         const currentGuest = match.state.guestName;
-        if (!currentGuest || currentGuest === 'Opponent') {
-          const joined = await joinMatch(matchId, playerName);
-          if (cancelled || !joined) return;
-          setOnlineMatch(joined);
-          const guestName = joined.guestUsername && joined.guestUsername !== 'unknown'
-            ? joined.guestUsername
+        const guestName =
+          match.guestUsername && match.guestUsername !== 'unknown'
+            ? match.guestUsername
             : playerName;
-          if (guestName && isOnlineDuelState(joined.state) && joined.state.guestName !== guestName) {
-            const updated = await updateMatchState(matchId, {
-              state: { ...joined.state, guestName },
-              status: 'playing',
-            });
-            if (!cancelled && updated) setOnlineMatch(updated);
-          }
+        if ((!currentGuest || currentGuest === 'Opponent') && guestName && match.state.guestName !== guestName) {
+          const updated = await updateMatchState(matchId, {
+            state: { ...match.state, guestName },
+            status: 'playing',
+          });
+          if (!cancelled && updated) setOnlineMatch(updated);
         }
       }
     };

@@ -4,8 +4,8 @@ import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
+  enterMatchAsParticipant,
   getMatch,
-  joinMatch,
   parseMatchParams,
   subscribeToMatch,
   updateMatchState,
@@ -2696,10 +2696,13 @@ function OnlineGame({
     roleRef.current = role;
   }, [role]);
 
+  const latestOnlineRef = useRef<OnlineState | null>(null);
+
   const applyMatch = useCallback(
     (m: MatchRow) => {
       setMatchRow(m);
       const parsed = readOnlineState(m, claimFirstPlayer);
+      latestOnlineRef.current = parsed;
       lobbyRef.current = parsed.lobby;
       setLobby(parsed.lobby);
       setRulesPick(parsed.lobby.rules);
@@ -2726,23 +2729,21 @@ function OnlineGame({
     if (!urlMatchId || urlMode !== 'online') return;
     let cancelled = false;
     void (async () => {
-      const existing = await getMatch(urlMatchId);
-      if (!existing) {
-        if (!cancelled) setJoinError('This match link is invalid or expired. Create a new invite from the 1v1 panel.');
+      const entered = await enterMatchAsParticipant(urlMatchId);
+      if (cancelled) return;
+      if (!entered.match || !entered.role) {
+        setJoinError(
+          entered.error ??
+            'This match link is invalid or expired. Create a new invite from the 1v1 panel.',
+        );
         return;
       }
-      const guestName = getAuthUsername() ?? 'unknown';
-      let current = existing;
-      if (!existing.guestUsername && existing.hostUsername !== guestName) {
-        current = (await joinMatch(urlMatchId, guestName)) ?? current;
-      }
-      if (cancelled) return;
-      const isHost = current.hostUsername === guestName && !current.guestUsername;
-      roleRef.current = isHost ? 'host' : 'guest';
+      setJoinError(null);
+      roleRef.current = entered.role;
       matchIdRef.current = urlMatchId;
-      setRole(isHost ? 'host' : 'guest');
+      setRole(entered.role);
       setMatchId(urlMatchId);
-      applyMatch(current);
+      applyMatch(entered.match);
     })();
     return () => {
       cancelled = true;
@@ -2773,29 +2774,108 @@ function OnlineGame({
       guestSeqRef.current = 0;
       hostTickRef.current = 0;
 
+      const existingOnline = latestOnlineRef.current;
+      const myRole = roleRef.current;
+      let restoredLive = false;
+
       if (nextRules.variant === 'mirror-race') {
         const state = createEngine(nextRules, 1);
-        spawnInitialFoods(state, randRef.current);
+        const savedMine = myRole ? existingOnline?.players[myRole] : undefined;
+        if (savedMine && savedMine.seq > 0 && savedMine.snake.length > 0) {
+          const decoded = savedMine.snake.map((code) => decodePoint(code, state.size));
+          state.snakes[0] = decoded;
+          if (decoded.length >= 2) {
+            const dx = decoded[0].x - decoded[1].x;
+            const dy = decoded[0].y - decoded[1].y;
+            if (dx === 1 || dx < -1) state.directions[0] = 'RIGHT';
+            else if (dx === -1 || dx > 1) state.directions[0] = 'LEFT';
+            else if (dy === 1 || dy < -1) state.directions[0] = 'DOWN';
+            else if (dy === -1 || dy > 1) state.directions[0] = 'UP';
+          }
+          state.scores[0] = savedMine.score;
+          state.alive[0] = savedMine.alive;
+          state.foods = savedMine.food !== undefined ? [decodePoint(savedMine.food, state.size)] : [];
+          if (state.foods.length === 0) spawnInitialFoods(state, randRef.current);
+          if (savedMine.goldenFood != null) {
+            state.golden = { point: decodePoint(savedMine.goldenFood, state.size), spawnedAt: performance.now() };
+          }
+          seqRef.current = savedMine.seq;
+          sabotageSentRef.current = savedMine.sabotageSentCount;
+          restoredLive = true;
+          setLocalScore(savedMine.score);
+          setLocalAlive(savedMine.alive);
+          onScoreChange?.(savedMine.score);
+        } else {
+          spawnInitialFoods(state, randRef.current);
+          setLocalScore(0);
+          setLocalAlive(true);
+          onScoreChange?.(0);
+        }
         engineRef.current = state;
         prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
       } else {
         const state = createEngine(nextRules, 2);
-        spawnInitialFoods(state, randRef.current);
+        const savedShared = existingOnline?.shared;
+        if (savedShared && savedShared.seq > 0 && savedShared.snakes.length >= 2) {
+          for (let i = 0; i < 2; i++) {
+            const decoded = savedShared.snakes[i].map((code) => decodePoint(code, state.size));
+            if (decoded.length > 0) {
+              state.snakes[i] = decoded;
+              if (decoded.length >= 2) {
+                const dx = decoded[0].x - decoded[1].x;
+                const dy = decoded[0].y - decoded[1].y;
+                if (dx === 1 || dx < -1) state.directions[i] = 'RIGHT';
+                else if (dx === -1 || dx > 1) state.directions[i] = 'LEFT';
+                else if (dy === 1 || dy < -1) state.directions[i] = 'DOWN';
+                else if (dy === -1 || dy > 1) state.directions[i] = 'UP';
+              }
+            }
+            state.scores[i] = savedShared.scores[i] ?? 0;
+            state.alive[i] = savedShared.alive[i] !== false;
+          }
+          state.foods = savedShared.foods.map((code) => decodePoint(code, state.size));
+          if (state.foods.length === 0) spawnInitialFoods(state, randRef.current);
+          if (savedShared.goldenFood != null) {
+            state.golden = {
+              point: decodePoint(savedShared.goldenFood, state.size),
+              spawnedAt: savedShared.goldenSpawnedAt ?? performance.now(),
+            };
+          }
+          hostTickRef.current = savedShared.seq;
+          if (existingOnline?.guestInput) {
+            handledGuestSeqRef.current = existingOnline.guestInput.seq;
+            guestSeqRef.current = existingOnline.guestInput.seq;
+          }
+          restoredLive = true;
+          const s0 = state.scores[0] ?? 0;
+          const s1 = state.scores[1] ?? 0;
+          setSharedScoresUi([s0, s1]);
+          setLocalScore(myRole === 'guest' ? s1 : s0);
+          setLocalAlive(myRole === 'guest' ? state.alive[1] : state.alive[0]);
+          onScoreChange?.(myRole === 'guest' ? s1 : s0);
+        } else {
+          spawnInitialFoods(state, randRef.current);
+          setLocalScore(0);
+          setSharedScoresUi([0, 0]);
+          setLocalAlive(true);
+          onScoreChange?.(0);
+        }
         sharedStateRef.current = state;
         engineRef.current = state;
         prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
         prevSharedRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
       }
-      lastTickRef.current = performance.now() + 2400;
-      phaseRef.current = 'countdown';
-      countdown.start(() => {
+      if (restoredLive) {
         phaseRef.current = 'playing';
         lastTickRef.current = performance.now();
-      });
-      setLocalScore(0);
-      setSharedScoresUi([0, 0]);
-      setLocalAlive(true);
-      onScoreChange?.(0);
+      } else {
+        lastTickRef.current = performance.now() + 2400;
+        phaseRef.current = 'countdown';
+        countdown.start(() => {
+          phaseRef.current = 'playing';
+          lastTickRef.current = performance.now();
+        });
+      }
     },
     [countdown, onScoreChange],
   );

@@ -1,10 +1,11 @@
-import { backendFetch, subscribeRealtimeTopic } from '@/lib/backend';
+import { backendFetch, BackendRequestError, subscribeRealtimeTopic } from '@/lib/backend';
 import { getAuthUsername, resolveUserId } from '@/lib/auth';
 import { createGameStorage } from '@/lib/storage';
 
 export type InviteKind = 'username' | 'link';
 export type InviteStatus = 'pending' | 'accepted' | 'declined' | 'cancelled';
 export type MatchStatus = 'waiting' | 'playing' | 'finished' | 'abandoned';
+export type MatchParticipantRole = 'host' | 'guest';
 
 export interface Invite {
   id: string;
@@ -124,8 +125,22 @@ function localJoinMatch(matchId: string, guestUsername: string): MatchRow | null
   const matches = readLocalMatches();
   const match = matches.find((m) => m.id === matchId);
   if (!match) return null;
+  const callerLower = guestUsername.trim().toLowerCase();
+  const hostLower = (match.hostUsername || '').trim().toLowerCase();
+  const existingGuestLower = (match.guestUsername || '').trim().toLowerCase();
+
+  // Never let host overwrite guest or overwrite an existing guest seat.
+  if (callerLower && callerLower !== 'unknown' && callerLower === hostLower) {
+    return match;
+  }
+  if (match.guestUsername) {
+    if (callerLower && callerLower !== 'unknown' && callerLower === existingGuestLower) {
+      return match;
+    }
+    return null;
+  }
   match.guestUsername = guestUsername;
-  match.status = 'playing';
+  if (match.status === 'waiting') match.status = 'playing';
   match.updatedAt = new Date().toISOString();
   writeLocalMatches(matches);
   return match;
@@ -158,7 +173,11 @@ async function backendCreateMatch(gameId: string, initialState: Record<string, u
   try {
     const data = await backendFetch<{ match: MatchRow }>('/api/matches', {
       method: 'POST',
-      body: JSON.stringify({ gameId, state: initialState }),
+      body: JSON.stringify({
+        gameId,
+        hostUsername: getAuthUsername() ?? 'unknown',
+        state: initialState,
+      }),
     });
     return data.match;
   } catch {
@@ -182,7 +201,10 @@ async function backendJoinMatch(matchId: string, guestUsername: string): Promise
       body: JSON.stringify({ guestUsername }),
     });
     return data.match;
-  } catch {
+  } catch (err) {
+    if (err instanceof BackendRequestError && (err.status === 404 || err.status === 409 || err.status === 403)) {
+      return null;
+    }
     return localJoinMatch(matchId, guestUsername);
   }
 }
@@ -263,6 +285,77 @@ export const updateMatchState = backendUpdateMatchState;
 export const createInvite = backendCreateInvite;
 export const listInvitesFor = backendListInvitesFor;
 export const updateInvite = backendUpdateInvite;
+
+/**
+ * Resolve the caller's authoritative role in a match.
+ * Always keeps host as 'host' and existing guest as 'guest' across repeated link opens,
+ * never demoting host to guest after a guest has joined.
+ */
+export function resolveMatchRole(
+  match: MatchRow,
+  myUserId: string | null,
+  myUsername: string | null,
+): MatchParticipantRole | 'full' | null {
+  const meLower = myUsername ? myUsername.trim().toLowerCase() : '';
+  const hostLower = (match.hostUsername || '').trim().toLowerCase();
+  const guestLower = (match.guestUsername || '').trim().toLowerCase();
+
+  if (myUserId && match.hostUserId && myUserId === match.hostUserId) return 'host';
+  if (myUserId && match.guestUserId && myUserId === match.guestUserId) return 'guest';
+
+  if (meLower && meLower !== 'unknown') {
+    if (hostLower && meLower === hostLower) return 'host';
+    if (guestLower && meLower === guestLower) return 'guest';
+  }
+
+  if (!match.guestUsername) return null;
+  return 'full';
+}
+
+/**
+ * Safely enter or rejoin a match from an invite link or chat card.
+ * - Host (A) clicking again ALWAYS rejoins as 'host' with original state untouched.
+ * - Guest (B) clicking again ALWAYS rejoins as 'guest' with original state untouched.
+ * - First non-host visitor claims the open 'guest' seat.
+ * - Unrelated 3rd users cannot hijack A or B's seat.
+ */
+export async function enterMatchAsParticipant(
+  matchId: string,
+  fallbackName?: string,
+): Promise<{ match?: MatchRow; role?: MatchParticipantRole; error?: string }> {
+  const myId = await resolveUserId();
+  const myName = getAuthUsername() ?? fallbackName ?? 'unknown';
+  const existing = await getMatch(matchId);
+  if (!existing) {
+    return {
+      error: 'This match link is invalid or expired. Create a new invite from the 1v1 panel.',
+    };
+  }
+
+  const resolved = resolveMatchRole(existing, myId, myName);
+  if (resolved === 'host') {
+    return { match: existing, role: 'host' };
+  }
+  if (resolved === 'guest') {
+    return { match: existing, role: 'guest' };
+  }
+  if (resolved === 'full') {
+    return { error: 'This match already has two players. Create a new invite to start a new game.' };
+  }
+
+  const joined = await joinMatch(matchId, myName);
+  if (!joined) {
+    return { error: 'This match is already full or expired. Create a new invite to play.' };
+  }
+
+  const afterRole = resolveMatchRole(joined, myId, myName);
+  if (afterRole === 'host') return { match: joined, role: 'host' };
+  if (afterRole === 'guest') return { match: joined, role: 'guest' };
+  if (!myId && myName === 'unknown' && joined.guestUsername === 'unknown') {
+    return { match: joined, role: 'guest' };
+  }
+  return { error: 'This match already has two players. Create a new invite to start a new game.' };
+}
 
 /**
  * Subscribe to realtime changes for a match. Falls back to polling local
