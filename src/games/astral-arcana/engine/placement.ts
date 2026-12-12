@@ -187,6 +187,18 @@ export function placeCard(run: RunState, handUid: string, nodeId: number, spread
   return { run: next, effect };
 }
 
+/** Take a placed card back off the board (undo a mis-click) and return it to hand. */
+export function removePlaced(run: RunState, nodeId: number): RunState | null {
+  const target = run.placed.find((p) => p.nodeId === nodeId);
+  if (!target) return null;
+  return {
+    ...run,
+    placed: run.placed.filter((p) => p.nodeId !== nodeId),
+    hand: [...run.hand, target.card],
+    voidMarks: Math.max(0, run.voidMarks - (target.card.face === 'reversed' ? 1 : 0)),
+  };
+}
+
 /** Flip a card already on the table, keeping the Void Meter in sync. */
 export function flipPlaced(run: RunState, nodeId: number): RunState {
   const current = run.placed.find((p) => p.nodeId === nodeId);

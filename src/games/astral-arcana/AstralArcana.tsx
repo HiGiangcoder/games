@@ -24,7 +24,7 @@ import {
   resolveCurrentTier,
   rerollHand,
 } from './engine/runManager';
-import { flipPlaced } from './engine/placement';
+import { flipPlaced, removePlaced } from './engine/placement';
 import { isFullMoonPhase, moonIllumination, seasonZodiacIdForDate } from './engine/astronomy';
 import { loadSanctuary, saveSanctuary } from './storage';
 import { t, ui } from './i18n';
@@ -36,10 +36,11 @@ import { GrimoireView } from './components/GrimoireView';
 import { DuelView } from './components/DuelView';
 import { StoryBanner } from './components/StoryBanner';
 import { astralSfx, disposeAstralAudio } from './renderer/soundEngine';
-import { HowToPlayModal } from './components/HowToPlayModal';
+import { parseMatchParams } from '@/lib/multiplayer';
 import './AstralArcana.css';
 
 type View = 'sanctuary' | 'table' | 'grimoire' | 'duel';
+type GrimoireTab = 'deck' | 'howto' | 'goals' | 'features' | 'story' | 'codex';
 
 /** Everything a finished resolve needs, held while the cascade plays out. */
 interface PendingResolve {
@@ -54,14 +55,17 @@ interface PendingResolve {
 
 export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
   const [sanctuary, setSanctuary] = useState<SanctuaryState>(() => loadSanctuary());
-  const [view, setView] = useState<View>('sanctuary');
+  const [view, setView] = useState<View>(() => {
+    const { matchId, mode } = parseMatchParams();
+    return matchId || mode === 'online' ? 'duel' : 'sanctuary';
+  });
   const [selectedZodiacId, setSelectedZodiacId] = useState<string | null>(null);
   const [run, setRun] = useState<RunState | null>(null);
   const [breakdown, setBreakdown] = useState<ResolveBreakdown | null>(null);
   const [resolving, setResolving] = useState(false);
   const [draftChoices, setDraftChoices] = useState<Array<{ kind: 'major' | 'omen' | 'relic'; id: string }> | null>(null);
   const [showDaily, setShowDaily] = useState(false);
-  const [showHelp, setShowHelp] = useState(false);
+  const [grimoireTab, setGrimoireTab] = useState<GrimoireTab>('deck');
   const [dewTick, setDewTick] = useState(0);
   const [shakeKey, setShakeKey] = useState(0);
   const [cascadeSteps, setCascadeSteps] = useState<CascadeStep[]>([]);
@@ -459,6 +463,18 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
     [run],
   );
 
+  /** Undo a mis-placed card: put it back in hand and clear any pending score. */
+  const handleRemovePlaced = useCallback(
+    (nodeId: number) => {
+      if (!run || resolving) return;
+      const next = removePlaced(run, nodeId);
+      if (!next) return;
+      setRun(next);
+      setBreakdown(null);
+    },
+    [resolving, run],
+  );
+
   const lit = litCount(sanctuary);
   const seasonZodiac = ZODIAC_BY_ID[seasonId];
 
@@ -476,7 +492,16 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
             {locale === 'en' ? 'VI' : 'EN'}
           </button>
           <button type="button" className="btn" onClick={() => setShowDaily(true)}>🔮 {ui(locale, 'daily')}</button>
-          <button type="button" className="btn" onClick={() => setView('grimoire')}>📖 {ui(locale, 'grimoire')}</button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setGrimoireTab('deck');
+              setView('grimoire');
+            }}
+          >
+            📖 {ui(locale, 'grimoire')}
+          </button>
           <button type="button" className="btn btn-primary" onClick={() => setView('duel')}>⚔️ {ui(locale, 'duel')}</button>
         </div>
       </header>
@@ -557,7 +582,10 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
               setDraftChoices(null);
             }}
             onNewRun={startRun}
-            onOpenHelp={() => setShowHelp(true)}
+            onOpenHelp={() => {
+              setGrimoireTab('howto');
+              setView('grimoire');
+            }}
             onSkip={skipCascade}
             onReroll={handleReroll}
             rerollCost={rerollCost}
@@ -565,6 +593,7 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
             onRunChange={handleRunChange}
             onResolve={handleResolve}
             onFlipPlaced={handleFlipPlaced}
+            onRemovePlaced={handleRemovePlaced}
           />
 
           <StoryBanner beat={storyBeat} locale={locale} onDismiss={dismissStory} />
@@ -580,8 +609,10 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
 
       {view === 'grimoire' && (
         <GrimoireView
+          key={grimoireTab}
           locale={locale}
           sanctuary={sanctuary}
+          initialTab={grimoireTab}
           onToggleZodiac={toggleDeckZodiac}
           onToggleMajor={toggleDeckMajor}
           onToggleOmen={toggleDeckOmen}
@@ -598,8 +629,6 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
         onClose={() => setShowDaily(false)}
         onDraw={handleDailyDraw}
       />
-
-      <HowToPlayModal open={showHelp} locale={locale} onClose={() => setShowHelp(false)} />
     </div>
   );
 }

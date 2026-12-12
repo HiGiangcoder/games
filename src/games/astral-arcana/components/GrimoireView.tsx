@@ -4,51 +4,82 @@ import { ZODIACS, ELEMENT_META } from '../data/zodiacs';
 import type { Locale, SanctuaryState } from '../engine/types';
 import { ConstellationMini } from './TarotCard';
 import { CodexView } from './CodexView';
+import { ManualPageView } from './ManualPage';
+import { MANUAL_PAGES } from '../data/manual';
 import { availableMajors } from '../engine/sanctuary';
 import { ui } from '../i18n';
+
+type GrimoireTab = 'deck' | 'howto' | 'goals' | 'features' | 'story' | 'codex';
 
 interface GrimoireViewProps {
   locale: Locale;
   sanctuary: SanctuaryState;
+  /** Lets the "?" button open straight onto the gameplay page. */
+  initialTab?: GrimoireTab;
   onToggleZodiac: (id: string) => void;
   onToggleMajor: (id: string) => void;
   onToggleOmen: (id: string) => void;
   onBack: () => void;
 }
 
-export function GrimoireView({ locale, sanctuary, onToggleZodiac, onToggleMajor, onToggleOmen, onBack }: GrimoireViewProps) {
+const TAB_ORDER: GrimoireTab[] = ['deck', 'howto', 'goals', 'features', 'story', 'codex'];
+
+export function GrimoireView({
+  locale,
+  sanctuary,
+  initialTab = 'deck',
+  onToggleZodiac,
+  onToggleMajor,
+  onToggleOmen,
+  onBack,
+}: GrimoireViewProps) {
   const unlockedMajors = new Set(availableMajors(sanctuary));
   const deckCount = 12 + sanctuary.deckMajors.length + sanctuary.deckOmens.length;
-  const [tab, setTab] = useState<'deck' | 'codex'>('deck');
+  const [tab, setTab] = useState<GrimoireTab>(initialTab);
+
+  const labelFor = (id: GrimoireTab): string => {
+    switch (id) {
+      case 'deck':
+        return `${ui(locale, 'deckTab')} · ${deckCount}/28`;
+      case 'howto':
+        return `❓ ${locale === 'vi' ? 'Hướng dẫn' : 'Guide'}`;
+      case 'goals':
+        return `🎯 ${locale === 'vi' ? 'Mục tiêu' : 'Goals'}`;
+      case 'features':
+        return `⚙ ${locale === 'vi' ? 'Chức năng' : 'Features'}`;
+      case 'story':
+        return `📜 ${locale === 'vi' ? 'Cốt truyện' : 'Story'}`;
+      case 'codex':
+        return `✦ ${ui(locale, 'codex')}`;
+    }
+  };
+
+  const manual = MANUAL_PAGES.find((page) => page.id === tab);
 
   return (
     <div className="aa-grimoire">
       <div className="aa-grimoire-head">
         <h3>📖 {locale === 'vi' ? 'Sổ Tay Grimoire' : 'Grimoire'}</h3>
-        <div className="aa-mode-tabs" role="tablist" aria-label="Grimoire sections">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'deck'}
-            className={`pill-btn ${tab === 'deck' ? 'active' : ''}`}
-            onClick={() => setTab('deck')}
-          >
-            {ui(locale, 'deckTab')} · {deckCount}/28
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'codex'}
-            className={`pill-btn ${tab === 'codex' ? 'active' : ''}`}
-            onClick={() => setTab('codex')}
-          >
-            ✦ {ui(locale, 'codex')}
-          </button>
+        <div className="aa-mode-tabs aa-grimoire-tabs" role="tablist" aria-label="Grimoire sections">
+          {TAB_ORDER.map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              className={`pill-btn ${tab === id ? 'active' : ''}`}
+              onClick={() => setTab(id)}
+            >
+              {labelFor(id)}
+            </button>
+          ))}
         </div>
         <button type="button" className="btn" onClick={onBack}>← {locale === 'vi' ? 'Vòm Trời' : 'Dome'}</button>
       </div>
 
-      {tab === 'codex' ? (
+      {manual ? (
+        <ManualPageView page={manual} locale={locale} />
+      ) : tab === 'codex' ? (
         <CodexView locale={locale} sanctuary={sanctuary} />
       ) : (
         <>

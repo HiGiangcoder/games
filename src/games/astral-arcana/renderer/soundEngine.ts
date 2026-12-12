@@ -2,6 +2,8 @@ import { getAudioSettings, playSfx } from '@/lib/audioAssets';
 
 const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
 
+let lastHoverAt = 0;
+
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 
@@ -113,6 +115,23 @@ export const astralSfx = {
   reroll() {
     [0, 1, 2, 3].forEach((i) => tone(PENTATONIC[7 - i], i * 0.04, 0.3, 'triangle', 0.1));
     playSfx('switch');
+  },
+  returnCard() {
+    playSfx('back');
+    tone(523.25, 0, 0.22, 'sine', 0.1);
+  },
+  /**
+   * Hover feedback. Uses the CC0 pack already shipped in `public/sounds/sfx`
+   * (`tick.ogg`) plus a very soft shimmer, throttled so sweeping across the hand
+   * does not machine-gun.
+   */
+  hoverCard() {
+    const now = performance.now();
+    if (now - lastHoverAt < 110) return;
+    lastHoverAt = now;
+    playSfx('tick');
+    tone(1567.98, 0.01, 0.12, 'sine', 0.028);
+    tone(2093.0, 0.03, 0.09, 'triangle', 0.018);
   },
   win() {
     playSfx('win');

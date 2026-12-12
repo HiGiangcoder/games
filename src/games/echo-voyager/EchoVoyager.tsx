@@ -46,6 +46,7 @@ import { SkyLoungeCanvas } from './renderer/SkyLoungeCanvas';
 import { playRadioTune, playStreakChord, playUiClick } from './renderer/soundEngine';
 import { disposeTts, warmUpVoices } from './engine/tts';
 import { releaseAllVoiceAudio } from './engine/audioBus';
+import { parseMatchParams } from '@/lib/multiplayer';
 import './EchoVoyager.css';
 
 const TABS: Array<{ id: GameMode; label: string; icon: string; hint: string }> = [
@@ -83,7 +84,10 @@ export default function EchoVoyager({
 }: GameComponentProps) {
   const [lounge, setLounge] = useState<LoungeState>(() => loadLounge());
   const loungeRef = useRef(lounge);
-  const [tab, setTab] = useState<GameMode>('lounge');
+  const [tab, setTab] = useState<GameMode>(() => {
+    const { matchId, mode } = parseMatchParams();
+    return matchId || mode === 'online' ? 'duel' : 'lounge';
+  });
   const [vaultOpen, setVaultOpen] = useState(false);
   const [warmupOpen, setWarmupOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);

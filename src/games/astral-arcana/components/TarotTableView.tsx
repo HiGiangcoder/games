@@ -17,6 +17,7 @@ import {
 import { t, ui } from '../i18n';
 import { TarotCard } from './TarotCard';
 import { ConstellationVfxCanvas } from '../renderer/ConstellationVfxCanvas';
+import { ConstellationHoverFx, type HoverAnchor } from '../renderer/ConstellationHoverFx';
 import { astralSfx } from '../renderer/soundEngine';
 
 interface TarotTableViewProps {
@@ -45,6 +46,8 @@ interface TarotTableViewProps {
   onRunChange: (run: RunState) => void;
   onResolve: () => void;
   onFlipPlaced: (nodeId: number) => void;
+  /** Take a card back off the board when it was placed by mistake. */
+  onRemovePlaced: (nodeId: number) => void;
 }
 
 /** Smoothly counts toward a target so the score ticks instead of jumping. */
@@ -101,12 +104,27 @@ export function TarotTableView({
   onRunChange,
   onResolve,
   onFlipPlaced,
+  onRemovePlaced,
 }: TarotTableViewProps) {
   const boardRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLDivElement | null>(null);
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
   const [dragUid, setDragUid] = useState<string | null>(null);
+  const [hoverAnchor, setHoverAnchor] = useState<HoverAnchor | null>(null);
   const [hoverNode, setHoverNode] = useState<number | null>(null);
   const [boardSize, setBoardSize] = useState({ w: 640, h: 380 });
+  // Side rails only fit on wide screens; narrow ones keep the bottom strip.
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 640px)');
+    const onChange = () => setIsNarrow(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     const el = boardRef.current;
@@ -250,8 +268,58 @@ export function TarotTableView({
   const voidState = voidCount === 0 ? 'purity' : voidCount >= 3 ? 'backlash' : 'safe';
   const objective = run.objective;
 
+  // The hand is split into two side rails so the board keeps the full height.
+  const half = Math.ceil(run.hand.length / 2);
+  const leftHand = run.hand.slice(0, half);
+  const rightHand = run.hand.slice(half);
+
+  const renderHandCard = (card: HandCard, index: number, total: number) => {
+    const mid = (total - 1) / 2;
+    const rotate = (index - mid) * 1.5;
+    const fanY = Math.abs(index - mid) * 1.5;
+    return (
+      <div
+        key={card.uid}
+        className="aa-hand-slot"
+        style={
+          {
+            '--fan-rot': `${rotate}deg`,
+            '--fan-y': `${fanY}px`,
+            zIndex: index,
+          } as React.CSSProperties
+        }
+        draggable={!resolving}
+        onDragStart={(e) => {
+          e.dataTransfer.setData('text/plain', card.uid);
+          handleDragStart(card);
+        }}
+        onDragEnd={() => setDragUid(null)}
+        onPointerEnter={(e) => {
+          if (resolving || draftChoices || finished) return;
+          const rect = tableRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          setHoverAnchor({ uid: card.uid, x: e.clientX - rect.left, y: e.clientY - rect.top, card });
+          astralSfx.hoverCard();
+        }}
+        onPointerLeave={() => setHoverAnchor((prev) => (prev?.uid === card.uid ? null : prev))}
+      >
+        <TarotCard
+          card={card}
+          locale={locale}
+          sanctuary={sanctuary}
+          selected={selectedUid === card.uid}
+          disabled={resolving}
+          flavor={loreFor(card)}
+          onSelect={(c) => setSelectedUid((prev) => (prev === c.uid ? null : c.uid))}
+          onFlip={handleFlipHand}
+          onDoubleTap={handleFlipHand}
+        />
+      </div>
+    );
+  };
+
   return (
-    <div className="aa-table">
+    <div className="aa-table" ref={tableRef}>
       <div className="aa-table-head">
         <span className="aa-table-head-title">
           {t(locale, spread.name)} <span className="aa-muted">· {t(locale, spread.subtitle)}</span>
@@ -299,6 +367,16 @@ export function TarotTableView({
           {run.relics.length > 0 && <span className="aa-relics-line">🏺 {run.relics.join(' · ')}</span>}
         </div>
       </div>
+
+      {/* Two side rails hold the hand so the board keeps the full height. */}
+      <div className="aa-play-body">
+        {!isNarrow && (
+          <div className="aa-hand aa-hand-rail" aria-label={ui(locale, 'hand')}>
+            <div className="aa-hand-inner">
+              {leftHand.map((c, i) => renderHandCard(c, i, leftHand.length))}
+            </div>
+          </div>
+        )}
 
       <div
         ref={boardRef}
@@ -370,16 +448,32 @@ export function TarotTableView({
               }}
             >
               {placed ? (
-                <TarotCard
-                  card={placed.card}
-                  locale={locale}
-                  sanctuary={sanctuary}
-                  selected={false}
-                  compact
-                  flavor={loreFor(placed.card)}
-                  onFlip={() => onFlipPlaced(node.id)}
-                  onDoubleTap={() => onFlipPlaced(node.id)}
-                />
+                <div className="aa-node-card">
+                  <TarotCard
+                    card={placed.card}
+                    locale={locale}
+                    sanctuary={sanctuary}
+                    selected={false}
+                    compact
+                    flavor={loreFor(placed.card)}
+                    onFlip={() => onFlipPlaced(node.id)}
+                    onDoubleTap={() => onFlipPlaced(node.id)}
+                  />
+                  <button
+                    type="button"
+                    className="aa-node-remove"
+                    aria-label={locale === 'vi' ? 'Gỡ lá về tay' : 'Return card to hand'}
+                    title={locale === 'vi' ? 'Gỡ lá về tay' : 'Return card to hand'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemovePlaced(node.id);
+                      astralSfx.returnCard();
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    ✕
+                  </button>
+                </div>
               ) : (
                 <div className="aa-node-empty-inner">
                   <span className="aa-node-icon">
@@ -400,6 +494,27 @@ export function TarotTableView({
           </div>
         )}
       </div>
+
+        {!isNarrow && (
+          <div
+            className={`aa-hand aa-hand-rail ${rightHand.length === 0 ? 'aa-hand-rail-empty' : ''}`}
+            aria-hidden={rightHand.length === 0}
+          >
+            <div className="aa-hand-inner">
+              {rightHand.map((c, i) => renderHandCard(c, i, rightHand.length))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {isNarrow && (
+        <div className="aa-hand" aria-label={ui(locale, 'hand')}>
+          <div className="aa-hand-inner">
+            {run.hand.map((c, i) => renderHandCard(c, i, run.hand.length))}
+            {run.hand.length === 0 && <p className="aa-muted">{ui(locale, 'noCards')}</p>}
+          </div>
+        </div>
+      )}
 
       {resolving && (
         <div
@@ -457,10 +572,9 @@ export function TarotTableView({
         </div>
       )}
 
-      {/* Bottom slot: draft / end-of-run panel / hand — always on screen, never scrolled to. */}
-      <div className="aa-hand" aria-label={ui(locale, 'hand')}>
-        <div className="aa-hand-inner">
-        {draftChoices ? (
+      {/* Bottom slot: draft, end-of-run panel or the action bar — always on screen. */}
+      {draftChoices ? (
+        <div className="aa-bottom-slot" role="dialog" aria-label={ui(locale, 'chooseDraft')}>
           <div className="aa-draft-row">
             {draftChoices.map((choice) => {
               const label =
@@ -488,84 +602,50 @@ export function TarotTableView({
               );
             })}
           </div>
-        ) : finished ? (
-          <div className="aa-finished-row" role="status">
-            <strong>
-              {finished.won
-                ? `${ui(locale, 'passed')} ✨ ${finished.score.toLocaleString()}`
-                : `${ui(locale, 'failed')} ✨ ${finished.score.toLocaleString()}`}
-            </strong>
-            <span className="aa-muted">
-              {locale === 'vi'
-                ? 'Tinh hoa đã bay về Vòm Trời.'
-                : 'Essence has flowed back to your Dome.'}
-            </span>
-            <button type="button" className="btn" onClick={onBackToSanctuary}>
-              {ui(locale, 'backToSanctuary')}
+        </div>
+      ) : finished ? (
+        <div className="aa-bottom-slot aa-finished-row" role="status">
+          <strong>
+            {finished.won
+              ? `${ui(locale, 'passed')} ✨ ${finished.score.toLocaleString()}`
+              : `${ui(locale, 'failed')} ✨ ${finished.score.toLocaleString()}`}
+          </strong>
+          <span className="aa-muted">
+            {locale === 'vi'
+              ? 'Tinh hoa đã bay về Vòm Trời.'
+              : 'Essence has flowed back to your Dome.'}
+          </span>
+          <button type="button" className="btn" onClick={onBackToSanctuary}>
+            {ui(locale, 'backToSanctuary')}
+          </button>
+          <button type="button" className="btn btn-primary" onClick={onNewRun}>
+            {ui(locale, 'newRun')}
+          </button>
+        </div>
+      ) : (
+        <div className="aa-table-actions">
+          <div className="aa-action-buttons">
+            <button type="button" className="btn aa-help-btn" onClick={onOpenHelp} aria-label={ui(locale, 'howToPlay')}>
+              ?
             </button>
-            <button type="button" className="btn btn-primary" onClick={onNewRun}>
-              {ui(locale, 'newRun')}
+            <button
+              type="button"
+              className="btn aa-reroll-btn"
+              disabled={!canReroll}
+              onClick={onReroll}
+              title={`${ui(locale, 'rerollCost')}: ${run.freeRerolls > 0 ? ui(locale, 'rerollFree') : `${rerollCost} ✨`}`}
+            >
+              ↻ {ui(locale, 'reroll')}
+              <small>{run.freeRerolls > 0 ? ` (${run.freeRerolls}FREE)` : ` (-${rerollCost} ✨)`}</small>
+            </button>
+            <button type="button" className="btn aa-resolve-btn" disabled={!canResolve} onClick={onResolve}>
+              ✨ {ui(locale, 'resolve')} ({remainingTurns})
             </button>
           </div>
-        ) : (
-          run.hand.map((card, index) => {
-            const rotate = (index - (run.hand.length - 1) / 2) * 1.5;
-            return (
-              <div
-                key={card.uid}
-                className="aa-hand-slot"
-                style={{
-                  transform: `rotate(${rotate}deg) translateY(${Math.abs(index - (run.hand.length - 1) / 2) * 1.5}px)`,
-                  zIndex: index,
-                }}
-                draggable={!resolving}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('text/plain', card.uid);
-                  handleDragStart(card);
-                }}
-                onDragEnd={() => setDragUid(null)}
-              >
-                <TarotCard
-                  card={card}
-                  locale={locale}
-                  sanctuary={sanctuary}
-                  selected={selectedUid === card.uid}
-                  disabled={resolving}
-                  flavor={loreFor(card)}
-                  onSelect={(c) => setSelectedUid((prev) => (prev === c.uid ? null : c.uid))}
-                  onFlip={handleFlipHand}
-                  onDoubleTap={handleFlipHand}
-                />
-              </div>
-            );
-          })
-        )}
-        {!draftChoices && !finished && run.hand.length === 0 && (
-          <p className="aa-muted">{ui(locale, 'noCards')}</p>
-        )}
         </div>
-      </div>
+      )}
 
-      <div className="aa-table-actions">
-        <div className="aa-action-buttons">
-          <button type="button" className="btn aa-help-btn" onClick={onOpenHelp} aria-label={ui(locale, 'howToPlay')}>
-            ?
-          </button>
-          <button
-            type="button"
-            className="btn aa-reroll-btn"
-            disabled={!canReroll}
-            onClick={onReroll}
-            title={`${ui(locale, 'rerollCost')}: ${run.freeRerolls > 0 ? ui(locale, 'rerollFree') : `${rerollCost} ✨`}`}
-          >
-            ↻ {ui(locale, 'reroll')}
-            <small>{run.freeRerolls > 0 ? ` (${run.freeRerolls}FREE)` : ` (-${rerollCost} ✨)`}</small>
-          </button>
-          <button type="button" className="btn aa-resolve-btn" disabled={!canResolve} onClick={onResolve}>
-            ✨ {ui(locale, 'resolve')} ({remainingTurns})
-          </button>
-        </div>
-      </div>
+      <ConstellationHoverFx anchor={hoverAnchor} />
     </div>
   );
 }

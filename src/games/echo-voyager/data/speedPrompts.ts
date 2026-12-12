@@ -73,6 +73,33 @@ const QUICK: SpeedPrompt[] = [
     minWords: 4,
     example: 'I listen to quiet lo-fi piano while I work.',
   },
+  {
+    id: 'quick-yesterday',
+    type: 'quick',
+    prompt: 'What made you smile yesterday?',
+    promptTranslation: 'Điều gì khiến bạn mỉm cười hôm qua?',
+    keywords: ['friend', 'message', 'joke', 'coffee', 'dog', 'cat', 'song', 'sun', 'meal', 'call'],
+    minWords: 4,
+    example: 'A voice message from my sister made me smile yesterday.',
+  },
+  {
+    id: 'quick-neighbourhood',
+    type: 'quick',
+    prompt: 'Describe your neighbourhood in three words.',
+    promptTranslation: 'Mô tả khu bạn sống bằng ba từ.',
+    keywords: ['quiet', 'busy', 'green', 'noisy', 'friendly', 'safe', 'crowded', 'calm', 'old', 'lively'],
+    minWords: 3,
+    example: 'Quiet, green and full of friendly dogs.',
+  },
+  {
+    id: 'quick-phone',
+    type: 'quick',
+    prompt: 'Which app do you open first every morning?',
+    promptTranslation: 'Sáng nào bạn cũng mở ứng dụng nào đầu tiên?',
+    keywords: ['messages', 'mail', 'news', 'music', 'weather', 'calendar', 'instagram', 'alarm', 'chat'],
+    minWords: 4,
+    example: 'I always open the weather app before I get out of bed.',
+  },
 ];
 
 const OPPOSITE: SpeedPrompt[] = [
@@ -156,6 +183,26 @@ const OPPOSITE: SpeedPrompt[] = [
     minWords: 3,
     example: 'The train is moving incredibly slowly.',
   },
+  {
+    id: 'opposite-new',
+    type: 'opposite',
+    prompt: 'This laptop is brand new and lightning fast.',
+    promptTranslation: 'Cái laptop này mới toanh và nhanh như chớp.',
+    target: 'This laptop is really old and painfully slow.',
+    keywords: ['old', 'slow'],
+    minWords: 3,
+    example: 'This laptop is really old and painfully slow.',
+  },
+  {
+    id: 'opposite-easygoing',
+    type: 'opposite',
+    prompt: 'My manager is extremely easygoing about deadlines.',
+    promptTranslation: 'Quản lý của mình cực kỳ dễ tính về hạn chót.',
+    target: 'My manager is extremely strict about deadlines.',
+    keywords: ['strict', 'tough'],
+    minWords: 3,
+    example: 'My manager is extremely strict about deadlines.',
+  },
 ];
 
 const FINISH: SpeedPrompt[] = [
@@ -231,6 +278,24 @@ const FINISH: SpeedPrompt[] = [
     minWords: 5,
     example: 'A good friend is someone who listens without judging you.',
   },
+  {
+    id: 'finish-morning',
+    type: 'finish',
+    prompt: 'The best part of my morning is...',
+    promptTranslation: 'Phần hay nhất buổi sáng của mình là...',
+    keywords: ['coffee', 'quiet', 'walk', 'music', 'breakfast', 'sun', 'stretch', 'shower', 'read'],
+    minWords: 4,
+    example: 'The best part of my morning is the first quiet cup of coffee.',
+  },
+  {
+    id: 'finish-advice',
+    type: 'finish',
+    prompt: 'If I could change one thing about my city, I would...',
+    promptTranslation: 'Nếu được thay đổi một điều ở thành phố mình, mình sẽ...',
+    keywords: ['traffic', 'park', 'buses', 'noise', 'trees', 'bikes', 'market', 'light', 'air'],
+    minWords: 5,
+    example: 'If I could change one thing about my city, I would add more parks.',
+  },
 ];
 
 const TONGUE: SpeedPrompt[] = [
@@ -282,6 +347,16 @@ const TONGUE: SpeedPrompt[] = [
     promptTranslation: 'New York độc đáo, bạn biết bạn cần New York độc đáo.',
     target: 'Unique New York, you know you need unique New York.',
     keywords: ['unique', 'york'],
+    minWords: 8,
+    bonus: true,
+  },
+  {
+    id: 'speed-tt-butter',
+    type: 'tongue',
+    prompt: 'Betty Botter bought some butter, but the butter was bitter.',
+    promptTranslation: 'Betty Botter mua bơ, nhưng bơ bị đắng.',
+    target: 'Betty Botter bought some butter, but the butter was bitter.',
+    keywords: ['betty', 'butter', 'bitter'],
     minWords: 8,
     bonus: true,
   },

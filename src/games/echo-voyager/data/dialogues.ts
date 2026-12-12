@@ -4,6 +4,7 @@ import type {
   DialogueScenario,
   DialogueTurn,
 } from '../engine/types';
+import { EXTRA_DIALOGUE_EPISODES } from './dialogues-extra';
 
 type BranchTone = DialogueBranch['tone'] | 'honest' | 'modest';
 
@@ -24,6 +25,11 @@ function branch(
 
 function turn(npc: string, npcTranslation: string, ...branches: DialogueBranch[]): DialogueTurn {
   return { npc, npcTranslation, branches };
+}
+
+/** Append the follow-up episodes that live in `dialogues-extra.ts`. */
+function withExtra(base: DialogueEpisode[], scenarioId: string): DialogueEpisode[] {
+  return [...base, ...EXTRA_DIALOGUE_EPISODES.filter((episode) => episode.scenarioId === scenarioId)];
 }
 
 function episode(
@@ -788,7 +794,7 @@ export const DIALOGUE_SCENARIOS: DialogueScenario[] = [
     cityId: 'london',
     icon: '☕',
     description: 'Warm, low-pressure everyday English with the people around your local cafe.',
-    episodes: cafeEpisodes,
+    episodes: withExtra(cafeEpisodes, 'cafe'),
   },
   {
     id: 'travel',
@@ -798,7 +804,7 @@ export const DIALOGUE_SCENARIOS: DialogueScenario[] = [
     cityId: 'sydney',
     icon: '✈️',
     description: 'Handle real travel surprises with calm, useful sentences.',
-    episodes: travelEpisodes,
+    episodes: withExtra(travelEpisodes, 'travel'),
   },
   {
     id: 'small-talk',
@@ -808,7 +814,7 @@ export const DIALOGUE_SCENARIOS: DialogueScenario[] = [
     cityId: 'new-york',
     icon: '💬',
     description: 'Keep a conversation alive without translating in your head.',
-    episodes: smallTalkEpisodes,
+    episodes: withExtra(smallTalkEpisodes, 'small-talk'),
   },
   {
     id: 'work',
@@ -818,7 +824,7 @@ export const DIALOGUE_SCENARIOS: DialogueScenario[] = [
     cityId: 'san-francisco',
     icon: '💼',
     description: 'Explain your work clearly and negotiate like a calm professional.',
-    episodes: workEpisodes,
+    episodes: withExtra(workEpisodes, 'work'),
   },
   {
     id: 'debate',
@@ -828,7 +834,7 @@ export const DIALOGUE_SCENARIOS: DialogueScenario[] = [
     cityId: 'tokyo',
     icon: '🎬',
     description: 'Disagree politely, defend a take, and keep the friendship.',
-    episodes: debateEpisodes,
+    episodes: withExtra(debateEpisodes, 'debate'),
   },
   {
     id: 'crisis',
@@ -838,7 +844,7 @@ export const DIALOGUE_SCENARIOS: DialogueScenario[] = [
     cityId: 'dublin',
     icon: '🔥',
     description: 'Stay composed, take responsibility and propose the next move.',
-    episodes: crisisEpisodes,
+    episodes: withExtra(crisisEpisodes, 'crisis'),
   },
 ];
 
