@@ -1,0 +1,85 @@
+import { getAudioSettings, playSfx } from '@/lib/audioAssets';
+
+const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+
+let ctx: AudioContext | null = null;
+let master: GainNode | null = null;
+
+function ensureContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AC) return null;
+  if (!ctx) {
+    ctx = new AC();
+    master = ctx.createGain();
+    master.gain.value = getAudioSettings().sfxVolume * 0.5;
+    master.connect(ctx.destination);
+  }
+  if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+  return ctx;
+}
+
+export function disposeAstralAudio(): void {
+  if (ctx) {
+    void ctx.close().catch(() => undefined);
+    ctx = null;
+    master = null;
+  }
+}
+
+function tone(freq: number, startOffset: number, duration: number, type: OscillatorType, peak = 0.16) {
+  const audio = ensureContext();
+  if (!audio || !master) return;
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  const t0 = audio.currentTime + startOffset;
+  osc.type = type;
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0, t0);
+  gain.gain.linearRampToValueAtTime(peak, t0 + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+  osc.connect(gain).connect(master);
+  osc.start(t0);
+  osc.stop(t0 + duration + 0.05);
+}
+
+export const astralSfx = {
+  draw() {
+    playSfx('select');
+  },
+  flip(reversed: boolean) {
+    if (reversed) {
+      tone(392, 0, 0.28, 'triangle', 0.12);
+      tone(311.13, 0.08, 0.34, 'triangle', 0.1);
+    } else {
+      tone(523.25, 0, 0.24, 'triangle', 0.12);
+      tone(659.25, 0.07, 0.3, 'triangle', 0.1);
+    }
+    playSfx('rotate');
+  },
+  place() {
+    playSfx('drop');
+    tone(880, 0, 0.18, 'sine', 0.08);
+  },
+  error() {
+    playSfx('error');
+  },
+  comboStep(step: number) {
+    const freq = PENTATONIC[Math.min(step, PENTATONIC.length - 1)];
+    tone(freq, 0, 0.5, 'sine', 0.16);
+    tone(freq * 2, 0.02, 0.35, 'triangle', 0.06);
+  },
+  eclipse() {
+    tone(261.63, 0, 1.2, 'sine', 0.16);
+    tone(392, 0.1, 1.1, 'sine', 0.12);
+    tone(523.25, 0.2, 1.4, 'triangle', 0.1);
+    playSfx('bong');
+  },
+  resolveGood() {
+    playSfx('collect');
+  },
+  win() {
+    playSfx('win');
+    [0, 1, 2, 3].forEach((i) => tone(PENTATONIC[i + 2], i * 0.09, 0.6, 'sine', 0.12));
+  },
+};

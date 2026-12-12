@@ -1,0 +1,485 @@
+import { ZODIAC_BY_ID, ZODIACS, ELEMENT_META } from '../data/zodiacs';
+import { RELIC_BY_ID, MAJOR_BY_ID } from '../data/majorArcana';
+import type {
+  AspectHit,
+  BossDef,
+  ElementId,
+  HandCard,
+  PlacedCard,
+  ResolveBreakdown,
+  SpreadDef,
+} from './types';
+
+export interface ResolveContext {
+  spread: SpreadDef;
+  placed: PlacedCard[];
+  relics: string[];
+  boss: BossDef | null;
+  roundIndex: number;
+  roundsSurvived: number;
+  seasonElement: ElementId | null;
+  moonPhaseBonus: boolean;
+  dailyBlessingElement: ElementId | null;
+  zodiacTiers: Record<string, number>;
+}
+
+function zodiacOf(card: HandCard) {
+  return card.zodiacId ? ZODIAC_BY_ID[card.zodiacId] : undefined;
+}
+
+function effectiveElement(card: HandCard, placed: PlacedCard[]): ElementId | null {
+  const zodiac = zodiacOf(card);
+  if (!zodiac) return null;
+  if (card.zodiacId === 'pisces' && card.face === 'reversed') return null; // wildcard resolved later
+  void placed;
+  return zodiac.element;
+}
+
+function isAdjacentZodiac(a: string, b: string): boolean {
+  const za = ZODIAC_BY_ID[a];
+  const zb = ZODIAC_BY_ID[b];
+  if (!za || !zb) return false;
+  const diff = Math.abs(za.order - zb.order);
+  return diff === 1 || diff === 11;
+}
+
+function areOpposite(a: string, b: string): boolean {
+  const za = ZODIAC_BY_ID[a];
+  const zb = ZODIAC_BY_ID[b];
+  if (!za || !zb) return false;
+  return Math.abs(za.order - zb.order) === 6;
+}
+
+function edgeSet(spread: SpreadDef): Set<string> {
+  const set = new Set<string>();
+  for (const [a, b] of spread.edges) {
+    set.add(`${a}-${b}`);
+    set.add(`${b}-${a}`);
+  }
+  return set;
+}
+
+function neighboursOf(nodeId: number, edges: Set<string>): number[] {
+  const out: number[] = [];
+  for (const key of edges) {
+    const [a, b] = key.split('-').map(Number);
+    if (a === nodeId) out.push(b);
+  }
+  return out;
+}
+
+export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
+  const { spread, placed, relics, boss } = ctx;
+  const edges = edgeSet(spread);
+  const byNode = new Map<number, PlacedCard>(placed.map((p) => [p.nodeId, p]));
+  const lines: ResolveBreakdown['lines'] = [];
+  const aspects: AspectHit[] = [];
+
+  const hasRelic = (id: string) => relics.includes(id);
+  const bossNullified = hasRelic('void-cradle') && boss ? (boss.scoreMultiplier - 1) / 2 + 1 : boss?.scoreMultiplier ?? 1;
+
+  // --- Pisces reversed wildcard: choose element that completes a trine/grand cross if possible.
+  let wildcardElement: ElementId | null = null;
+  const present = new Set<ElementId>();
+  const counts = new Map<ElementId, number>();
+  for (const p of placed) {
+    const el = effectiveElement(p.card, placed);
+    if (el) {
+      present.add(el);
+      counts.set(el, (counts.get(el) ?? 0) + 1);
+    }
+  }
+  const piscesReversed = placed.some((p) => p.card.zodiacId === 'pisces' && p.card.face === 'reversed');
+  if (piscesReversed) {
+    const elements: ElementId[] = ['fire', 'earth', 'air', 'water'];
+    let best: ElementId | null = null;
+    let bestScore = -1;
+    for (const el of elements) {
+      const c = (counts.get(el) ?? 0) + 1;
+      let score = c >= 3 ? 10 : 0;
+      if (present.size + (counts.has(el) ? 0 : 1) === 4) score += 8;
+      score += c;
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    wildcardElement = best;
+  }
+
+  const elementOf = (card: HandCard): ElementId | null => {
+    if (card.zodiacId === 'pisces' && card.face === 'reversed') return wildcardElement;
+    return effectiveElement(card, placed);
+  };
+
+  // Leo/Aquarius global link helpers
+  const leoNode = placed.find((p) => p.card.zodiacId === 'leo')?.nodeId ?? null;
+  const aquariusNode = placed.find((p) => p.card.zodiacId === 'aquarius' && p.card.face === 'upright')?.nodeId ?? null;
+  const isLinked = (a: number, b: number): boolean => {
+    if (edges.has(`${a}-${b}`)) return true;
+    if (aquariusNode !== null) {
+      const ca = byNode.get(a)?.card;
+      const cb = byNode.get(b)?.card;
+      if (ca && elementOf(ca) === 'air' && (a === aquariusNode || b === aquariusNode)) return true;
+      if (cb && elementOf(cb) === 'air' && (a === aquariusNode || b === aquariusNode)) return true;
+    }
+    return false;
+  };
+
+  let baseSum = 0;
+  let bonusSum = 0;
+  const perCardBonus = new Map<number, number>();
+
+  const addLine = (en: string, vi: string, value: number) => {
+    if (value !== 0) lines.push({ label: { en, vi }, value });
+  };
+
+  // --- Aries pioneer momentum (first placed upright/reversed bonus handled below)
+  const sortedByPlacement = [...placed].sort((a, b) => a.nodeId - b.nodeId);
+  const firstPlaced = sortedByPlacement[0];
+
+  for (const placedCard of placed) {
+    const { card, nodeId } = placedCard;
+    const zodiac = zodiacOf(card);
+    const node = spread.nodes.find((n) => n.id === nodeId);
+    let score = 0;
+
+    if (zodiac) {
+      score += zodiac.baseStarlight;
+      const tier = ctx.zodiacTiers[zodiac.id] ?? 0;
+      if (tier >= 2) score += Math.round(zodiac.baseStarlight * 0.25);
+      if (tier >= 5) score += 40;
+      if (ctx.seasonElement === zodiac.element) score += Math.round(zodiac.baseStarlight * 0.25);
+
+      // Covenant node +50%
+      if (node?.covenant && elementOf(card) === node.covenant) {
+        score += Math.round(zodiac.baseStarlight * 0.5);
+      }
+      // Prism centre doubles leyline-ish bonus approximated as +50% of card
+      if (node?.prism) score += Math.round(zodiac.baseStarlight * 0.5);
+      // Eclipse node strengthens reversed
+      if (node?.eclipse && card.face === 'reversed') score += 90;
+
+      if (ctx.dailyBlessingElement && elementOf(card) === ctx.dailyBlessingElement) {
+        score += Math.round(zodiac.baseStarlight * 0.3);
+      }
+
+      // Per-zodiac face effects (simplified but faithful to GDD table)
+      let bonus = 0;
+      const linkedNeighbours = neighboursOf(nodeId, edges)
+        .map((n) => byNode.get(n))
+        .filter((p): p is PlacedCard => Boolean(p));
+
+      switch (zodiac.id) {
+        case 'aries': {
+          if (firstPlaced && firstPlaced.nodeId === nodeId) {
+            bonus += card.face === 'upright' ? 120 : Math.round(zodiac.baseStarlight * 1.2);
+          }
+          if (card.face === 'upright') {
+            const laterFire = placed.filter(
+              (p) => p.nodeId > nodeId && elementOf(p.card) === 'fire',
+            ).length;
+            bonus += laterFire * 22;
+          }
+          break;
+        }
+        case 'taurus': {
+          if (card.face === 'upright') bonus += 80 * Math.max(0, ctx.roundsSurvived);
+          else {
+            const neighbourBase = linkedNeighbours.reduce((sum, p) => sum + (zodiacOf(p.card)?.baseStarlight ?? 60), 0);
+            bonus += Math.round(neighbourBase * 0.25);
+          }
+          break;
+        }
+        case 'gemini': {
+          if (card.face === 'upright') {
+            const left = [...placed].filter((p) => p.nodeId < nodeId).sort((x, y) => y.nodeId - x.nodeId)[0];
+            if (left) bonus += Math.round((zodiacOf(left.card)?.baseStarlight ?? 0) * 0.4);
+          } else {
+            bonus += 60;
+          }
+          break;
+        }
+        case 'cancer': {
+          if (card.face === 'upright') {
+            const uprightCount = placed.filter((p) => p.card.face === 'upright').length;
+            bonus += uprightCount * 50;
+          } else {
+            bonus += 50;
+          }
+          break;
+        }
+        case 'leo': {
+          if (card.face === 'upright') {
+            const linkedCount = placed.filter((p) => p.nodeId !== nodeId && isLinked(nodeId, p.nodeId)).length;
+            const centreBonus = nodeId === 2 || node?.label.en === 'Core' || node?.label.en === 'Heart';
+            bonus += linkedCount * 45 * (centreBonus ? 2 : 1);
+          } else {
+            const nonFireBase = placed
+              .filter((p) => elementOf(p.card) !== 'fire')
+              .reduce((sum, p) => sum + (zodiacOf(p.card)?.baseStarlight ?? 0), 0);
+            bonus += Math.round(nonFireBase * 0.4);
+          }
+          break;
+        }
+        case 'virgo': {
+          if (card.face === 'upright') bonus += linkedNeighbours.length * 60;
+          else {
+            const hasAdjacentSameElement = placed.some((p) => {
+              if (p.nodeId === nodeId) return false;
+              return isLinked(nodeId, p.nodeId) && elementOf(p.card) === elementOf(placedCard.card);
+            });
+            if (!hasAdjacentSameElement) bonus += 110;
+          }
+          break;
+        }
+        case 'libra': {
+          if (card.face === 'upright') {
+            const linkedScores = linkedNeighbours.map((p) => zodiacOf(p.card)?.baseStarlight ?? 0);
+            if (linkedScores.length > 0) bonus += Math.max(0, (Math.max(...linkedScores) - zodiac.baseStarlight)) ;
+          }
+          break;
+        }
+        case 'scorpius': {
+          if (card.face === 'reversed') {
+            const curses = (boss ? 1 : 0) + spread.nodes.filter((n) => n.sealed && byNode.get(n.id)?.card.face === 'reversed').length;
+            bonus += curses * 80;
+          }
+          break;
+        }
+        case 'sagittarius': {
+          if (card.face === 'reversed') bonus += 270;
+          else bonus += 60;
+          break;
+        }
+        case 'capricorn': {
+          if (card.face === 'upright') bonus += 45 * Math.max(0, ctx.roundsSurvived);
+          break;
+        }
+        case 'aquarius': {
+          bonus += card.face === 'reversed' ? 90 : 40;
+          break;
+        }
+        case 'pisces': {
+          bonus += card.face === 'upright' ? 70 : 85;
+          break;
+        }
+        default:
+          break;
+      }
+      // The face effect is reported as synergy bonus (not folded into base), so the
+      // GDD formula `(base + bonus) × aspect × relic × boss` counts it exactly once.
+      perCardBonus.set(nodeId, bonus);
+      void leoNode;
+    } else if (card.kind === 'major' && card.majorId) {
+      const major = MAJOR_BY_ID[card.majorId];
+      score += major?.power ?? 100;
+    } else {
+      score += 40;
+    }
+
+    baseSum += score;
+    bonusSum += perCardBonus.get(nodeId) ?? 0;
+  }
+
+  // Major arcana board-wide bonuses (simplified instant effects)
+  const majorBonusLines: Array<{ en: string; vi: string; value: number }> = [];
+  for (const p of placed) {
+    if (p.card.kind !== 'major' || !p.card.majorId) continue;
+    const id = p.card.majorId;
+    if (id === 'empress') bonusSum += placed.filter((x) => elementOf(x.card) === 'earth').length * 80;
+    if (id === 'strength') bonusSum += placed.filter((x) => elementOf(x.card) === 'fire').length * 100;
+    if (id === 'emperor') bonusSum += 120;
+    if (id === 'hierophant') bonusSum += placed.filter((x) => x.card.face === 'reversed').length * 60;
+    if (id === 'chariot') bonusSum += 140;
+    if (id === 'fool') bonusSum += 90;
+    majorBonusLines.push({ en: MAJOR_BY_ID[id]?.nameEn ?? id, vi: MAJOR_BY_ID[id]?.nameVi ?? id, value: MAJOR_BY_ID[id]?.power ?? 0 });
+  }
+  for (const line of majorBonusLines) addLine(line.en, line.vi, Math.min(line.value, bonusSum));
+
+  // --- Aspects ---
+  let aspectMultiplierSum = 0;
+
+  // Conjunction: linked pair same element or adjacent zodiac order
+  let conjunctionCount = 0;
+  for (const [a, b] of spread.edges) {
+    const pa = byNode.get(a);
+    const pb = byNode.get(b);
+    if (!pa || !pb || !pa.card.zodiacId || !pb.card.zodiacId) continue;
+    const sameElement = elementOf(pa.card) !== null && elementOf(pa.card) === elementOf(pb.card);
+    const adjacent = isAdjacentZodiac(pa.card.zodiacId, pb.card.zodiacId);
+    if (sameElement || adjacent) conjunctionCount++;
+  }
+  if (conjunctionCount > 0) {
+    const retriggerBonus = hasRelic('gilded-compass') ? conjunctionCount * 70 : conjunctionCount * 45;
+    bonusSum += retriggerBonus;
+    aspectMultiplierSum += 0.25 * Math.min(2, conjunctionCount);
+    aspects.push({
+      kind: 'conjunction',
+      title: { en: 'Conjunction', vi: 'Hợp Tinh' },
+      detail: { en: `${conjunctionCount} linked resonance pair(s) retrigger.`, vi: `${conjunctionCount} cặp cộng hưởng nối dây được kích hoạt lại.` },
+      multiplier: 0.25 * Math.min(2, conjunctionCount),
+      nodes: placed.map((p) => p.nodeId),
+    });
+    addLine('Conjunction retrigger', 'Hợp Tinh kích hoạt lại', retriggerBonus);
+  }
+
+  // Grand Trine: >=3 of same element
+  let trineElement: ElementId | null = null;
+  let trineMultiplier = 0;
+  for (const el of ['fire', 'earth', 'air', 'water'] as ElementId[]) {
+    const count = placed.filter((p) => elementOf(p.card) === el).length;
+    if (count >= 3) {
+      trineElement = el;
+      trineMultiplier = 3.0;
+      break;
+    }
+  }
+  if (trineElement) {
+    aspectMultiplierSum += trineMultiplier - 1;
+    aspects.push({
+      kind: 'trine',
+      title: { en: 'Grand Trine', vi: 'Tam Hợp' },
+      detail: {
+        en: `Three ${ELEMENT_META[trineElement].labelEn} signs resonate ×3.0.`,
+        vi: `Ba cung ${ELEMENT_META[trineElement].labelVi} cộng hưởng ×3.0.`,
+      },
+      multiplier: trineMultiplier,
+      nodes: placed.filter((p) => elementOf(p.card) === trineElement).map((p) => p.nodeId),
+    });
+    addLine('Grand Trine ×3.0', 'Tam Hợp ×3.0', 0);
+  }
+
+  // Perfect Eclipse: opposite pair on opposite nodes, one upright + one reversed
+  let eclipseHit = false;
+  for (const [a, b] of spread.oppositePairs) {
+    const pa = byNode.get(a);
+    const pb = byNode.get(b);
+    if (!pa || !pb || !pa.card.zodiacId || !pb.card.zodiacId) continue;
+    if (!areOpposite(pa.card.zodiacId, pb.card.zodiacId)) continue;
+    if (pa.card.face === pb.card.face) continue;
+    eclipseHit = true;
+    aspects.push({
+      kind: 'eclipse',
+      title: { en: 'Perfect Eclipse', vi: 'Nguyệt Thực Đối Xung' },
+      detail: { en: 'Opposite signs, one upright and one reversed, eclipse ×4.0.', vi: 'Hai cung đối xứng, một Xuôi một Ngược tạo Nguyệt Thực ×4.0.' },
+      multiplier: 4.0,
+      nodes: [a, b],
+    });
+    break;
+  }
+  if (eclipseHit) {
+    aspectMultiplierSum += 3.0;
+    addLine('Perfect Eclipse ×4.0', 'Nguyệt Thực Đối Xung ×4.0', 0);
+  }
+
+  // Libra reversed broken scale
+  const libraReversed = placed.some((p) => p.card.zodiacId === 'libra' && p.card.face === 'reversed');
+  const uprightCount = placed.filter((p) => p.card.face === 'upright').length;
+  const reversedCount = placed.filter((p) => p.card.face === 'reversed').length;
+  if (libraReversed && uprightCount === reversedCount && placed.length >= 4) {
+    aspectMultiplierSum += 1.5;
+    aspects.push({
+      kind: 'eclipse',
+      title: { en: 'Broken Scale', vi: 'Phá Vỡ Cán Cân' },
+      detail: { en: 'Upright and reversed are perfectly balanced ×2.5.', vi: 'Xuôi và Ngược cân bằng tuyệt đối ×2.5.' },
+      multiplier: 2.5,
+      nodes: placed.filter((p) => p.card.zodiacId === 'libra').map((p) => p.nodeId),
+    });
+  }
+
+  // Modality Triad: linked triple with all 3 modalities (approx: any 3 placed covering all modalities)
+  const modalities = new Set(placed.map((p) => (p.card.zodiacId ? ZODIAC_BY_ID[p.card.zodiacId]?.modality : null)).filter(Boolean));
+  let triadHit = false;
+  if (modalities.size === 3 && placed.length >= 3) {
+    // require at least one linked chain of 3: check path existence roughly via edges among placed
+    for (const p of placed) {
+      const neighbours = neighboursOf(p.nodeId, edges).filter((n) => byNode.has(n));
+      if (neighbours.length >= 2) {
+        const mods = new Set([p, ...neighbours.map((n) => byNode.get(n)!).filter(Boolean)].map((x) => ZODIAC_BY_ID[x.card.zodiacId ?? '']?.modality).filter(Boolean));
+        if (mods.size === 3) {
+          triadHit = true;
+          aspects.push({
+            kind: 'triad',
+            title: { en: 'Modality Triad', vi: 'Tam Giác Khởi–Cố–Biến' },
+            detail: { en: 'Cardinal + Fixed + Mutable linked: gain an Echo placement.', vi: 'Khởi + Cố + Biến nối nhau: nhận thêm 1 lượt đặt Echo.' },
+            multiplier: 1.35,
+            nodes: [p.nodeId, ...neighbours],
+          });
+          break;
+        }
+      }
+    }
+  }
+  if (triadHit) aspectMultiplierSum += 0.35;
+
+  // Grand Cross: all 4 elements present
+  const grandCross = present.size === 4 || (present.size === 3 && wildcardElement !== null && !present.has(wildcardElement));
+  if (grandCross) {
+    aspectMultiplierSum += 1.5;
+    aspects.push({
+      kind: 'grandCross',
+      title: { en: 'Grand Cross', vi: 'Đại Thập Tự' },
+      detail: { en: 'All four elements resonate ×2.5 and curses are cleansed.', vi: 'Đủ 4 nguyên tố cộng hưởng ×2.5 và hoá giải lời nguyền.' },
+      multiplier: 2.5,
+      nodes: placed.map((p) => p.nodeId),
+    });
+  }
+
+  // Scorpius upright reduces goal pressure -> treated as +12% bonus
+  const scorpiusUp = placed.some((p) => p.card.zodiacId === 'scorpius' && p.card.face === 'upright');
+  if (scorpiusUp) bonusSum += Math.round(baseSum * 0.12);
+
+  // Relics product
+  let relicMultiplier = 1;
+  for (const relicId of relics) {
+    const relic = RELIC_BY_ID[relicId];
+    if (relic) relicMultiplier *= relic.multiplier;
+  }
+
+  const bossMultiplier = boss ? bossNullified : 1;
+  const aspectFactor = 1 + aspectMultiplierSum;
+  const total = Math.max(0, Math.round((baseSum + bonusSum) * aspectFactor * relicMultiplier * bossMultiplier));
+
+  addLine('Base Starlight', 'Ánh Sao gốc', baseSum);
+  if (bonusSum !== 0) addLine('Synergy bonus', 'Bonus cộng hưởng', bonusSum);
+  if (aspectFactor !== 1) addLine(`Aspects ×${aspectFactor.toFixed(2)}`, `Góc chiếu ×${aspectFactor.toFixed(2)}`, 0);
+  if (relicMultiplier !== 1) addLine(`Relics ×${relicMultiplier.toFixed(2)}`, `Thánh Vật ×${relicMultiplier.toFixed(2)}`, 0);
+  if (bossMultiplier !== 1) addLine(`Boss ×${bossMultiplier.toFixed(2)}`, `Boss ×${bossMultiplier.toFixed(2)}`, 0);
+
+  const essenceEarned: Partial<Record<ElementId, number>> = {};
+  for (const p of placed) {
+    const el = elementOf(p.card);
+    if (el) essenceEarned[el] = (essenceEarned[el] ?? 0) + 1;
+  }
+  if (trineElement) essenceEarned[trineElement] = (essenceEarned[trineElement] ?? 0) + 2;
+  if (ctx.seasonElement && essenceEarned[ctx.seasonElement]) {
+    essenceEarned[ctx.seasonElement] = Math.ceil((essenceEarned[ctx.seasonElement] ?? 0) * 1.25);
+  }
+
+  let moonShardsEarned = 0;
+  if (eclipseHit) moonShardsEarned += hasRelic('lunar-lens') ? 3 : 1;
+  if (ctx.moonPhaseBonus && (trineElement || eclipseHit)) moonShardsEarned += 1;
+
+  return {
+    baseSum,
+    bonusSum,
+    aspectMultiplier: aspectFactor,
+    relicMultiplier,
+    bossMultiplier,
+    total,
+    aspects,
+    lines,
+    moonShardsEarned,
+    essenceEarned,
+    stardustEarned: Math.max(1, Math.round(total / 25)),
+  };
+}
+
+export function previewAspects(ctx: ResolveContext): AspectHit[] {
+  return resolveSpread(ctx).aspects;
+}
+
+export function zodiacOrderIndex(id: string): number {
+  return ZODIACS.findIndex((z) => z.id === id);
+}

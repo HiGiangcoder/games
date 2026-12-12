@@ -1,0 +1,110 @@
+.aa-flagship-hero {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 22px 24px;
+  border-radius: var(--radius-lg, 18px);
+  border: 1px solid rgba(252, 211, 77, 0.45);
+  background:
+    radial-gradient(ellipse 60% 90% at 12% 20%, rgba(167, 139, 250, 0.22), transparent 60%),
+    radial-gradient(ellipse 55% 80% at 88% 80%, rgba(125, 211, 252, 0.16), transparent 60%),
+    linear-gradient(135deg, rgba(19, 28, 61, 0.96), rgba(4, 8, 23, 0.98));
+  overflow: hidden;
+  box-shadow: 0 18px 44px rgba(2, 6, 23, 0.45), inset 0 0 0 1px rgba(253, 230, 138, 0.12);
+}
+
+.aa-flagship-glow {
+  position: absolute;
+  inset: -40%;
+  background: radial-gradient(circle, rgba(252, 211, 77, 0.16), transparent 55%);
+  animation: aa-flagship-pulse 5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes aa-flagship-pulse {
+  0%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 0.95; transform: scale(1.06); }
+}
+
+.aa-flagship-copy {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+}
+
+.aa-flagship-badge {
+  width: fit-content;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(252, 211, 77, 0.65);
+  background: rgba(252, 211, 77, 0.14);
+  color: #fde68a;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.aa-flagship-title {
+  margin: 0;
+  font-size: clamp(1.35rem, 2.6vw, 1.9rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  background: linear-gradient(135deg, #ffffff 10%, #fde68a 55%, #7dd3fc 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.aa-flagship-sub {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.aa-flagship-progress {
+  margin: 0;
+  color: #fde68a;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.aa-flagship-action {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.aa-flagship-icon {
+  font-size: 3rem;
+  color: #fcd34d;
+  text-shadow: 0 0 22px rgba(252, 211, 77, 0.65);
+}
+
+.aa-flagship-cta {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .aa-flagship-hero {
+    padding: 18px;
+  }
+
+  .aa-flagship-action {
+    flex-direction: row;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .aa-flagship-icon {
+    font-size: 2.2rem;
+  }
+}

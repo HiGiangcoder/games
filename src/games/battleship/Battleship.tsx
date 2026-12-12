@@ -1463,6 +1463,8 @@ function SoloGame({
   const score = myShots.filter((shot) => shot.result !== 'miss').length * 10 + (playerWon ? 500 : 0);
   const aliveEnemyShips = SHIP_DEFS.length - sunkEnemy.length;
   const salvoAllowance = Math.max(1, SHIP_DEFS.length - sunkMine.length);
+  const myAccuracy = accuracyOf(myShots, 'host');
+  const turnLabel = phase === 'battle' ? (turnRef.current === 'player' ? 'You' : 'Machine') : phase;
 
   useEffect(() => {
     onScoreChange?.(score);
@@ -1472,10 +1474,10 @@ function SoloGame({
   useEffect(() => {
     onExtraStatsChange?.([
       { label: 'Enemy Ships', value: `${aliveEnemyShips}/${SHIP_DEFS.length}` },
-      { label: 'Accuracy', value: `${accuracyOf(myShots, 'host')}%` },
-      { label: 'Turn', value: phase === 'battle' ? (turnRef.current === 'player' ? 'You' : 'Machine') : phase },
+      { label: 'Accuracy', value: `${myAccuracy}%` },
+      { label: 'Turn', value: turnLabel },
     ]);
-  }, [aliveEnemyShips, myShots, phase, onScoreChange, onExtraStatsChange]);
+  }, [aliveEnemyShips, myAccuracy, turnLabel, onExtraStatsChange]);
 
   useEffect(
     () => () => {
@@ -2024,18 +2026,22 @@ function LocalGame({
   const done = stage === 'done';
   const hostWon = done && sunkByHost.length === SHIP_DEFS.length;
   const salvoAllowance = turn === 'host' ? Math.max(1, SHIP_DEFS.length - sunkByGuest.length) : Math.max(1, SHIP_DEFS.length - sunkByHost.length);
+  const hostScore = hostShots.filter((shot) => shot.result !== 'miss').length * 10 + (hostWon ? 500 : 0);
+  const activeEnemyShips = SHIP_DEFS.length - (turn === 'host' ? sunkByHost.length : sunkByGuest.length);
+  const activeAccuracy = accuracyOf(turn === 'host' ? hostShots : guestShots, turn);
+  const localTurnLabel = done ? 'Over' : turn === 'host' ? 'P1' : 'P2';
 
   useEffect(() => {
-    onScoreChange?.(hostShots.filter((shot) => shot.result !== 'miss').length * 10 + (hostWon ? 500 : 0));
-  }, [hostShots, hostWon, onScoreChange]);
+    onScoreChange?.(hostScore);
+  }, [hostScore, onScoreChange]);
 
   useEffect(() => {
     onExtraStatsChange?.([
-      { label: 'Enemy Ships', value: `${SHIP_DEFS.length - (turn === 'host' ? sunkByHost.length : sunkByGuest.length)}/${SHIP_DEFS.length}` },
-      { label: 'Accuracy', value: `${accuracyOf(turn === 'host' ? hostShots : guestShots, turn)}%` },
-      { label: 'Turn', value: done ? 'Over' : turn === 'host' ? 'P1' : 'P2' },
+      { label: 'Enemy Ships', value: `${activeEnemyShips}/${SHIP_DEFS.length}` },
+      { label: 'Accuracy', value: `${activeAccuracy}%` },
+      { label: 'Turn', value: localTurnLabel },
     ]);
-  }, [done, guestShots, hostShots, onExtraStatsChange, sunkByGuest.length, sunkByHost.length, turn]);
+  }, [activeEnemyShips, activeAccuracy, localTurnLabel, onExtraStatsChange]);
 
   useEffect(
     () => () => {
@@ -2520,6 +2526,10 @@ function OnlineGame({
         : commits.hostFleetReveal ?? null
       : null;
 
+  const onlineAliveEnemyShips = SHIP_DEFS.length - sunkEnemy.length;
+  const onlineAccuracy = accuracyOf(myShots, role ?? 'host');
+  const onlineTurnLabel = phase === 'battle' ? (battle.turn === role ? 'You' : 'Opponent') : phase;
+
   useEffect(() => {
     onScoreChange?.(score);
     if (phase === 'done' && iWon && score > 0 && storage.saveHighScore(score)) {
@@ -2529,11 +2539,11 @@ function OnlineGame({
 
   useEffect(() => {
     onExtraStatsChange?.([
-      { label: 'Enemy Ships', value: `${SHIP_DEFS.length - sunkEnemy.length}/${SHIP_DEFS.length}` },
-      { label: 'Accuracy', value: `${accuracyOf(myShots, role ?? 'host')}%` },
-      { label: 'Turn', value: phase === 'battle' ? (battle.turn === role ? 'You' : 'Opponent') : phase },
+      { label: 'Enemy Ships', value: `${onlineAliveEnemyShips}/${SHIP_DEFS.length}` },
+      { label: 'Accuracy', value: `${onlineAccuracy}%` },
+      { label: 'Turn', value: onlineTurnLabel },
     ]);
-  }, [battle.turn, myShots, phase, role, sunkEnemy.length, onExtraStatsChange]);
+  }, [onlineAliveEnemyShips, onlineAccuracy, onlineTurnLabel, onExtraStatsChange]);
 
   useEffect(
     () => () => {

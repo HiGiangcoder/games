@@ -1,4 +1,5 @@
 import type { GameCategory, GameDefinition, GameMeta } from './types';
+import { astralArcanaMeta } from './astral-arcana/meta';
 import { snakeMeta } from './snake/meta';
 import { blockStackMeta } from './block-stack/meta';
 import { battleshipMeta } from './battleship/meta';
@@ -20,6 +21,7 @@ import { EXTERNAL_GAME_CONFIGS, type ExternalGameConfig } from './external';
  */
 
 const BUILTIN_GAMES: readonly GameDefinition[] = [
+  { ...astralArcanaMeta, load: () => import('./astral-arcana/AstralArcana') },
   { ...snakeMeta, load: () => import('./snake/SnakeGame') },
   { ...blockStackMeta, load: () => import('./block-stack/BlockStack') },
   { ...battleshipMeta, load: () => import('./battleship/Battleship') },
