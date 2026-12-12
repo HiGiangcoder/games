@@ -1,7 +1,7 @@
 import { useRef, useState, type CSSProperties } from 'react';
 import { ZODIAC_BY_ID, ELEMENT_META, MODALITY_META } from '../data/zodiacs';
 import { MAJOR_BY_ID, OMEN_BY_ID } from '../data/majorArcana';
-import type { HandCard, Locale, SanctuaryState } from '../engine/types';
+import type { HandCard, Locale, LocalizedText, SanctuaryState } from '../engine/types';
 import { t } from '../i18n';
 import { astralSfx } from '../renderer/soundEngine';
 
@@ -12,9 +12,33 @@ interface TarotCardProps {
   selected: boolean;
   disabled?: boolean;
   compact?: boolean;
+  /** Unlocked lore line shown under the effect text. */
+  flavor?: LocalizedText | null;
   onSelect?: (card: HandCard) => void;
   onFlip?: (card: HandCard) => void;
   onDoubleTap?: (card: HandCard) => void;
+}
+
+/** Art-Nouveau corner flourish drawn once and mirrored into all four corners. */
+function CornerFlourish() {
+  return (
+    <svg className="aa-tarot-corners" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <g fill="none" stroke="rgba(253, 230, 138, 0.5)" strokeWidth="1.1" strokeLinecap="round">
+        <path d="M4 16 C4 8 8 4 16 4" />
+        <path d="M4 26 C10 24 24 10 26 4" />
+        <path d="M8 8 c6 2 8 6 6 12 c-4 3 -8 1 -8 -4" />
+        <path d="M96 16 C96 8 92 4 84 4" />
+        <path d="M96 26 C90 24 76 10 74 4" />
+        <path d="M92 8 c-6 2 -8 6 -6 12 c4 3 8 1 8 -4" />
+        <path d="M4 84 C4 92 8 96 16 96" />
+        <path d="M4 74 C10 76 24 90 26 96" />
+        <path d="M8 92 c6 -2 8 -6 6 -12 c-4 -3 -8 -1 -8 4" />
+        <path d="M96 84 C96 92 92 96 84 96" />
+        <path d="M96 74 C90 76 76 90 74 96" />
+        <path d="M92 92 c-6 -2 -8 -6 -6 -12 c4 -3 8 -1 8 4" />
+      </g>
+    </svg>
+  );
 }
 
 export function ConstellationMini({ zodiacId, color }: { zodiacId: string; color: string }) {
@@ -53,6 +77,7 @@ export function TarotCard({
   selected,
   disabled = false,
   compact = false,
+  flavor,
   onSelect,
   onFlip,
   onDoubleTap,
@@ -163,8 +188,11 @@ export function TarotCard({
     >
       <div className="aa-tarot-inner">
         <div className="aa-tarot-frame">
+          <CornerFlourish />
+          <div className="aa-tarot-nebula" style={{ background: `radial-gradient(ellipse at 50% 28%, ${accent}44, transparent 62%), radial-gradient(ellipse at 20% 90%, ${accent}22, transparent 60%)` }} aria-hidden="true" />
+
           <div className="aa-tarot-top">
-            <span className="aa-tarot-numeral">{roman}</span>
+            <span className="aa-tarot-medallion">{roman}</span>
             <span className="aa-tarot-glyph" style={{ color: accent }}>
               {zodiac?.glyph ?? major?.glyph ?? omen?.glyph ?? '✦'}
             </span>
@@ -181,10 +209,15 @@ export function TarotCard({
           <div className="aa-tarot-title">{displayTitle}</div>
           {effectName && <div className="aa-tarot-effect-name">{effectName}</div>}
           <p className="aa-tarot-effect">{effectText}</p>
+          {flavor && <p className="aa-tarot-flavor">“{locale === 'vi' ? flavor.vi : flavor.en}”</p>}
 
-          <div className="aa-tarot-meta">
-            {elementMeta && <span>{elementMeta.glyph} {locale === 'vi' ? elementMeta.labelVi : elementMeta.labelEn}</span>}
-            {modalityMeta && <span>{modalityMeta.labelEn}</span>}
+          <div className="aa-tarot-ribbon" style={{ background: `linear-gradient(90deg, ${accent}33, ${accent}11)` }}>
+            {elementMeta && (
+              <span>
+                {elementMeta.glyph} {locale === 'vi' ? elementMeta.labelVi : elementMeta.labelEn}
+              </span>
+            )}
+            {modalityMeta && <span>{locale === 'vi' ? modalityMeta.labelVi : modalityMeta.labelEn}</span>}
             {zodiac && <span>✨ {zodiac.baseStarlight}</span>}
             {tier >= 2 && <span className="aa-tarot-foil-tag">{tier >= 5 ? 'Gilded' : 'Starfoil'}</span>}
           </div>

@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import { MAJOR_ARCANA, ASTRAL_OMENS } from '../data/majorArcana';
 import { ZODIACS, ELEMENT_META } from '../data/zodiacs';
 import type { Locale, SanctuaryState } from '../engine/types';
 import { ConstellationMini } from './TarotCard';
+import { CodexView } from './CodexView';
 import { availableMajors } from '../engine/sanctuary';
+import { ui } from '../i18n';
 
 interface GrimoireViewProps {
   locale: Locale;
@@ -16,13 +19,39 @@ interface GrimoireViewProps {
 export function GrimoireView({ locale, sanctuary, onToggleZodiac, onToggleMajor, onToggleOmen, onBack }: GrimoireViewProps) {
   const unlockedMajors = new Set(availableMajors(sanctuary));
   const deckCount = 12 + sanctuary.deckMajors.length + sanctuary.deckOmens.length;
+  const [tab, setTab] = useState<'deck' | 'codex'>('deck');
 
   return (
     <div className="aa-grimoire">
       <div className="aa-grimoire-head">
-        <h3>📖 {locale === 'vi' ? 'Sổ Tay Grimoire' : 'Grimoire'} <span className="aa-muted">· {deckCount}/28</span></h3>
+        <h3>📖 {locale === 'vi' ? 'Sổ Tay Grimoire' : 'Grimoire'}</h3>
+        <div className="aa-mode-tabs" role="tablist" aria-label="Grimoire sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'deck'}
+            className={`pill-btn ${tab === 'deck' ? 'active' : ''}`}
+            onClick={() => setTab('deck')}
+          >
+            {ui(locale, 'deckTab')} · {deckCount}/28
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'codex'}
+            className={`pill-btn ${tab === 'codex' ? 'active' : ''}`}
+            onClick={() => setTab('codex')}
+          >
+            ✦ {ui(locale, 'codex')}
+          </button>
+        </div>
         <button type="button" className="btn" onClick={onBack}>← {locale === 'vi' ? 'Vòm Trời' : 'Dome'}</button>
       </div>
+
+      {tab === 'codex' ? (
+        <CodexView locale={locale} sanctuary={sanctuary} />
+      ) : (
+        <>
       <p className="aa-muted">
         {locale === 'vi'
           ? 'Bộ bài khởi hành luôn gồm 12 lá Hoàng Đạo cốt lõi, cộng thêm Major/Omen bạn bật ở đây (tối đa 28 lá). Thay đổi chỉ áp dụng cho ván mới.'
@@ -96,6 +125,8 @@ export function GrimoireView({ locale, sanctuary, onToggleZodiac, onToggleMajor,
           );
         })}
       </div>
+        </>
+      )}
     </div>
   );
 }

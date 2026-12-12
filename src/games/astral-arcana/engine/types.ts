@@ -117,11 +117,39 @@ export interface PlacedCard {
 }
 
 export interface AspectHit {
+  /** Stable key used to match an aspect across cascade subsets. */
+  id: string;
   kind: 'conjunction' | 'trine' | 'eclipse' | 'triad' | 'grandCross';
   title: LocalizedText;
   detail: LocalizedText;
+  /** Final factor shown to the player (e.g. 3.0 for a Trine). */
   multiplier: number;
+  /** How much this hit adds to the aspect multiplier sum (sum of these === aspectMultiplier - 1). */
+  increment: number;
+  /** Index (left-to-right order of placed cards) at which this aspect first became satisfied. */
+  firstSatisfiedAt: number;
   nodes: number[];
+}
+
+export interface CardValue {
+  nodeId: number;
+  uid: string;
+  base: number;
+  bonus: number;
+}
+
+export interface TierObjective {
+  id: string;
+  label: LocalizedText;
+  kind: AspectHit['kind'] | 'any' | 'score';
+  count: number;
+  /** Minimum score for `kind: 'score'` objectives. */
+  threshold?: number;
+  reward: {
+    stardust?: number;
+    moonShards?: number;
+    essence?: Partial<Record<ElementId, number>>;
+  };
 }
 
 export interface ResolveBreakdown {
@@ -132,10 +160,13 @@ export interface ResolveBreakdown {
   bossMultiplier: number;
   total: number;
   aspects: AspectHit[];
+  perCard: CardValue[];
   lines: Array<{ label: LocalizedText; value: number }>;
   moonShardsEarned: number;
   essenceEarned: Partial<Record<ElementId, number>>;
   stardustEarned: number;
+  objective: TierObjective | null;
+  objectiveDone: boolean;
 }
 
 export interface RunState {
@@ -145,6 +176,7 @@ export interface RunState {
   totalScore: number;
   tierScore: number;
   deck: HandCard[];
+  discard: HandCard[];
   hand: HandCard[];
   placed: PlacedCard[];
   relics: string[];
@@ -157,6 +189,17 @@ export interface RunState {
   echoTurns: number;
   finished: boolean;
   won: boolean;
+  /** Void Marks from Reversed cards — 0 grants Radiant Purity, 3+ triggers Void Backlash. */
+  voidMarks: number;
+  rerollsUsed: number;
+  freeRerolls: number;
+  /** Scorpius placement sparks lower the tier goal (one stack = -10%). */
+  goalDebuff: number;
+  unsealedNodes: number[];
+  objective: TierObjective | null;
+  objectiveDone: boolean;
+  /** Instant Starlight granted by placement sparks, folded into the next resolve. */
+  placementScore: number;
 }
 
 export interface SanctuaryState {
@@ -171,6 +214,12 @@ export interface SanctuaryState {
   deckMajors: string[];
   deckOmens: string[];
   relicsOwned: string[];
+  /** Zodiac signs actually played — unlocks their Codex entry before lighting them. */
+  seenZodiacs: string[];
+  /** Major Arcana encountered in a run — unlocks their Codex entry. */
+  seenMajors: string[];
+  /** Astral Omens encountered in a run — unlocks their Codex entry. */
+  seenOmens: string[];
   lastDewAt: number;
   dailyDate: string;
   dailyCardId: string | null;

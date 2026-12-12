@@ -3,9 +3,23 @@
 > **Vai trò sản phẩm:** **Flagship Game (Tựa game chủ đạo)** của **ORZ Games** (`https://games.orzntg.id.vn`)  
 > **Game ID (slug):** `astral-arcana` (`src/games/astral-arcana/`)  
 > **Thể loại:** Interactive Tarot Strategy · Roguelite Combo Engine · Persistent Celestial Sanctuary Builder  
-> **Nền tảng:** Web Browser (Desktop & Mobile Touch) — `React 19 + TypeScript 5.8 + High-DPI Canvas 2D + CSS 3D Foil + Web Audio + Supabase Sync`  
+> **Nền tảng:** Web Browser (Desktop & Mobile Touch) — `React 19 + TypeScript 5.8 + High-DPI Canvas 2D + CSS 3D Foil + Web Audio`  
+> **Lưu trữ:** `localStorage` (`createGameStorage('astral-arcana')`) + **backend tự host trên VPS VN** (`server/`, nginx `/api` + `/realtime`) — *không dùng Supabase*  
 > **Bảng màu chủ đạo:** Midnight Sky `#040817` · Celestial Gold `#fcd34d` · Starlight Blue `#7dd3fc` · Eclipse Violet `#a78bfa` · Rose Flare `#fb7185`  
-> **Phiên bản tài liệu:** `1.0` — Concept, Core Loop, 12-Zodiac Systems, UX-UI, VFX & Technical Blueprint
+> **Ngôn ngữ:** Song ngữ **EN / VI**, toggle ngay trong game, **mặc định EN**  
+> **Phiên bản tài liệu:** `1.1` — Core Loop, Cascade & Combo, Void Economy, Placement Sparks, Tier Objectives, Lore/Codex/Story, Technical Blueprint
+
+### Trạng thái triển khai
+
+| Hạng mục | Trạng thái |
+| --- | --- |
+| Phase 1 — Core Tarot Engine, 3D Foil, Tinh Đồ 3/5/7, 5 Góc Chiếu | ✅ Hoàn thành |
+| Phase 2 — Vòm Trời 12 Cung, Thiên Cầu Nghi, Sương Sao, Grimoire | ✅ Hoàn thành |
+| Phase 3 — Quẻ Ngày, mùa/trăng thật, Hero Flagship (tiếng Anh) | ✅ Hoàn thành |
+| Phase 4 — Duel of Fate Local + Online (invite link) | ✅ Hoàn thành |
+| Cascade theo từng lá + Void Economy + Placement Sparks + Tier Objectives | ✅ Hoàn thành |
+| Hệ thống Cốt truyện (Lore trên lá · Codex · Story Beats) | ✅ Hoàn thành |
+| Thăm Vòm Trời bạn bè / Gửi Sao Ước / Cloud sync đa thiết bị | ⏳ Chưa làm (cần endpoint sanctuary ở backend) |
 
 ---
 
@@ -55,22 +69,44 @@ flowchart LR
 ## 3. Cơ Chế Gameplay Cốt Lõi: Nghệ Thuật Trải Bài Tinh Tú (Interactive Tarot Engine)
 
 ### 3.1. Ba Nhóm Bài Trong Bộ Bài Tarot
-Một bộ bài của người chơi (từ `16` đến `28` lá, tùy chỉnh được ở Vòm Trời trước khi vào ván) gồm 3 nhóm:
+Một bộ bài của người chơi (tối thiểu `24` lá, tối đa `28` lá, tùy chỉnh được ở Grimoire trước khi vào ván) gồm 3 nhóm:
 
-| Nhóm bài | Số lượng tổng | Vai trò chiến thuật | Cách tương tác |
+| Nhóm bài | Số lượng | Vai trò chiến thuật | Cách tương tác |
 | --- | :---: | --- | --- |
-| **12 Lá Hoàng Đạo (Zodiac Arcana)** | 12 cung (nhiều bậc nâng cấp: *Thường → Ánh Sao → Hoàng Kim*) | Xương sống tạo điểm **Ánh Sao (Starlight)**, mang **Nguyên Tố** (`Hỏa / Thổ / Khí / Thủy`) & **Tính Chất** (`Khởi / Cố / Biến`), kích hoạt hiệu ứng đặc trưng 12 cung | Đặt lên các **Ô Tinh Tú (Star Nodes)**; xoay **Xuôi / Ngược** |
-| **10 Lá Ẩn Chính (Major Arcana)** | 10 lá mở khóa dần qua Thiên Cầu Nghi | "Bẻ cong luật bàn chơi": xoay cả tinh đồ, đảo ngược hàng loạt, nhân bản lá kề bên, phá bỏ nguyền rủa | Đặt lên ô hoặc kích hoạt trực tiếp vào bàn (Instant Ritual) |
+| **12 Lá Hoàng Đạo (Zodiac Arcana)** | 12 cung (luôn có mặt, thêm bản sao nếu bật trong Grimoire) | Xương sống tạo điểm **Ánh Sao (Starlight)**, mang **Nguyên Tố** (`Hỏa / Thổ / Khí / Thủy`) & **Tính Chất** (`Khởi / Cố / Biến`), kích hoạt hiệu ứng đặc trưng 12 cung | Đặt lên các **Ô Tinh Tú (Star Nodes)**; xoay **Xuôi / Ngược** |
+| **10 Lá Ẩn Chính (Major Arcana)** | 10 lá mở khóa dần qua Thiên Cầu Nghi | "Bẻ cong luật bàn chơi": rút thêm bài, cộng điểm tức thì, mở Ô Phong Ấn | Đặt lên ô hoặc kích hoạt trực tiếp vào bàn (Instant Ritual) |
 | **Lá Thiên Tượng (Astral Omens)** | 12 lá hỗ trợ | Nối thêm dây sao (**Star Bridge**), đổi nguyên tố ô, bảo vệ lá khỏi Boss, dồn năng lượng | Thả trực tiếp lên **Dây Liên Kết (Leyline)** hoặc 1 lá đã đặt |
 
-### 3.2. Cơ Chế Chữ Ký: Xoay Bài Xuôi / Ngược (`Upright` ↔ `Reversed`)
+**Cơ chế bộ bài kiểu Deckbuilder:**
+- **Tay bài mở đầu = 7 lá** (mỗi tầng cũng rút bổ sung 7 lá, mỗi lượt giữa tầng rút `+1`).
+- Có **đống Discard**: sau mỗi lần Khai Mở, lá đã đặt chuyển vào Discard; khi **Đụng bốc** (`deck` rỗng) thì **xáo lại Discard** thành bộ bốc — bộ bài không bao giờ cạn ở Tầng III.
+- **Placement Spark** (mục 3.5) có thể rút bài ngay trong lúc đặt, nên tay bài luôn động.
+
+### 3.2. Cơ Chế Chữ Ký: Xoay Bài Xuôi / Ngược (`Upright` ↔ `Reversed`) — Kèm Rủi Ro Void
 Mọi lá bài Tarot trên tay người chơi đều có thể **xoay 180°** bất kỳ lúc nào trước khi đặt (bấm **`R`**, **Chuột phải**, nút **`↻ Flip`** trên lá, hoặc **cử chỉ vuốt xoay / chạm đúp** trên mobile):
 
 - **Thuận Chiều (`Upright` — Viền Vàng Ánh Trăng `#fcd34d`):**
   - Nguồn sáng ổn định, cộng hưởng hài hòa, tạo khiên/lá mới, tăng hệ số an toàn cho đồng minh cùng nguyên tố.
 - **Ngược Chiều (`Reversed` — Viền Tím Nguyệt Thực `#a78bfa`):**
-  - Nguồn năng lượng đảo nghịch **rủi ro cao — phần thưởng lớn**: hy sinh điểm một lá để nhân ba lá đối xứng, phá hủy trạng thái xấu để đổi thành hệ số nhân, hút năng lượng từ các ô xung quanh, hoặc mở khóa combo **Nguyệt Thực Đối Xung (`Perfect Eclipse`)**!
+  - Nguồn năng lượng đảo nghịch **rủi ro cao — phần thưởng lớn**: mỗi lá Ngược trên bàn là **1 Dấu Void**.
 - **Tính trực quan UX:** Khi xoay, toàn bộ mặt lá xoay mượt 3D `rotateZ(180deg)`, đổi hào quang viền giữa **Vàng Mặt Trăng ↔ Tím Nhật Thực**, và dòng mô tả ngắn trên lá lập tức đổi sang hiệu ứng tương ứng — người chơi hiểu ngay lập tức mà không cần đọc bảng tra cứu.
+
+#### Void Economy — Cược thật khi xoay Ngược (xem chi tiết tại mục 3.2)
+Thanh **Void** hiện ngay trên thanh trạng thái bàn (`☾ Void: n/3`):
+
+| Dấu Void (số lá Ngược trên bàn) | Hệ số khi Khai Mở | Ý nghĩa |
+| :---: | :---: | --- |
+| `0` | **`×1.10` Radiant Purity** | Thưởng cho phe toàn Xuôi — an toàn tuyệt đối |
+| `1–2` | `×1.00` | Vùng an toàn, vẫn hưởng bonus lớn của lá Ngược |
+| `≥ 3` | **`×0.85` Void Backlash** | **Mất điểm** — giá thật của việc lạm dụng Ngược |
+
+- **Boss `lockFactor`** (nguyên nhân "khoá lá"): Boss có `reversed` sẽ **cắt 50% base** của mọi lá Ngược; Boss `upright` cắt 50% của lá Xuôi — gắn trực tiếp với quyết định xoay bài.
+- Hệ số Void được cộng vào `bossMultiplier` trong công thức tổng, hiện rõ trong breakdown (`Radiant Purity ×1.10` / `Void Backlash ×0.85`).
+
+#### Cosmic Reroll — Đảo Bài tốn tài nguyên
+- Nút **`↻ Cosmic Reroll`** bên cạnh nút Khai Mở: bỏ toàn bộ tay bài, rút 7 lá mới.
+- **Chi phí:** `40 + 20 × (số lần đã dùng)` **Bụi Sao** (trừ trực tiếp từ tài nguyên Vòm Trời) — hoặc dùng **1 Lượt Reroll Miễn Phí** nếu Taurus Spark đang có.
+- Tạo áp lực kinh tế thật: đổi bài tốt hay giữ Bụi Sao để nâng cấp cung.
 
 ### 3.3. Bàn Trải Bài (Celestial Spreads) & Góc Chiếu Chiêm Tinh (Astrological Aspects)
 Mỗi tầng trong phiên chơi mở ra một **Tinh Đồ** gồm các **Ô Tinh Tú (Nodes)** nối nhau bằng **Dây Tinh Tú (Leylines)**:
@@ -117,6 +153,54 @@ $$\text{Tổng Ánh Sao} = \left(\sum \text{Base Starlight} + \text{Bonus}\right
    - Sau Tầng I và Tầng II, bàn bài mở ra **3 Lá Bài Ẩn Số / Thánh Vật Tinh Tú** bay lơ lửng — chọn 1 để lắp vào ván hiện tại (tạo cảm giác "phá game" cực sướng khi ghép đúng build!).
 4. **Nghiệm Thu Về Vòm Trời:**
    - Toàn bộ **Bụi Sao**, **4 Tinh Hoa Nguyên Tố**, và **Mảnh Ánh Trăng** tích được trong ván bay thành luồng ánh sáng đổ thẳng về **Vòm Trời Riêng** (thắng Tầng III nhận thêm rương **Tinh Hạch Hoàng Đạo**).
+
+### 3.5. Placement Spark — Lá Bài Kích Hoạt Ngay Khi Đặt
+Thay vì chỉ chờ tới lúc Khai Mở, **mỗi lá làm một việc ngay khi thả xuống ô** — khiến việc chọn vị trí/thứ tự đặt thành quyết định thật sự:
+
+| Cung / Loại lá | Spark khi đặt |
+| --- | --- |
+| **Aries** | `+30` Ánh Sao tức thì vào thanh Đích |
+| **Taurus** | `+1` **Lượt Reroll Miễn Phí** |
+| **Gemini** | Rút `1` lá ngay |
+| **Cancer** | Rút `1` lá **+ hoá 1 Dấu Void** |
+| **Leo** | `+40` Ánh Sao tức thì |
+| **Virgo** | Mở 1 **Ô Phong Ấn** kề bên (hết thì rút 1 lá) |
+| **Libra** | Cân 1 lá **Ngược → Xuôi** trên bàn (hết thì rút 1 lá) |
+| **Scorpius** | **Đích tầng −10%** (cộng dồn mỗi lần đặt) |
+| **Sagittarius** | Mở 1 **Ô Phong Ấn** bất kỳ (hết thì rút 1 lá) |
+| **Capricorn** | `+1` lượt đặt **Echo** |
+| **Aquarius** | Rút `2` lá |
+| **Pisces** | Đảo chiều 1 lá ngẫu nhiên trên tay |
+| **Major Arcana** | Rút `2` lá + `+40` Ánh Sao |
+| **Astral Omen** | Mở 1 Ô Phong Ấn (hết thì rút 1 lá) |
+
+- Hiện **toast** `✦ Spark` ngay trên bàn (`aa-spark-toast`, tự biến mất ~2.4s), kèm tiếng `place`.
+- Ô Phong Ấn giờ có điều kiện mở: **đã có lá kề** *hoặc* **đã bị Spark mở** (`run.unsealedNodes`).
+
+### 3.6. Mục Tiêu Tầng (Tier Objectives)
+Mỗi tầng nhận **1 mục tiêu ngẫu nhiên có seed** (sinh bằng `mulberry32(seed + tier)` nên mỗi ván ổn định), hiện ngay dưới thanh trạng thái:
+
+| Kiểu mục tiêu | Ví dụ | Thưởng |
+| --- | --- | --- |
+| Góc chiếu cụ thể | `Tạo 1 Tam Hợp`, `Kích hoạt Nguyệt Thực Đối Xung`, `Hoàn thành Đại Thập Tự`, `Tạo 2 Hợp Tinh` | `40–80 ✨` + `1–2 🌙` + tinh hoa |
+| Tổng số góc chiếu | `Kích hoạt 2 / 3 góc chiếu` | `50–65 ✨` |
+| Điểm lượt | `Đạt ít nhất 900 / 2.400 điểm lượt này` | `55–80 ✨` |
+
+- Hiện trạng thái `◈ Mục tiêu: …` và chuyển xanh + `✓` khi hoàn thành (`aa-objective-done`), kèm chuông `objectiveChime`.
+- Thưởng cộng thẳng vào tài nguyên Vòm Trời **ngay lúc cascade kết thúc**.
+
+### 3.7. Cascade Resolution — Khai Mở Từng Lá (Trung Tâm Hoạt Hình)
+Thay vì nhảy 1 con số lớn, `✨ Khai Mở Tinh Đồ` chạy **chuỗi kích hoạt theo từng lá, từ trái sang phải** (`engine/cascade.ts`):
+
+1. **Xếp lá theo trục X của ô** (tie-break theo `nodeId`) → `buildCascade()` cắt `ResolveBreakdown` thành các bước:
+   - **Card step** (`240ms`): lá bật sáng (viền trắng + glow), **chòm sao thật của cung được vẽ ra bằng `stroke-dashoffset`**, burst sóng sao tại ô, banner hiện `tên lá ☾ base +bonus → tổng đang chạy`.
+   - **Aspect step** (`650ms`, Nguyệt Thực/Đại Thập Tự `900ms`): góc chiếu **nổ đúng lúc lá làm nó hoàn thành** (ví dụ Tam Hợp bùng khi lá thứ 3 cùng nguyên tố đặt xuống). `AspectHit.firstSatisfiedAt` được tính bằng cách duyệt các subset lá tăng dần, nên tập aspect **giống hệt** khi tính trên bàn đầy đủ.
+   - **Objective step** (`750ms`) nếu mục tiêu xong.
+   - **Final step** (`700ms`) ép `displayTotal = breakdown.total` — **tổng điểm giữ nguyên 100%** vì cascade chỉ là lớp trình chiếu.
+2. **Điểm nhảy mượt**: thanh Đích dùng `requestAnimationFrame` lerp (`useAnimatedNumber`) thay vì nhảy số.
+3. **Có thể tua**: bấm nút **`Skip ▸▸`** hoặc **nhấp vào bàn** để nhảy ngay tới cuối.
+4. **VFX theo bước** (`ConstellationVfxCanvas`): Hợp Tinh → beam vàng nhấp nháy; Tam Hợp → tam giác tự vẽ + mưa sao; Nguyệt Thực → nền tối + vành khuyên vàng-tím bung sóng; Tam Giác Khởi–Cố–Biến → vòng thiên cầu xoay; Đại Thập Tự → quét cực quang 4 màu. Nền có **sao băng lướt định kỳ** (tắt khi `prefers-reduced-motion`).
+5. **Âm thanh**: mỗi lá một nốt ngũ cung (`cascadeCard`), combo chuông tăng dần (`aspectBell`), Nguyệt Thực chuông đồng ngân sâu, mục tiêu chuông `objectiveChime`.
 
 ---
 
@@ -199,11 +283,46 @@ Tận dụng trực tiếp hạ tầng đã có trên ORZ Games (`Chat`, `Online
 
 ---
 
-## 7. Hướng Thiết Kế Mỹ Thuật, UX-UI & Hiệu Ứng (Art Direction & Juiciness)
+## 7. Hệ Thống Cốt Truyện & Codex (Lore · Story)
+
+Cốt truyện đi qua **4 kênh**, nội dung **mở dần theo tiến trình** (không mở khóa ngay từ đầu — tạo động lực quay lại và cảm giác khám phá). Nguồn dữ liệu: `data/lore.ts`.
+
+### 7.1. Bốn Kênh Kể Chuyện
+
+| # | Kênh | Vị trí hiển thị | Nội dung |
+| :-: | --- | --- | --- |
+| 1 | **Lore trên mặt lá bài** | Dòng italic `.aa-tarot-flavor` ngay dưới mô tả hiệu ứng | Lá cung → 1 câu cổ tích ngắn đổi theo **Xuôi/Ngược**; Major/Omen → 1 câu định mệnh. Chỉ hiện khi đã mở khóa. |
+| 2 | **Tab Codex trong Grimoire** | `GrimoireView` có 2 tab: `Bộ bài · n/28` và `✦ Codex` | 34 mục: **12 Cung** (cổ tích + ý nghĩa chiêm tinh), **10 Major Arcana** (Hành trình Kẻ Khờ + ý nghĩa bói), **12 Astral Omen**. Mục chưa mở hiện `???` + hint. |
+| 3 | **Câu chuyện giữa các tầng** | Banner trượt `.aa-story` dưới thanh trạng thái (không modal) | Lời dẫn Tầng I/II/III, **thoại Boss** riêng cho 4 Thiên Tượng. Tự biến mất ~6.5s, có nút `▸` tua, xếp hàng chờ nếu có beat nối tiếp. |
+| 4 | **Khung truyện đầu–cuối ván** | Cùng banner story | **Mở đầu:** bạn là nhà thiên văn cuối cùng của Đài Thiên Văn ORZ. **Kết:** hồi kết thắng/thua. |
+
+### 7.2. Điều Kiện Mở Khóa (Progressive Unlock)
+
+| Loại | Mở khóa khi |
+| --- | --- |
+| **Cung Hoàng Đạo** | Thắp sáng cung đó lên **Bậc 1** *hoặc* **gặp/giữ lá đó trong một ván** (`seenZodiacs`) |
+| **Major Arcana** | Gặp lá đó trong tay bài, khi đặt, hoặc khi chọn trong Draft (`seenMajors`) |
+| **Astral Omen** | Tương tự Major (`seenOmens`) |
+
+- `isZodiacLoreUnlocked()` / `isMajorLoreUnlocked()` / `isOmenLoreUnlocked()` trong `data/lore.ts` dùng chung cho cả mặt lá và Codex.
+- Tiến độ Codex hiện ở đầu trang: `♈ n/12 · ♀ n/10 · ☄ n/12`.
+- Legend của trang Codex ghi rõ bằng tiếng EN/VI: *"Myths and divination reveal themselves gradually: light a sign to Tier 1, or meet a Major/Omen card in a run, to unlock its entry."*
+
+### 7.3. Cấu trúc Story Beat
+```ts
+type StoryBeatWhen = 'run-start' | 'tier-1' | 'tier-2' | 'tier-3' | 'boss' | 'win' | 'lose';
+interface StoryBeat { id: string; when: StoryBeatWhen; bossId?: string; text: LocalizedText }
+```
+- Kích hoạt: `startRun` → `run-start`; `finishCascade` khi qua tầng → `tier-N` (Tầng III nối tiếp `boss`); thắng/thua → `win` / `lose`.
+- Hàng đợi: `pushStory()` / `dismissStory()` — beat sau chỉ hiện khi beat trước đóng.
+
+---
+
+## 8. Hướng Thiết Kế Mỹ Thuật, UX-UI & Hiệu Ứng (Art Direction & Juiciness)
 
 > **Mục tiêu thẩm mỹ:** *"Bước vào ASTRAL ARCANA phải giống như mở một cuốn sách chiêm tinh mạ vàng giữa đài thiên văn đêm đầy sao — thanh thoát, huyền bí, mượt 60fps ngay trên trình duyệt, không rườm rà."*
 
-### 7.1. Kiến Trúc Giao Diện 3 Màn Hình Trong 1 Không Gian Liên Mạch (Seamless Stage)
+### 8.1. Kiến Trúc Giao Diện 3 Màn Hình Trong 1 Không Gian Liên Mạch (Seamless Stage)
 Toàn bộ game chạy gọn đẹp bên trong `.game-shell-stage` (và bung hết cỡ cực kỳ choáng ngợp ở chế độ **Fullscreen**!). Không đổi trang giật cục — chuyển cảnh bằng hiệu ứng **camera trượt giữa Bầu Trời (Observatory) ↔ Bàn Trải Bài (Tarot Table)** mượt mà:
 
 ```text
@@ -246,19 +365,24 @@ Toàn bộ game chạy gọn đẹp bên trong `.game-shell-stage` (và bung h�
 ================================================================================
 ```
 
-### 7.2. Thiết Kế Lá Bài Tarot "Đẹp Không Tì Vết" Không Cần File Ảnh Nặng
+### 8.2. Thiết Kế Lá Bài Tarot "Đẹp Không Tì Vết" Không Cần File Ảnh Nặng
 Để đạt chất lượng nghệ thuật chuẩn game indie cao cấp mà **tải tức thì dưới 1 giây** trên web (tuân thủ nguyên tắc ít dependency của `AGENTS.md`):
-- **Khung Tarot Art-Nouveau SVG:** Các góc hoa văn đường cong thiên văn, ký hiệu nguyên tố, số La Mã (`I`–`XII`), đường viền hai lớp vàng mảnh (`#fde68a`) trên nền đêm sâu (`#070f26 → #131c3d`).
+- **Khung Tarot Art-Nouveau SVG:** Các góc hoa văn đường cong thiên văn (`CornerFlourish` — 1 path vẽ 1 góc rồi lặp 4 hướng), ký hiệu nguyên tố, số La Mã (`I`–`XII`), đường viền hai lớp vàng mảnh (`#fde68a`) trên nền đêm sâu (`#070f26 → #131c3d`).
+- **Medallion Số La Mã:** Số đặt trong vòng tròn viền kép góc trên trái (`.aa-tarot-medallion`) thay vì chữ trần.
+- **Nền Nebula theo Nguyên Tố:** Lớp `radial-gradient` 2 lớp nhuộm màu nguyên tố (`--aa-accent`) phía sau nội dung (`.aa-tarot-nebula`).
+- **Ký Hiệu Cung Lớn Có Glow:** Glyph phóng to kèm `filter: drop-shadow(0 0 7px currentColor)`.
 - **Tranh Chòm Sao Động Ở Giữa Lá:** Sử dụng trực tiếp dữ liệu tọa độ sao thật của 12 cung (đồng bộ với `src/components/ZodiacMarquee.tsx`!), vẽ bằng SVG/Canvas mini với các điểm sao lấp lánh xanh-trắng, nét nối mảnh ánh vàng, và quầng tinh vân dịu theo màu nguyên tố!
+- **Dải Nguyên Tố (`.aa-tarot-ribbon`):** Thay cho dải chip rời rạc — gộp Nguyên Tố + Tính Chất + `✨ base` + tag `Starfoil/Gilded` thành 1 ribbon bo tròn phía dưới.
+- **Dòng Lore (`.aa-tarot-flavor`):** Câu cổ tích italic màu tím nhạt dưới mô tả hiệu ứng — chỉ hiện khi entry đã mở khóa (mục 7).
 - **Hiệu Ứng Ánh Kim 3D (`CSS 3D Tilt + Holographic Foil`):**
   - Khi di chuột/chạm lên lá bài, tính tọa độ tương đối `(nx, ny)` trong `[-1, 1]` để áp `perspective(900px) rotateX(...) rotateY(...)`.
   - Lớp phủ `::after` dùng `linear-gradient` ánh ngọc trai / vàng kim + `mix-blend-mode: color-dodge` di chuyển ngược góc nghiêng — lá **Ánh Sao (Tier 2)** ánh lấp lánh xanh lam, lá **Hoàng Kim (Tier 5)** ánh vàng cầu vồng cực sang!
 - **Phản Hồi Kéo-Thả & Phóng Đại Cảm Xúc (Game Feel / Juiciness):**
   - Nhấc bài lên: bóng đổ tách sâu khỏi bàn, lá nghiêng nhẹ theo vận tốc kéo, các **Ô Tinh Tú hợp lệ phát nhịp sáng** và hiện trước **nhãn Combo dự kiến** *(VD: `+ Tam Hợp Hỏa ×3!`, `+ Nguyệt Thực ×4!`)* giúp người chơi tự tin ra quyết định!
   - Thả bài xuống ô: cú **snap từ tính** nhẹ, vòng sóng sao tỏa ra 180ms, âm thanh chạm bài giấy + chuông sao giòn.
-  - Khai mở Tinh Đồ: từng lá bật sáng tuần tự `240ms/nhịp`, đường dây sao chạy tia sáng sang lá kế tiếp, **chòm sao thật của cung đó bung lớn trên nền Canvas 2D**, bộ đếm điểm quay số nhanh kèm rung nhẹ (`micro screen-shake`) ở các combo `×3` trở lên!
+  - Khai mở Tinh Đồ: chuỗi **Cascade từng lá** (`240ms/nhịp` — xem mục 3.7), chòm sao thật được vẽ ra bằng `stroke-dashoffset`, bộ đếm điểm quay số mượt bằng RAF lerp, kèm rung nhẹ (`micro screen-shake`) ở các combo `×3` trở lên.
 
-### 7.3. Thiết Kế Âm Thanh (Celestial Soundscape)
+### 8.3. Thiết Kế Âm Thanh (Celestial Soundscape)
 Tích hợp trực tiếp vào `src/lib/audioAssets.ts` sẵn có (tự động tắt nhạc nền khi bật voice chat, hỗ trợ nhạc nền chiêm tinh đang có trên ORZ Games):
 - **Nhạc nền:** Dùng bộ OST chiêm tinh CC0 hiện có (`Sparkling Cosmic Dust`, `Moongate`, `Celestial Peace`...), tự dịu nhẹ hơn khi vào màn Vòm Trời.
 - **SFX Tổng Hợp (Procedural Web Audio — sắc nét, không độ trễ):**
@@ -267,82 +391,104 @@ Tích hợp trực tiếp vào `src/lib/audioAssets.ts` sẵn có (tự động 
   - *Chuỗi Combo Cascade:* Thang âm Ngũ Cung (*Pentatonic Harp*: `C5 → D5 → E5 → G5 → A5 → C6 → D6 → E6`) tăng dần cao độ sau mỗi nhịp kích hoạt — tạo cảm giác hưng phấn giống *Balatro*!
   - *Nguyệt Thực / Thăng Hoa Chòm Sao:* Tiếng chuông đồng ngân sâu + sóng hài tinh vân kéo dài `1.6s`.
 
-### 7.4. Vị Trí Flagship Trên Trang Chủ ORZ Games (`HomePage.tsx`)
+### 8.4. Vị Trí Flagship Trên Trang Chủ ORZ Games (`HomePage.tsx`)
 Để khẳng định **ASTRAL ARCANA** là tựa game chủ đạo của web:
 - Đặt 1 **Featured Flagship Banner Card** nổi bật ngay đầu trang chủ (phía trên lưới game arcade thường, vẫn hài hòa chìm-nổi với dải 12 cung hoàng đạo và bầu trời sao):
-  - Hiển thị tiến độ sống của chính người chơi ngay trên thẻ *(VD: `Vòm Trời: 4/12 Cung đã thắp sáng · Quẻ Ngày hôm nay sẵn sàng ✨`)* kèm nút **`Tiếp Tục Vòm Trời`**!
+  - Component `AstralFlagshipHero.tsx` — **toàn bộ nội dung tiếng Anh** (badge `★ FLAGSHIP`, title `Astral Arcana — The 12-Zodiac Sanctuary`, CTA `Enter Sanctuary →`).
+  - Hiển thị tiến độ sống đọc trực tiếp từ storage (`Dome: n/12 signs · Astral Orrery Tier n · Daily prophecy ready/claimed · Best n`) — không static-import component game.
   - Nằm ở vị trí đầu tiên trong `src/games/registry.ts` với huy hiệu **`★ Flagship`**.
 
 ---
 
-## 8. Kiến Trúc Kỹ Thuật & Lưu Trữ Dữ Liệu (Technical Blueprint)
+## 9. Kiến Trúc Kỹ Thuật & Lưu Trữ Dữ Liệu (Technical Blueprint)
 
 Tuân thủ 100% quy ước của `AGENTS.md`:
 - Lazy-loaded module cô lập tại `src/games/astral-arcana/`, không static import component game trong `registry.ts`.
 - Không thêm thư viện nặng bên ngoài (chạy thuần React 19 + TypeScript strict + Canvas 2D + SVG + Web Audio).
 - Dọn dẹp triệt để mọi `requestAnimationFrame`, timer, event listener, audio node khi unmount / restart (`sessionKey`).
 
-### 8.1. Cấu Trúc Thư Mục Đề Xuất
+### 9.1. Cấu Trúc Thư Mục (Đã Triển Khai)
 ```text
 src/games/astral-arcana/
 ├── meta.ts                         # GameMeta (category: 'strategy', accentColor: '#fcd34d', supportsTouch: true)
-├── AstralArcana.tsx                # Default export root (View switcher: Sanctuary ↔ Table ↔ Grimoire ↔ 1v1)
-├── AstralArcana.css                # Scoped `.aa-*` CSS (3D Tarot foil, responsive mobile layout)
+├── AstralArcana.tsx                # Root: view switcher + cascade timeline driver + story queue + rewards
+├── AstralArcana.css                # Scoped `.aa-*` CSS (3D foil, cascade, void, story, codex, responsive)
+├── i18n.ts                         # Dictionary EN/VI cho toàn bộ chuỗi UI trong game (mặc định EN)
+├── storage.ts                      # createGameStorage('astral-arcana') + load/merge SanctuaryState
 ├── data/
-│   ├── zodiacs.ts                  # Dữ liệu 12 cung (tọa độ sao, Upright/Reversed, công trình, màu nguyên tố)
-│   ├── majorArcana.ts              # 10 lá Ẩn Chính + 12 lá Thiên Tượng + 24 Thánh Vật Tinh Tú
-│   ├── spreads.ts                  # Định nghĩa các Tinh Đồ (3/5/7/12 ô, tọa độ, leylines, cặp đối xứng)
-│   └── bosses.ts                   # Thiên Tượng Boss & hiệu ứng pha Mặt Trăng / mùa Hoàng Đạo thực
+│   ├── zodiacs.ts                  # 12 cung (tọa độ sao thật, Upright/Reversed, công trình, màu)
+│   ├── majorArcana.ts              # 10 Major + 12 Astral Omen + 6 Thánh Vật
+│   ├── spreads.ts                  # 3 Tinh Đồ (3/5/7 ô, covenant/eclipse/prism/sealed, cặp đối xứng)
+│   ├── bosses.ts                   # 4 Thiên Tượng (scoreMultiplier + lockFactor) & cản trở Tầng II
+│   └── lore.ts                     # ★ MỚI — 12 cổ tích cung + 10 Major + 12 Omen + StoryBeat + helper mở khóa
 ├── engine/
-│   ├── types.ts                    # Strict TS types cho Card, Spread, RunState, SanctuaryState
-│   ├── resolver.ts                 # Bộ máy tính Góc Chiếu (Trine, Conjunction, Eclipse, Cross) & chuỗi Cascade
-│   ├── runManager.ts               # Quản lý phiên 3 tầng, seed Quẻ Ngày (Mulberry32 PRNG), Draft phần thưởng
-│   ├── sanctuary.ts                # Kinh tế nâng cấp 12 Cung (T0-T5), Thiên Cầu Nghi (T1-T10), tính Sương Sao 24h
-│   ├── astronomy.ts                # Tính cung đương mùa & pha Mặt Trăng thực theo ngày hiện tại
-│   └── duelEngine.ts               # Luật 1v1 Duel of Fate đồng bộ qua src/lib/multiplayer.ts
+│   ├── types.ts                    # Strict TS types (RunState, SanctuaryState, AspectHit, TierObjective…)
+│   ├── random.ts                   # ★ MỚI — mulberry32 + shuffle dùng chung (tránh vòng import)
+│   ├── resolver.ts                 # Tính Góc Chiếu + perCard + increment + firstSatisfiedAt + Void + Boss lock
+│   ├── cascade.ts                  # ★ MỚI — buildCascade(): cắt breakdown thành timeline từng lá
+│   ├── objectives.ts               # ★ MỚI — pool mục tiêu tầng (seeded) + evaluateObjective
+│   ├── placement.ts                # ★ MỚI — placeCard() với Placement Spark + flipPlaced() cập nhật Void
+│   ├── runManager.ts               # Ván 3 tầng, deck 24 + discard reshuffle, draft, reroll, resolveCurrentTier
+│   ├── sanctuary.ts                # Kinh tế 12 Cung (T0–T5), Thiên Cầu Nghi (T1–T10), Sương Sao 24h
+│   ├── astronomy.ts                # Cung đương mùa & pha Mặt Trăng theo ngày thật
+│   └── duelEngine.ts               # Luật 1v1 Duel of Fate (5 vòng, xen kẽ lượt chọn, ô nhận 1 lá/người)
 ├── renderer/
-│   ├── SanctuaryCanvas.tsx         # Canvas 2D vẽ Vòm Trời 12 Cung, Thiên Cầu Nghi, hành tinh quay & Sương Sao
-│   ├── ConstellationVfxCanvas.tsx  # Canvas 2D vẽ 12 hoạt ảnh chòm sao độc bản & hiệu ứng Nguyệt Thực/Tam Hợp
-│   └── soundEngine.ts              # Web Audio procedural SFX (thang âm combo ngũ cung, lật bài, chuông sao)
+│   ├── SanctuaryCanvas.tsx         # Canvas 2D Vòm Trời, hành tinh quay, click chọn cung
+│   ├── ConstellationVfxCanvas.tsx  # ★ VẼ THEO TỪNG BƯỚC CASCADE + sao băng nền + aspect VFX riêng
+│   └── soundEngine.ts              # cascadeCard / aspectBell / objectiveChime / voidWarning / reroll
 ├── components/
-│   ├── TarotCard.tsx               # Lá bài Tarot 3D tilt + holographic foil + hoạt ảnh xoay Xuôi/Ngược
-│   ├── TarotTableView.tsx          # Bàn trải bài tương tác (kéo-thả desktop + chạm-đặt mobile)
-│   ├── DailyProphecyModal.tsx      # Nghi thức rút Quẻ Bài Hằng Ngày
-│   ├── ZodiacUpgradeDrawer.tsx     # Panel nâng cấp chi tiết từng cung hoàng đạo
-│   └── GrimoireView.tsx            # Sổ tay bộ sưu tập bài, tùy biến bộ bài & Thánh Vật
-└── storage.ts                      # Lưu trữ qua createGameStorage('astral-arcana') + đồng bộ cloud Supabase
+│   ├── TarotCard.tsx               # 3D tilt + foil + CornerFlourish + medallion + nebula + ribbon + lore
+│   ├── TarotTableView.tsx          # Bàn chơi: kéo-thả/tap, void meter, objective, cascade HUD, reroll, skip
+│   ├── StoryBanner.tsx             # ★ MỚI — banner truyện trượt (queue, tự tắt 6.5s)
+│   ├── CodexView.tsx               # ★ MỚI — Codex 34 mục với trạng thái khóa/mở
+│   ├── GrimoireView.tsx            # Sổ tay có tab Bộ bài ↔ Codex
+│   ├── DailyProphecyModal.tsx      # Quẻ Bài Hằng Ngày
+│   ├── ZodiacUpgradeDrawer.tsx     # Panel nâng cấp chi tiết từng cung
+│   └── DuelView.tsx                # Duel of Fate Local pass-and-play + Online invite
+└── components/…, renderer/…        # (xem trên)
 ```
 
-### 8.2. Lưu Trữ Bền Vững (Offline Local + Cloud Sync)
-- **Mọi người chơi (kể cả Guest):** Lưu tức thời qua `createGameStorage('astral-arcana')` (key `orz-games:astral-arcana:sanctuary-v1`) để không bao giờ mất tiến độ ngay cả khi offline.
-- **Tài khoản đã đăng nhập (Supabase Cloud Sync):** Thêm 1 bảng nhẹ `public.astral_sanctuaries` (`user_id uuid primary key`, `state jsonb`, `dome_level int`, `daily_best int`, `daily_date date`, `updated_at timestamptz`) kèm RLS cho phép chính chủ ghi và mọi người đọc (phục vụ tính năng **Thăm Vòm Trời bạn bè** & **Bảng Xếp Hạng Quẻ Ngày**!).
-- **Tương thích `GameShell`:**
-  - `onScoreChange`: gửi **Điểm Ánh Sao** hiện tại trong ván (hoặc tổng **Cấp Vòm Trời** khi ở Sanctuary).
-  - `onHighScoreChange`: ghi nhận kỷ lục điểm 1 ván cao nhất.
+### 9.2. Lưu Trữ Bền Vững (Offline Local + Backend Tự Host)
+> **Lưu ý:** GDD bản 1.0 ghi "Supabase Cloud Sync". Repo đã **chuyển hoàn toàn sang backend tự host trên VPS cá nhân tại VN** — Supabase đã bị gỡ khỏi `package.json`. Game này **không** dùng Supabase.
 
-### 8.3. Tối Ưu Cho Mobile (`<= 640px`)
+- **Mọi người chơi (kể cả Guest):** Lưu tức thời qua `createGameStorage('astral-arcana')` (key `orz-games:astral-arcana:sanctuary-v1`) — không bao giờ mất tiến độ khi offline.
+- **Bản sao đa thiết bị (chưa làm):** dự kiến thêm bảng `astral_sanctuaries` + endpoint `GET/PUT /api/astral/sanctuary` trên backend tự host (nginx `/api` → `orz-api`), cho phép **đọc chung** (Thăm Vòm Trời bạn bè) nhưng **chỉ chủ sở hữu ghi**. Client vẫn giữ local làm cache, đồng bộ nền khi đăng nhập.
+- **Tương thích `GameShell`:**
+  - `onScoreChange`: **Điểm Ánh Sao** hiện tại trong ván (hoặc **Tổng Cấp Vòm Trời** khi ở Sanctuary).
+  - `onHighScoreChange`: kỷ lục điểm 1 ván cao nhất.
+  - `onExtraStatsChange`: `Dome n/12 · Lv n`, `Moon %`, hoặc `Tier · goal`, `Deck`.
+
+### 9.3. Tối Ưu Cho Mobile (`<= 640px`)
 - Không bắt buộc kéo-thả khó bấm trên màn nhỏ: hỗ trợ song song cả **Kéo-Thả (Drag)** lẫn **Chạm-Chọn Bài → Chạm Ô Tinh Tú (Tap-to-Place)**.
 - Xoay Xuôi/Ngược trên mobile bằng 1 nút **`↻`** gọn ngay trên lá đang chọn (hoặc chạm đúp vào lá).
-- Xòe bài dạng vòng cung gọn sát đáy màn hình, kéo ngang mượt nếu có nhiều hơn 5 lá.
+- Xòe bài dạng vòng cung gọn sát đáy màn hình, kéo ngang mượt (7 lá trên desktop, cuộn ngang trên mobile).
+- Đã kiểm tra ở `390×844`: không tràn ngang (`scrollWidth === clientWidth`), bàn + khay bài cuộn được.
 
 ---
 
-## 9. Lộ Trình Triển Khai 4 Giai Đoạn (Phased Roadmap)
+## 10. Lộ Trình Triển Khai 4 Giai Đoạn (Phased Roadmap)
 
-Để đảm bảo vừa ra mắt sớm chơi đã tay, vừa hoàn thiện độ bóng bẩy đúng chuẩn game chủ đạo:
-
-| Giai đoạn | Phạm vi bàn giao | Tiêu chí hoàn thành (Done Definition) |
+| Giai đoạn | Phạm vi bàn giao | Trạng thái |
 | --- | --- | --- |
-| **Phase 1 — Core Tarot Engine & Visual Craft** | Bộ 12 lá Hoàng Đạo + `TarotCard` 3D Foil & Xoay Xuôi/Ngược + Tinh Đồ 3/5/7 ô + Bộ máy Combo (Hợp Tinh, Tam Hợp, Nguyệt Thực, Đại Thập Tự) + 12 hoạt ảnh chòm sao cơ bản + Web Audio SFX | Chơi trọn 1 ván 3 tầng mượt 60fps trên Desktop & Mobile, cảm giác lật bài và nổ combo cực kỳ đã tay |
-| **Phase 2 — Vòm Trời 12 Cung (Sanctuary Builder)** | `SanctuaryCanvas` tương tác + Nâng cấp 12 Cung (Bậc 0→5) + Thiên Cầu Nghi (Bậc 1→10) + Sương Sao 24h + 10 lá Ẩn Chính + 24 Thánh Vật + Sổ tay Grimoire & Tùy chỉnh bộ bài | Người chơi hoàn toàn có vòng lặp *Chơi Tarot → Gặt Tinh Hoa → Xây Vòm Trời đẹp lên từng ngày* lưu bền vững |
-| **Phase 3 — Daily Sky, Cloud Sync & Flagship Showcase** | Quẻ Bài Hằng Ngày (seed chung) + Đồng bộ Pha Mặt Trăng & Mùa Hoàng Đạo thực + Lưu Cloud Supabase + Bảng Xếp Hạng Quẻ Ngày + Featured Banner nổi bật trên `HomePage` | Trở thành tâm điểm trang chủ ORZ Games, đồng bộ tiến độ đa thiết bị |
-| **Phase 4 — Social Dome & 1v1 Duel of Fate** | Ghé thăm Vòm Trời bạn bè từ khung Chat/Online + Gửi Sao Ước hằng ngày + Chế độ đối kháng **1v1 Duel of Fate** (Online & Local) | Hoàn thiện trọn vẹn trải nghiệm cộng đồng chiêm tinh trên ORZ Games |
+| **Phase 1 — Core Tarot Engine & Visual Craft** | Bộ 12 lá Hoàng Đạo + `TarotCard` 3D Foil & Xoay Xuôi/Ngược + Tinh Đồ 3/5/7 ô + Bộ máy Combo (Hợp Tinh, Tam Hợp, Nguyệt Thực, Đại Thập Tự) + 12 hoạt ảnh chòm sao + Web Audio SFX | ✅ Hoàn thành |
+| **Phase 2 — Vòm Trời 12 Cung (Sanctuary Builder)** | `SanctuaryCanvas` tương tác + Nâng cấp 12 Cung (Bậc 0→5) + Thiên Cầu Nghi (Bậc 1→10) + Sương Sao 24h + 10 lá Ẩn Chính + 6 Thánh Vật + Grimoire & tùy biến bộ bài | ✅ Hoàn thành |
+| **Phase 3 — Daily Sky & Flagship Showcase** | Quẻ Bài Hằng Ngày (seed theo ngày) + Mùa Hoàng Đạo & Pha Mặt Trăng thật + Featured Banner tiếng Anh trên `HomePage` | ✅ Hoàn thành |
+| **Phase 4 — Social Dome & 1v1 Duel of Fate** | Duel of Fate **Local pass-and-play** + **Online qua invite link** (`src/lib/multiplayer.ts`) | ✅ Hoàn thành |
+| **Phase 5 — Juice & Depth** | Cascade từng lá + score ticker + Void Economy + Cosmic Reroll + Placement Sparks + Tier Objectives | ✅ Hoàn thành |
+| **Phase 6 — Narrative** | Lore trên mặt lá + Codex 34 mục + Story Beat 4 kênh + mở khóa dần | ✅ Hoàn thành |
+| **Phase 7 — Social Dome đầy đủ** | Thăm Vòm Trời bạn bè + Gửi Sao Ước + Cloud sync đa thiết bị | ⏳ Chưa làm — cần endpoint sanctuary ở backend tự host |
 
 ---
 
-## 10. Câu Hỏi Chốt Trước Khi Bắt Đầu Code (Open Decisions)
+## 11. Câu Hỏi Chốt (Open Decisions — ĐÃ CHỐT)
 
-Trước khi triển khai **Phase 1**, có 3 lựa chọn thiết kế ngắn để bạn chốt theo gu riêng:
-1. **Nhịp độ ván chơi mặc định:** Bạn thích một ván trải bài ngắn gọn **~3–5 phút (3 tầng)** để chơi nhanh mỗi ngày, hay sâu hơn **~8–12 phút (5 tầng kiểu Balatro)**? *(Khuyến nghị: 3 tầng chuẩn + mở chế độ Endless cho ai muốn chơi dài).*
-2. **Mức độ trưng bày trên Trang Chủ:** Bạn muốn **ASTRAL ARCANA** có một **khối Hero Featured lớn** ngay đầu trang chủ (trên dải các game arcade khác), hay giữ dạng card đồng đều nhưng gắn nhãn `★ Flagship` ở vị trí #1?
-3. **Ngôn ngữ hiển thị trong game:** Giữ **Tiếng Anh** đồng bộ với toàn bộ UI hiện tại của ORZ Games (kèm thuật ngữ chiêm tinh quốc tế), hay làm **song ngữ Việt / Anh**?
+Ba lựa chọn thiết kế đã được chốt trước khi code (áp dụng ngay trong bản này):
+
+1. **Nhịp độ ván chơi mặc định:** ✅ **3 tầng chuẩn** (`Hoàng Hôn → Nửa Đêm → Thiên Đỉnh`, ~4–7 phút). Chế độ 5 tầng/Endless **không** làm ở bản này.
+2. **Mức độ trưng bày trên Trang Chủ:** ✅ **Hero Featured lớn** ngay đầu trang chủ (banner `★ FLAGSHIP` + tiến độ sống + nút `Enter Sanctuary →`), **và** game đứng đầu `src/games/registry.ts` với badge Flagship.
+3. **Ngôn ngữ hiển thị trong game:** ✅ **Song ngữ EN / VI** có toggle trong game, **mặc định EN** — dictionary tập trung tại `i18n.ts`. (Hero flagship trên trang chủ để **tiếng Anh**.)
+
+### Câu hỏi còn mở (chưa quyết)
+1. **Đa thiết bị:** có cần sync Sanctuary lên backend (endpoint `/api/astral/sanctuary`) để chơi tiếp trên máy khác, hay local là đủ?
+2. **Bảng xếp hạng Quẻ Ngày:** có muốn seed daily chung server + leaderboard không? (hiện seed theo ngày nhưng chưa có bảng xếp hạng)
+3. **Thăm Vòm Trời bạn bè / Sao Ước:** cần backend endpoint đọc sanctuary người khác + inbox quà; bạn có muốn làm Phase 7 không?

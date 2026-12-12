@@ -2,31 +2,14 @@ import { ZODIACS } from '../data/zodiacs';
 import { MAJOR_ARCANA, ASTRAL_OMENS } from '../data/majorArcana';
 import { spreadForTier } from '../data/spreads';
 import { pickBoss } from '../data/bosses';
-import type { ElementId, Face, HandCard, RunState, SanctuaryState, SpreadTier } from './types';
+import type { ElementId, Face, HandCard, RunState, SanctuaryState, SpreadTier, TierObjective } from './types';
 import { resolveSpread, type ResolveContext } from './resolver';
+import { objectiveForTier } from './objectives';
 import { seasonElementForDate, isFullMoonPhase } from './astronomy';
+import { mulberry32, shuffle } from './random';
 
-export function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a += 0x6d2b79f5;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-export function shuffle<T>(items: readonly T[], rand: () => number): T[] {
-  const out = [...items];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    const tmp = out[i];
-    out[i] = out[j];
-    out[j] = tmp;
-  }
-  return out;
-}
+// Re-exported so existing consumers (duelEngine, DailyProphecyModal) keep one import site.
+export { mulberry32, shuffle };
 
 let cardSeq = 0;
 function makeCard(partial: Omit<HandCard, 'uid' | 'face'>, face: Face = 'upright'): HandCard {
@@ -40,9 +23,10 @@ export function buildDeck(sanctuary: SanctuaryState, seed: number): HandCard[] {
     sanctuary.deckZodiacs.length > 0 ? sanctuary.deckZodiacs : ZODIACS.map((z) => z.id);
   const deck: HandCard[] = zodiacIds.map((zodiacId) => makeCard({ kind: 'zodiac', zodiacId }));
 
-  // A run draws 5 cards per tier across 3 tiers, so keep the deck playable.
+  // A run draws 7 cards per tier across 3 tiers (plus placement sparks), and the
+  // discard reshuffles back in, so keep a healthy minimum deck size.
   let padIndex = 0;
-  while (deck.length < 18 && zodiacIds.length > 0) {
+  while (deck.length < 24 && zodiacIds.length > 0) {
     deck.push(makeCard({ kind: 'zodiac', zodiacId: zodiacIds[padIndex % zodiacIds.length] }));
     padIndex++;
   }
@@ -64,8 +48,8 @@ export function createRun(sanctuary: SanctuaryState, now = new Date()): RunState
   const seed = Math.floor(Math.random() * 2_000_000_000) + 1;
   const deck = buildDeck(sanctuary, seed);
   const rand = mulberry32(seed ^ 0x9e3779b9);
-  const hand = deck.slice(0, 5);
-  const rest = deck.slice(5);
+  const hand = deck.slice(0, 7);
+  const rest = deck.slice(7);
   void rand;
   void sanctuary.dailyBlessing;
   return {
@@ -75,6 +59,7 @@ export function createRun(sanctuary: SanctuaryState, now = new Date()): RunState
     totalScore: 0,
     tierScore: 0,
     deck: rest,
+    discard: [],
     hand,
     placed: [],
     relics: [],
@@ -87,6 +72,14 @@ export function createRun(sanctuary: SanctuaryState, now = new Date()): RunState
     echoTurns: 0,
     finished: false,
     won: false,
+    voidMarks: 0,
+    rerollsUsed: 0,
+    freeRerolls: 0,
+    goalDebuff: 0,
+    unsealedNodes: [],
+    objective: objectiveForTier(1, seed),
+    objectiveDone: false,
+    placementScore: 0,
   };
 }
 
@@ -107,12 +100,20 @@ export function dailyBlessingElement(sanctuary: SanctuaryState): ElementId | nul
 }
 
 export function drawCards(run: RunState, count: number): RunState {
-  if (run.deck.length === 0) return run;
-  const drawn = run.deck.slice(0, count);
+  let deck = run.deck;
+  let discard = run.discard;
+  // Deckbuilder rule: when the draw pile is empty, reshuffle the discard back in.
+  if (deck.length === 0 && discard.length > 0) {
+    deck = shuffle(discard, mulberry32(run.seed + run.roundInTier * 7919 + deck.length));
+    discard = [];
+  }
+  if (deck.length === 0) return { ...run, discard };
+  const drawn = deck.slice(0, count);
   return {
     ...run,
     hand: [...run.hand, ...drawn],
-    deck: run.deck.slice(count),
+    deck: deck.slice(count),
+    discard,
   };
 }
 
@@ -136,28 +137,6 @@ export function applyTierHazard(run: RunState, tier: SpreadTier): RunState {
   return { ...run, hand, blockedReversed: true };
 }
 
-export function placeCard(run: RunState, handUid: string, nodeId: number): RunState | null {
-  const card = run.hand.find((c) => c.uid === handUid);
-  if (!card) return null;
-  if (run.placed.some((p) => p.nodeId === nodeId)) return null;
-  const spread = spreadForTier(run.tier);
-  const node = spread.nodes.find((n) => n.id === nodeId);
-  if (!node) return null;
-  if (node.sealed) {
-    const neighbourPlaced = spread.edges.some(
-      ([a, b]) =>
-        (a === nodeId && run.placed.some((p) => p.nodeId === b)) ||
-        (b === nodeId && run.placed.some((p) => p.nodeId === a)),
-    );
-    if (!neighbourPlaced) return null;
-  }
-  return {
-    ...run,
-    hand: run.hand.filter((c) => c.uid !== handUid),
-    placed: [...run.placed, { nodeId, card }],
-  };
-}
-
 export function flipHandCard(run: RunState, handUid: string): RunState {
   return {
     ...run,
@@ -169,19 +148,29 @@ export function flipHandCard(run: RunState, handUid: string): RunState {
   };
 }
 
-export function flipPlacedCard(run: RunState, nodeId: number): RunState {
-  return {
+/** Discard the whole hand and draw a fresh one. Costs a free charge or Stardust. */
+export function rerollHand(run: RunState, useFree: boolean): RunState | null {
+  if (run.hand.length === 0) return null;
+  let next: RunState = {
     ...run,
-    placed: run.placed.map((p) =>
-      p.nodeId === nodeId ? { ...p, card: { ...p.card, face: p.card.face === 'upright' ? 'reversed' as Face : 'upright' as Face } } : p,
-    ),
+    discard: [...run.discard, ...run.hand],
+    hand: [],
+    rerollsUsed: run.rerollsUsed + 1,
+    freeRerolls: useFree ? Math.max(0, run.freeRerolls - 1) : run.freeRerolls,
   };
+  next = drawCards(next, 7);
+  return next.hand.length > 0 ? next : null;
 }
 
 export function resolveCurrentTier(
   run: RunState,
   sanctuary: SanctuaryState,
-): { run: RunState; breakdown: ReturnType<typeof resolveSpread>; passed: boolean } {
+): {
+  run: RunState;
+  breakdown: ReturnType<typeof resolveSpread>;
+  passed: boolean;
+  objectiveReward: TierObjective['reward'] | null;
+} {
   const spread = spreadForTier(run.tier);
   const bossNow = bossForTier(run, run.tier).boss;
   const ctx: ResolveContext = {
@@ -195,31 +184,46 @@ export function resolveCurrentTier(
     moonPhaseBonus: run.moonPhaseBonus,
     dailyBlessingElement: sanctuary.dailyBlessing ? (ZODIACS.find((z) => z.id === sanctuary.dailyBlessing)?.element ?? null) : null,
     zodiacTiers: sanctuary.zodiacTiers,
+    voidMarks: run.voidMarks,
+    objective: run.objective,
   };
   const breakdown = resolveSpread(ctx);
   const hasScorpiusUp = run.placed.some((p) => p.card.zodiacId === 'scorpius' && p.card.face === 'upright');
-  const effectiveGoal = hasScorpiusUp ? Math.round(spread.goal * 0.88) : spread.goal;
+  // Scorpius placement sparks shave 10% per stack; its upright face shaves a further 12%.
+  const effectiveGoal = Math.max(
+    1,
+    Math.round(spread.goal * (1 - 0.1 * run.goalDebuff) * (hasScorpiusUp ? 0.88 : 1)),
+  );
   const newTierScore = run.tierScore + breakdown.total;
   const passed = newTierScore >= effectiveGoal;
   const hasTriad = breakdown.aspects.some((a) => a.kind === 'triad');
+  const spentCards = run.placed.map((p) => p.card);
 
   let next: RunState = {
     ...run,
     tierScore: newTierScore,
     totalScore: run.totalScore + breakdown.total,
+    objectiveDone: breakdown.objectiveDone,
   };
 
   if (passed) {
     if (run.tier >= 3) {
-      next = { ...next, finished: true, won: true };
+      next = { ...next, finished: true, won: true, placed: [], discard: [...next.discard, ...spentCards] };
     } else {
+      const nextTier = (run.tier + 1) as SpreadTier;
       next = {
         ...next,
-        tier: (run.tier + 1) as SpreadTier,
+        tier: nextTier,
         roundInTier: 1,
         tierScore: 0,
         echoTurns: 0,
         placed: [],
+        discard: [...next.discard, ...spentCards],
+        // Fresh objective for the new tier, seeded so a run stays deterministic.
+        objective: objectiveForTier(nextTier, run.seed),
+        objectiveDone: false,
+        goalDebuff: 0,
+        unsealedNodes: [],
       };
       next = drawTierHand(next, sanctuary);
     }
@@ -227,25 +231,31 @@ export function resolveCurrentTier(
     const roundsUsed = run.roundInTier + 1;
     const allowed = spread.turns + run.echoTurns;
     if (roundsUsed > allowed) {
-      next = { ...next, finished: true, won: false, roundInTier: roundsUsed };
+      next = { ...next, finished: true, won: false, roundInTier: roundsUsed, discard: [...next.discard, ...spentCards] };
     } else {
+      const kept = next.placed.filter((p) => p.card.zodiacId === 'taurus' && p.card.face === 'upright');
+      const spent = next.placed.filter((p) => !(p.card.zodiacId === 'taurus' && p.card.face === 'upright'));
       next = {
         ...next,
         roundInTier: roundsUsed,
         // A Triad grants one extra Echo placement this tier; otherwise echo is untouched
         // because `allowed` already counted it when it was granted.
         echoTurns: hasTriad ? run.echoTurns + 1 : run.echoTurns,
-        placed: next.placed.filter((p) => !(p.card.zodiacId === 'taurus' && p.card.face === 'upright')),
+        placed: kept,
+        discard: [...next.discard, ...spent.map((p) => p.card)],
+        voidMarks: kept.reduce((n, p) => n + (p.card.face === 'reversed' ? 1 : 0), 0),
       };
       next = drawCards(next, 1);
     }
   }
-  return { run: next, breakdown, passed };
+
+  const objectiveReward = breakdown.objectiveDone ? (breakdown.objective?.reward ?? null) : null;
+  return { run: next, breakdown, passed, objectiveReward };
 }
 
 function drawTierHand(run: RunState, sanctuary: SanctuaryState): RunState {
   void sanctuary;
-  const withHand = drawCards(run, 5);
+  const withHand = drawCards(run, 7);
   return applyTierHazard(withHand, withHand.tier);
 }
 

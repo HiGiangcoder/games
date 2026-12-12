@@ -1,0 +1,537 @@
+/* Register smooth interpolatable accent color for seamless cross-slide nebula tint */
+@property --gsh-accent {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #7dd3fc;
+}
+
+/* -------------------------------------------- Milky Way Game Showcase Hero */
+.gsh-showcase {
+  --gsh-accent: #7dd3fc;
+  position: relative;
+  border-radius: var(--radius-lg, 20px);
+  border: 1px solid rgba(186, 214, 255, 0.28);
+  background: #04081a;
+  overflow: hidden;
+  box-shadow:
+    0 22px 52px -18px rgba(2, 6, 23, 0.85),
+    0 0 38px -14px color-mix(in srgb, var(--gsh-accent) 34%, transparent),
+    inset 0 0 0 1px rgba(224, 242, 254, 0.08);
+  transition:
+    --gsh-accent 560ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 360ms ease,
+    box-shadow 480ms ease;
+}
+
+.gsh-showcase:hover {
+  border-color: color-mix(in srgb, var(--gsh-accent) 52%, rgba(186, 214, 255, 0.36));
+}
+
+.gsh-milkyway-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+/* Subtle nebula tint veil smoothly blending toward each showcased game's accent color */
+.gsh-accent-veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse 52% 84% at 86% 44%,
+      color-mix(in srgb, var(--gsh-accent) 14%, transparent),
+      transparent 68%
+    ),
+    linear-gradient(
+      95deg,
+      rgba(4, 8, 23, 0.36) 0%,
+      rgba(4, 8, 23, 0.14) 52%,
+      rgba(4, 8, 23, 0.04) 100%
+    );
+}
+
+.gsh-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px 18px;
+}
+
+/* --------------------------------------------------------------- top bar */
+.gsh-top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gsh-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.gsh-badge-primary {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(186, 230, 253, 0.42);
+  background: rgba(14, 28, 62, 0.68);
+  backdrop-filter: blur(8px);
+  color: #e0f2fe;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.gsh-badge-cat {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--gsh-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--gsh-accent) 14%, rgba(8, 15, 36, 0.65));
+  color: var(--text-primary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  animation: gsh-badge-fade 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes gsh-badge-fade {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.gsh-badge-beta {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(252, 211, 77, 0.55);
+  background: rgba(252, 211, 77, 0.14);
+  color: #fde68a;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.gsh-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gsh-counter {
+  margin-right: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.gsh-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(186, 214, 255, 0.28);
+  background: rgba(9, 17, 40, 0.72);
+  backdrop-filter: blur(6px);
+  color: var(--text-primary);
+  font-size: 1.05rem;
+  line-height: 1;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gsh-nav-btn:hover {
+  background: rgba(28, 48, 94, 0.85);
+  border-color: rgba(186, 230, 253, 0.65);
+  transform: translateY(-1px);
+}
+
+.gsh-nav-btn:active {
+  transform: scale(0.93);
+}
+
+/* ------------------------------------------- smooth dual-layer slide stage */
+.gsh-stage {
+  position: relative;
+  display: grid;
+  align-items: center;
+  min-height: 158px;
+  margin: -10px -16px;
+  padding: 10px 16px;
+  overflow: hidden;
+}
+
+.gsh-slide {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  will-change: transform, opacity;
+}
+
+/* Entering slide glides smoothly into place on GPU compositor (zero text repaint/snap) */
+.gsh-slide-enter.gsh-dir-next {
+  animation: gsh-enter-next 400ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gsh-slide-enter.gsh-dir-prev {
+  animation: gsh-enter-prev 400ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gsh-slide-enter .gsh-action {
+  animation: gsh-action-in 420ms cubic-bezier(0.22, 1, 0.36, 1) 30ms both;
+}
+
+/* Exiting slide fades and glides away simultaneously without layout jump */
+.gsh-slide-exit {
+  pointer-events: none;
+}
+
+.gsh-slide-exit.gsh-dir-next {
+  animation: gsh-exit-next 320ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.gsh-slide-exit.gsh-dir-prev {
+  animation: gsh-exit-prev 320ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes gsh-enter-next {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes gsh-enter-prev {
+  from {
+    opacity: 0;
+    transform: translate3d(-28px, 0, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes gsh-exit-next {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-24px, 0, 0) scale(0.988);
+  }
+}
+
+@keyframes gsh-exit-prev {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0) scale(0.988);
+  }
+}
+
+@keyframes gsh-action-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.gsh-copy {
+  display: flex;
+  flex: 1 1 360px;
+  flex-direction: column;
+  gap: 7px;
+  max-width: 680px;
+  min-width: 0;
+}
+
+.gsh-title {
+  margin: 0;
+  font-size: clamp(1.45rem, 2.7vw, 2.05rem);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  background: linear-gradient(
+    130deg,
+    #ffffff 12%,
+    color-mix(in srgb, var(--slide-accent, #7dd3fc) 68%, #ffffff) 64%,
+    #e0f2fe 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.gsh-tagline {
+  margin: 0;
+  color: color-mix(in srgb, var(--slide-accent, #7dd3fc) 72%, #f8fafc);
+  font-size: 0.96rem;
+  font-weight: 600;
+  text-shadow: 0 2px 12px rgba(2, 6, 23, 0.85);
+}
+
+.gsh-desc {
+  margin: 0;
+  color: #e2e8f0;
+  font-size: 0.9rem;
+  line-height: 1.52;
+  min-height: calc(1.52em * 2);
+  text-shadow: 0 1px 10px rgba(2, 6, 23, 0.85);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.gsh-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin-top: 4px;
+}
+
+.gsh-highlight {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(252, 211, 77, 0.36);
+  background: rgba(252, 211, 77, 0.1);
+  color: #fde68a;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.gsh-meta-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(186, 214, 255, 0.22);
+  background: rgba(11, 20, 45, 0.65);
+  color: #e2e8f0;
+  font-size: 0.74rem;
+  font-weight: 500;
+}
+
+.gsh-tag {
+  color: rgba(186, 214, 255, 0.78);
+  font-size: 0.75rem;
+  font-family: var(--font-mono);
+}
+
+/* --------------------------------------------------------- emblem + CTA */
+.gsh-action {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 6px;
+}
+
+.gsh-emblem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 86px;
+  height: 86px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 38% 35%,
+    color-mix(in srgb, var(--slide-accent, #7dd3fc) 26%, rgba(16, 28, 62, 0.85)),
+    rgba(6, 12, 30, 0.9) 72%
+  );
+  border: 1px solid color-mix(in srgb, var(--slide-accent, #7dd3fc) 55%, rgba(255, 255, 255, 0.2));
+  box-shadow:
+    0 0 28px -4px color-mix(in srgb, var(--slide-accent, #7dd3fc) 55%, transparent),
+    inset 0 0 18px color-mix(in srgb, var(--slide-accent, #7dd3fc) 22%, transparent);
+}
+
+.gsh-emblem-orbit {
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  border: 1px dashed color-mix(in srgb, var(--slide-accent, #7dd3fc) 45%, transparent);
+  animation: gsh-orbit-spin 22s linear infinite;
+}
+
+@keyframes gsh-orbit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.gsh-emblem-icon {
+  font-size: 2.55rem;
+  line-height: 1;
+  filter: drop-shadow(0 0 14px color-mix(in srgb, var(--slide-accent, #7dd3fc) 70%, transparent));
+}
+
+.gsh-cta {
+  white-space: nowrap;
+  padding: 10px 20px;
+  font-weight: 700;
+  box-shadow: 0 8px 24px -8px color-mix(in srgb, var(--slide-accent, #7dd3fc) 65%, transparent);
+}
+
+/* --------------------------------------------------- bottom game dock */
+.gsh-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(186, 214, 255, 0.14);
+}
+
+.gsh-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(186, 214, 255, 0.16);
+  background: rgba(7, 14, 34, 0.62);
+  backdrop-filter: blur(6px);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  overflow: hidden;
+  transition:
+    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 240ms ease,
+    box-shadow 260ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gsh-pill:hover {
+  background: rgba(20, 36, 74, 0.78);
+  border-color: rgba(186, 214, 255, 0.36);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+}
+
+.gsh-pill-active {
+  background: color-mix(in srgb, var(--pill-accent, #7dd3fc) 20%, rgba(10, 20, 48, 0.88));
+  border-color: color-mix(in srgb, var(--pill-accent, #7dd3fc) 62%, rgba(255, 255, 255, 0.22));
+  color: #ffffff;
+  box-shadow: 0 0 18px -6px color-mix(in srgb, var(--pill-accent, #7dd3fc) 65%, transparent);
+}
+
+.gsh-pill-icon {
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.gsh-pill-title {
+  white-space: nowrap;
+}
+
+.gsh-pill-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--pill-accent, #7dd3fc);
+  transform-origin: left center;
+  animation: gsh-progress-fill linear forwards;
+}
+
+.gsh-pill-progress-paused {
+  animation-play-state: paused;
+}
+
+@keyframes gsh-progress-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gsh-badge-cat,
+  .gsh-slide-enter,
+  .gsh-slide-exit,
+  .gsh-slide-enter .gsh-action,
+  .gsh-emblem-orbit,
+  .gsh-pill-progress {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .gsh-inner {
+    padding: 16px;
+    gap: 12px;
+  }
+
+  .gsh-stage {
+    min-height: 224px;
+  }
+
+  .gsh-action {
+    flex-direction: row;
+    width: 100%;
+    justify-content: space-between;
+    padding: 2px 0;
+  }
+
+  .gsh-emblem {
+    width: 62px;
+    height: 62px;
+  }
+
+  .gsh-emblem-icon {
+    font-size: 1.9rem;
+  }
+
+  .gsh-selector {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .gsh-selector::-webkit-scrollbar {
+    display: none;
+  }
+}

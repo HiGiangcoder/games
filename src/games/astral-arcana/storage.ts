@@ -17,6 +17,9 @@ export function loadSanctuary(): SanctuaryState {
     deckMajors: Array.isArray(stored.deckMajors) ? stored.deckMajors : base.deckMajors,
     deckOmens: Array.isArray(stored.deckOmens) ? stored.deckOmens : base.deckOmens,
     relicsOwned: Array.isArray(stored.relicsOwned) ? stored.relicsOwned : base.relicsOwned,
+    seenZodiacs: Array.isArray(stored.seenZodiacs) ? stored.seenZodiacs : base.seenZodiacs,
+    seenMajors: Array.isArray(stored.seenMajors) ? stored.seenMajors : base.seenMajors,
+    seenOmens: Array.isArray(stored.seenOmens) ? stored.seenOmens : base.seenOmens,
     locale: stored.locale === 'vi' ? 'vi' : 'en',
   };
 }

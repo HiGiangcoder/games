@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GameComponentProps } from '../types';
-import type { Locale, ResolveBreakdown, RunState, SanctuaryState } from './engine/types';
-import { ELEMENT_META, ZODIAC_BY_ID } from './data/zodiacs';
+import type { Locale, ResolveBreakdown, RunState, SanctuaryState, TierObjective, LocalizedText } from './engine/types';
+import type { CascadeStep } from './engine/cascade';
+import { buildCascade, stepDurationMs } from './engine/cascade';
+import { storyBeatFor, type StoryBeat } from './data/lore';
+import { ZODIAC_BY_ID } from './data/zodiacs';
 import { spreadForTier } from './data/spreads';
 import { BOSSES, pickBoss, TIER_II_HAZARD } from './data/bosses';
 import {
@@ -18,9 +21,10 @@ import {
   applyDraft,
   createRun,
   draftOptionsFor,
-  flipPlacedCard,
   resolveCurrentTier,
+  rerollHand,
 } from './engine/runManager';
+import { flipPlaced } from './engine/placement';
 import { isFullMoonPhase, moonIllumination, seasonZodiacIdForDate } from './engine/astronomy';
 import { loadSanctuary, saveSanctuary } from './storage';
 import { t, ui } from './i18n';
@@ -30,11 +34,23 @@ import { DailyProphecyModal } from './components/DailyProphecyModal';
 import { ZodiacUpgradeDrawer } from './components/ZodiacUpgradeDrawer';
 import { GrimoireView } from './components/GrimoireView';
 import { DuelView } from './components/DuelView';
+import { StoryBanner } from './components/StoryBanner';
 import { astralSfx, disposeAstralAudio } from './renderer/soundEngine';
-import { MAJOR_BY_ID, OMEN_BY_ID, RELIC_BY_ID } from './data/majorArcana';
+import { HowToPlayModal } from './components/HowToPlayModal';
 import './AstralArcana.css';
 
 type View = 'sanctuary' | 'table' | 'grimoire' | 'duel';
+
+/** Everything a finished resolve needs, held while the cascade plays out. */
+interface PendingResolve {
+  nextRun: RunState;
+  breakdown: ResolveBreakdown;
+  passed: boolean;
+  steps: CascadeStep[];
+  sanctuaryAfter: SanctuaryState;
+  objectiveReward: TierObjective['reward'] | null;
+  prevTier: number;
+}
 
 export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
   const [sanctuary, setSanctuary] = useState<SanctuaryState>(() => loadSanctuary());
@@ -45,9 +61,18 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
   const [resolving, setResolving] = useState(false);
   const [draftChoices, setDraftChoices] = useState<Array<{ kind: 'major' | 'omen' | 'relic'; id: string }> | null>(null);
   const [showDaily, setShowDaily] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   const [dewTick, setDewTick] = useState(0);
   const [shakeKey, setShakeKey] = useState(0);
+  const [cascadeSteps, setCascadeSteps] = useState<CascadeStep[]>([]);
+  const [cascadeIndex, setCascadeIndex] = useState(-1);
+  const [spark, setSpark] = useState<LocalizedText | null>(null);
+  const [storyBeat, setStoryBeat] = useState<StoryBeat | null>(null);
   const bestRef = useRef(sanctuary.bestRunScore);
+  const timersRef = useRef<number[]>([]);
+  const pendingRef = useRef<PendingResolve | null>(null);
+  const storyQueueRef = useRef<StoryBeat[]>([]);
+  const sparkTimerRef = useRef<number | null>(null);
 
   const locale: Locale = sanctuary.locale;
   const seasonId = seasonZodiacIdForDate(new Date());
@@ -70,6 +95,9 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
     const id = window.setInterval(() => setDewTick((v) => v + 1), 30_000);
     return () => {
       window.clearInterval(id);
+      for (const timer of timersRef.current) window.clearTimeout(timer);
+      timersRef.current = [];
+      if (sparkTimerRef.current) window.clearTimeout(sparkTimerRef.current);
       disposeAstralAudio();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -88,61 +116,182 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
     }
   }, [view, run, sanctuary, onScoreChange, onExtraStatsChange]);
 
+  const pushStory = useCallback((beat: StoryBeat | null) => {
+    if (!beat) return;
+    storyQueueRef.current.push(beat);
+    setStoryBeat((current) => current ?? storyQueueRef.current.shift() ?? null);
+  }, []);
+
+  const dismissStory = useCallback(() => {
+    setStoryBeat(storyQueueRef.current.shift() ?? null);
+  }, []);
+
   const startRun = useCallback(() => {
     const fresh = createRun(sanctuary);
     setRun(fresh);
     setBreakdown(null);
     setDraftChoices(null);
+    setCascadeSteps([]);
+    setCascadeIndex(-1);
     setView('table');
     astralSfx.draw();
-    const next = { ...sanctuary, runsPlayed: sanctuary.runsPlayed + 1 };
-    persist(next);
-  }, [persist, sanctuary]);
+    pushStory(storyBeatFor('run-start'));
+    // Meet the opening hand once and their Codex entries unlock.
+    const zodiacs = Array.from(
+      new Set([...sanctuary.seenZodiacs, ...fresh.hand.map((c) => c.zodiacId).filter((v): v is string => Boolean(v))]),
+    );
+    const majors = Array.from(
+      new Set([...sanctuary.seenMajors, ...fresh.hand.filter((c) => c.majorId).map((c) => c.majorId as string)]),
+    );
+    const omens = Array.from(
+      new Set([...sanctuary.seenOmens, ...fresh.hand.filter((c) => c.omenId).map((c) => c.omenId as string)]),
+    );
+    persist({
+      ...sanctuary,
+      runsPlayed: sanctuary.runsPlayed + 1,
+      seenZodiacs: zodiacs,
+      seenMajors: majors,
+      seenOmens: omens,
+    });
+  }, [persist, pushStory, sanctuary]);
+
+  const clearCascadeTimers = useCallback(() => {
+    for (const id of timersRef.current) window.clearTimeout(id);
+    timersRef.current = [];
+  }, []);
+
+  const showSpark = useCallback((text: LocalizedText) => {
+    setSpark(text);
+    if (sparkTimerRef.current) window.clearTimeout(sparkTimerRef.current);
+    sparkTimerRef.current = window.setTimeout(() => setSpark(null), 2400);
+  }, []);
+
+  /** Called when the last cascade step lands: commit rewards, run and follow-up UI. */
+  const finishCascade = useCallback(() => {
+    clearCascadeTimers();
+    const pending = pendingRef.current;
+    if (!pending) return;
+    pendingRef.current = null;
+
+    const { nextRun, passed, steps, sanctuaryAfter, objectiveReward, prevTier } = pending;
+    setCascadeIndex(steps.length - 1);
+    persist(sanctuaryAfter);
+    setRun(nextRun);
+    setResolving(false);
+    onScoreChange?.(nextRun.totalScore);
+
+    if (objectiveReward) astralSfx.objectiveChime();
+    if (nextRun.finished) {
+      if (nextRun.won) {
+        astralSfx.win();
+        pushStory(storyBeatFor('win'));
+      } else {
+        pushStory(storyBeatFor('lose'));
+      }
+    } else if (passed && nextRun.tier > prevTier) {
+      setDraftChoices(draftOptionsFor(nextRun.seed + nextRun.tier * 131));
+      pushStory(storyBeatFor(`tier-${nextRun.tier}` as 'tier-1' | 'tier-2' | 'tier-3'));
+      if (nextRun.tier === 3) pushStory(storyBeatFor('boss', pickBoss(nextRun.seed + 3 * 7919).id));
+    }
+  }, [clearCascadeTimers, onScoreChange, persist, pushStory]);
 
   const handleResolve = useCallback(() => {
     if (!run || resolving) return;
-    setResolving(true);
-    astralSfx.resolveGood();
-    const { run: nextRun, breakdown: result, passed } = resolveCurrentTier(run, sanctuary);
-    setBreakdown(result);
+    const { run: nextRun, breakdown: result, passed, objectiveReward } = resolveCurrentTier(
+      run,
+      sanctuary,
+    );
 
-    const hasBigAspect = result.aspects.some((a) => a.multiplier >= 3);
-    if (hasBigAspect) {
-      setShakeKey((k) => k + 1);
-      astralSfx.eclipse();
-    } else {
-      result.aspects.forEach((_, i) => window.setTimeout(() => astralSfx.comboStep(i), i * 160));
-    }
+    const spread = spreadForTier(run.tier);
+    const steps = buildCascade(result, spread, run.placed);
 
+    // Rewards land when the cascade finishes, not before, so the numbers stay honest.
     const rewarded = addRunRewards(sanctuary, {
-      stardust: result.stardustEarned,
-      moonShards: result.moonShardsEarned,
-      essence: result.essenceEarned,
+      stardust: result.stardustEarned + (objectiveReward?.stardust ?? 0),
+      moonShards: result.moonShardsEarned + (objectiveReward?.moonShards ?? 0),
+      essence: {
+        ...result.essenceEarned,
+        ...Object.fromEntries(
+          Object.entries(objectiveReward?.essence ?? {}).map(([el, amount]) => [
+            el,
+            (result.essenceEarned[el as keyof typeof result.essenceEarned] ?? 0) + (amount ?? 0),
+          ]),
+        ),
+      },
     });
-    const isDailyDay = sanctuary.dailyDate === new Date().toISOString().slice(0, 10);
-    const dailyBest = isDailyDay ? Math.max(sanctuary.dailyBest, nextRun.totalScore) : sanctuary.dailyBest;
+    const today = new Date().toISOString().slice(0, 10);
+    const dailyBest =
+      sanctuary.dailyDate === today ? Math.max(sanctuary.dailyBest, nextRun.totalScore) : sanctuary.dailyBest;
     const bestRunScore = Math.max(sanctuary.bestRunScore, nextRun.totalScore);
     if (bestRunScore > bestRef.current) {
       bestRef.current = bestRunScore;
       onHighScoreChange?.(bestRunScore);
     }
-    persist({ ...rewarded, dailyBest, bestRunScore });
 
-    window.setTimeout(() => {
-      setResolving(false);
-      setRun(nextRun);
-      onScoreChange?.(nextRun.totalScore);
-      if (nextRun.finished) {
-        if (nextRun.won) astralSfx.win();
-        setBreakdown(result);
-      } else if (passed && nextRun.tier > run.tier) {
-        setDraftChoices(draftOptionsFor(nextRun.seed + nextRun.tier * 131));
-        setBreakdown(result);
-      } else {
-        setBreakdown(result);
-      }
-    }, 450);
-  }, [onHighScoreChange, onScoreChange, persist, resolving, run, sanctuary]);
+    pendingRef.current = {
+      nextRun,
+      breakdown: result,
+      passed,
+      steps,
+      sanctuaryAfter: { ...rewarded, dailyBest, bestRunScore },
+      objectiveReward,
+      prevTier: run.tier,
+    };
+
+    setResolving(true);
+    setBreakdown(result);
+    setCascadeSteps(steps);
+    setCascadeIndex(-1);
+    setShakeKey((k) => k + 1);
+    astralSfx.resolveGood();
+
+    clearCascadeTimers();
+    let elapsed = 0;
+    steps.forEach((step, i) => {
+      elapsed += stepDurationMs(step);
+      const id = window.setTimeout(() => {
+        setCascadeIndex(i);
+        if (step.kind === 'card') astralSfx.cascadeCard(i);
+        else if (step.kind === 'aspect') astralSfx.aspectBell(step.aspect.kind, i);
+        else if (step.kind === 'objective') astralSfx.objectiveChime();
+        if (i === steps.length - 1) finishCascade();
+      }, elapsed);
+      timersRef.current.push(id);
+    });
+  }, [clearCascadeTimers, finishCascade, onHighScoreChange, onScoreChange, resolving, run, sanctuary]);
+
+  /** Fast-forward the cascade (button or click on the board while resolving). */
+  const skipCascade = useCallback(() => {
+    if (!pendingRef.current) return;
+    clearCascadeTimers();
+    finishCascade();
+  }, [clearCascadeTimers, finishCascade]);
+
+  const rerollCost = 40 + 20 * (run?.rerollsUsed ?? 0);
+  const canReroll = Boolean(run && !resolving && (run.freeRerolls > 0 || sanctuary.stardust >= rerollCost));
+
+  const handleReroll = useCallback(() => {
+    if (!run || resolving) return;
+    const useFree = run.freeRerolls > 0;
+    const cost = useFree ? 0 : 40 + 20 * run.rerollsUsed;
+    if (!useFree && sanctuary.stardust < cost) {
+      astralSfx.error();
+      showSpark({ en: 'Not enough Stardust to reroll.', vi: 'Không đủ Bụi Sao để đảo bài.' });
+      return;
+    }
+    const next = rerollHand(run, useFree);
+    if (!next) {
+      astralSfx.error();
+      return;
+    }
+    setRun(next);
+    if (!useFree) persist({ ...sanctuary, stardust: sanctuary.stardust - cost });
+    astralSfx.reroll();
+    showSpark({
+      en: useFree ? `Free reroll — ${next.hand.length} new cards.` : `Reroll (-${cost} ✨) — ${next.hand.length} new cards.`,
+      vi: useFree ? `Reroll miễn phí — ${next.hand.length} lá mới.` : `Đảo bài (-${cost} ✨) — ${next.hand.length} lá mới.`,
+    });
+  }, [persist, resolving, run, sanctuary, showSpark]);
 
   const handleDraftPick = useCallback(
     (choice: { kind: 'major' | 'omen' | 'relic'; id: string }) => {
@@ -152,8 +301,42 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
       setDraftChoices(null);
       setBreakdown(null);
       astralSfx.place();
+      // Meeting a Major/Omen in a run unlocks its Codex entry.
+      if (choice.kind === 'major') {
+        const list = Array.from(new Set([...sanctuary.seenMajors, choice.id]));
+        if (list.length !== sanctuary.seenMajors.length) {
+          persist({ ...sanctuary, seenMajors: list });
+        }
+      } else if (choice.kind === 'omen') {
+        const list = Array.from(new Set([...sanctuary.seenOmens, choice.id]));
+        if (list.length !== sanctuary.seenOmens.length) {
+          persist({ ...sanctuary, seenOmens: list });
+        }
+      }
     },
-    [run],
+    [persist, run, sanctuary],
+  );
+
+  /** Every card that reaches your hand or the table unlocks its Codex entry. */
+  const handleRunChange = useCallback(
+    (next: RunState) => {
+      setRun(next);
+      const seen = [...next.hand, ...next.placed.map((p) => p.card)];
+      const zodiacs = seen.map((c) => c.zodiacId).filter((v): v is string => Boolean(v));
+      const majors = seen.map((c) => c.majorId).filter((v): v is string => Boolean(v));
+      const omens = seen.map((c) => c.omenId).filter((v): v is string => Boolean(v));
+      const nextZ = Array.from(new Set([...sanctuary.seenZodiacs, ...zodiacs]));
+      const nextM = Array.from(new Set([...sanctuary.seenMajors, ...majors]));
+      const nextO = Array.from(new Set([...sanctuary.seenOmens, ...omens]));
+      if (
+        nextZ.length !== sanctuary.seenZodiacs.length ||
+        nextM.length !== sanctuary.seenMajors.length ||
+        nextO.length !== sanctuary.seenOmens.length
+      ) {
+        persist({ ...sanctuary, seenZodiacs: nextZ, seenMajors: nextM, seenOmens: nextO });
+      }
+    },
+    [persist, sanctuary],
   );
 
   const handleHarvest = useCallback(() => {
@@ -270,7 +453,7 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
   const handleFlipPlaced = useCallback(
     (nodeId: number) => {
       if (!run) return;
-      setRun(flipPlacedCard(run, nodeId));
+      setRun(flipPlaced(run, nodeId));
       setBreakdown(null);
     },
     [run],
@@ -338,7 +521,7 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
       )}
 
       {view === 'table' && run && (
-        <div key={shakeKey} className={shakeKey > 0 ? 'aa-shake' : undefined} style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <div key={shakeKey} className={`aa-play ${shakeKey > 0 ? 'aa-shake' : ''}`}>
           <TarotTableView
             run={run}
             sanctuary={sanctuary}
@@ -360,61 +543,31 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
             }
             resolving={resolving}
             breakdown={breakdown}
-            onRunChange={setRun}
+            cascadeSteps={cascadeSteps}
+            cascadeIndex={cascadeIndex}
+            spark={spark}
+            draftChoices={run.finished ? null : draftChoices}
+            finished={run.finished ? { won: run.won, score: run.totalScore } : null}
+            onSpark={showSpark}
+            onDraftPick={handleDraftPick}
+            onBackToSanctuary={() => {
+              setView('sanctuary');
+              setRun(null);
+              setBreakdown(null);
+              setDraftChoices(null);
+            }}
+            onNewRun={startRun}
+            onOpenHelp={() => setShowHelp(true)}
+            onSkip={skipCascade}
+            onReroll={handleReroll}
+            rerollCost={rerollCost}
+            canReroll={canReroll}
+            onRunChange={handleRunChange}
             onResolve={handleResolve}
             onFlipPlaced={handleFlipPlaced}
           />
 
-          {draftChoices && !run.finished && (
-            <div className="aa-draft" role="dialog" aria-label={ui(locale, 'chooseDraft')}>
-              <strong>{ui(locale, 'chooseDraft')}</strong>
-              <div className="aa-draft-row">
-                {draftChoices.map((choice) => {
-                  const label =
-                    choice.kind === 'major'
-                      ? `${MAJOR_BY_ID[choice.id]?.glyph ?? '✦'} ${locale === 'vi' ? MAJOR_BY_ID[choice.id]?.nameVi : MAJOR_BY_ID[choice.id]?.nameEn}`
-                      : choice.kind === 'omen'
-                        ? `${OMEN_BY_ID[choice.id]?.glyph ?? '✦'} ${locale === 'vi' ? OMEN_BY_ID[choice.id]?.nameVi : OMEN_BY_ID[choice.id]?.nameEn}`
-                        : `${RELIC_BY_ID[choice.id]?.glyph ?? '🏺'} ${locale === 'vi' ? RELIC_BY_ID[choice.id]?.nameVi : RELIC_BY_ID[choice.id]?.nameEn}`;
-                  const desc =
-                    choice.kind === 'major'
-                      ? t(locale, MAJOR_BY_ID[choice.id]?.effect ?? { en: '', vi: '' })
-                      : choice.kind === 'omen'
-                        ? t(locale, OMEN_BY_ID[choice.id]?.effect ?? { en: '', vi: '' })
-                        : t(locale, RELIC_BY_ID[choice.id]?.description ?? { en: '', vi: '' });
-                  return (
-                    <button key={`${choice.kind}-${choice.id}`} type="button" className="aa-draft-choice" onClick={() => handleDraftPick(choice)}>
-                      <strong>{label}</strong>
-                      <span className="aa-muted small">{desc}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {run.finished && (
-            <div className="aa-draft" role="status">
-              <strong>
-                {run.won
-                  ? `${ui(locale, 'passed')} ✨ ${run.totalScore.toLocaleString()}`
-                  : `${ui(locale, 'failed')} ✨ ${run.totalScore.toLocaleString()}`}
-              </strong>
-              <p className="aa-muted">
-                {locale === 'vi'
-                  ? 'Tinh hoa đã bay về Vòm Trời. Nâng cấp một cung rồi trải ván mới nhé.'
-                  : 'Essence has flowed back to your Dome. Upgrade a sign, then deal a new spread.'}
-              </p>
-              <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center', flexWrap: 'wrap' }}>
-                <button type="button" className="btn" onClick={() => { setView('sanctuary'); setRun(null); setBreakdown(null); }}>
-                  {ui(locale, 'backToSanctuary')}
-                </button>
-                <button type="button" className="btn btn-primary" onClick={startRun}>
-                  {ui(locale, 'newRun')}
-                </button>
-              </div>
-            </div>
-          )}
+          <StoryBanner beat={storyBeat} locale={locale} onDismiss={dismissStory} />
         </div>
       )}
 
@@ -438,11 +591,6 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
 
       {view === 'duel' && <DuelView locale={locale} sanctuary={sanctuary} onBack={() => setView('sanctuary')} />}
 
-      <p className="aa-muted" style={{ textAlign: 'center', margin: 0 }}>
-        {ELEMENT_META.fire.glyph} {locale === 'vi' ? 'Hỏa' : 'Fire'} · {ELEMENT_META.earth.glyph} {locale === 'vi' ? 'Thổ' : 'Earth'} · {ELEMENT_META.air.glyph} {locale === 'vi' ? 'Khí' : 'Air'} · {ELEMENT_META.water.glyph}
-        {locale === 'vi' ? 'Thủy' : 'Water'} — {locale === 'vi' ? 'Tam Hợp ×3 · Nguyệt Thực ×4 · Đại Thập Tự ×2.5' : 'Trine ×3 · Eclipse ×4 · Grand Cross ×2.5'}
-      </p>
-
       <DailyProphecyModal
         open={showDaily}
         locale={locale}
@@ -450,6 +598,8 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
         onClose={() => setShowDaily(false)}
         onDraw={handleDailyDraw}
       />
+
+      <HowToPlayModal open={showHelp} locale={locale} onClose={() => setShowHelp(false)} />
     </div>
   );
 }

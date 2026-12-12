@@ -1,0 +1,202 @@
+import { ZODIAC_BY_ID } from '../data/zodiacs';
+import type { LocalizedText, PlacedCard, RunState, SpreadDef } from './types';
+import { drawCards } from './runManager';
+
+export interface PlacementResult {
+  run: RunState;
+  /** Short toast describing the Placement Spark, if any. */
+  effect: LocalizedText | null;
+}
+
+function localized(en: string, vi: string): LocalizedText {
+  return { en, vi };
+}
+
+/** Sealed nodes that are still locked and not yet reachable from a placed neighbour. */
+function lockedSealedNodes(run: RunState, spread: SpreadDef): number[] {
+  const placedNodes = new Set(run.placed.map((p) => p.nodeId));
+  return spread.nodes
+    .filter((n) => n.sealed && !run.unsealedNodes.includes(n.id))
+    .filter((n) => {
+      if (placedNodes.has(n.id)) return false;
+      return !spread.edges.some(([a, b]) =>
+        (a === n.id && placedNodes.has(b)) || (b === n.id && placedNodes.has(a)),
+      );
+    })
+    .map((n) => n.id);
+}
+
+function unsealOne(run: RunState, spread: SpreadDef, preferAdjacent: boolean): number | null {
+  const locked = lockedSealedNodes(run, spread);
+  if (locked.length === 0) return null;
+  const placedNodes = new Set(run.placed.map((p) => p.nodeId));
+  const adjacent = locked.filter((id) =>
+    spread.edges.some(([a, b]) => (a === id && placedNodes.has(b)) || (b === id && placedNodes.has(a))),
+  );
+  const pick = (preferAdjacent && adjacent[0]) || locked[0];
+  return pick ?? null;
+}
+
+/**
+ * Placement Spark: every card does something the moment it lands, so placement is a
+ * decision with immediate feedback instead of waiting for Resolve.
+ */
+export function placeCard(run: RunState, handUid: string, nodeId: number, spread: SpreadDef): PlacementResult | null {
+  const card = run.hand.find((c) => c.uid === handUid);
+  if (!card) return null;
+  if (run.placed.some((p) => p.nodeId === nodeId)) return null;
+  const node = spread.nodes.find((n) => n.id === nodeId);
+  if (!node) return null;
+
+  const placedNodes = new Set(run.placed.map((p) => p.nodeId));
+  const reachable = spread.edges.some(([a, b]) =>
+    (a === nodeId && placedNodes.has(b)) || (b === nodeId && placedNodes.has(a)),
+  );
+  if (node.sealed && !run.unsealedNodes.includes(nodeId) && !reachable) return null;
+
+  let next: RunState = {
+    ...run,
+    hand: run.hand.filter((c) => c.uid !== handUid),
+    placed: [...run.placed, { nodeId, card } satisfies PlacedCard],
+    // A Reversed card on the table is a Void Mark.
+    voidMarks: run.voidMarks + (card.face === 'reversed' ? 1 : 0),
+  };
+
+  const draw = (n: number) => {
+    next = drawCards(next, n);
+  };
+
+  let effect: LocalizedText | null = null;
+
+  if (card.kind === 'zodiac' && card.zodiacId) {
+    const zodiac = ZODIAC_BY_ID[card.zodiacId];
+    switch (card.zodiacId) {
+      case 'aries':
+        next = { ...next, tierScore: next.tierScore + 30, placementScore: next.placementScore + 30 };
+        effect = localized('Aries spark: +30 Starlight', 'Bạch Dương: +30 Ánh Sao');
+        break;
+      case 'taurus':
+        next = { ...next, freeRerolls: next.freeRerolls + 1 };
+        effect = localized('Taurus spark: +1 free Reroll', 'Kim Ngưu: +1 Reroll miễn phí');
+        break;
+      case 'gemini':
+        draw(1);
+        effect = localized('Gemini spark: draw 1', 'Song Tử: rút 1 lá');
+        break;
+      case 'cancer':
+        draw(1);
+        next = { ...next, voidMarks: Math.max(0, next.voidMarks - 1) };
+        effect = localized('Cancer spark: draw 1, cleanse 1 Void Mark', 'Cự Giải: rút 1 lá, hoá 1 dấu Void');
+        break;
+      case 'leo':
+        next = { ...next, tierScore: next.tierScore + 40, placementScore: next.placementScore + 40 };
+        effect = localized('Leo spark: +40 Starlight', 'Sư Tử: +40 Ánh Sao');
+        break;
+      case 'virgo': {
+        const opened = unsealOne(next, spread, true);
+        if (opened !== null) {
+          next = { ...next, unsealedNodes: [...next.unsealedNodes, opened] };
+          effect = localized('Virgo spark: unseals a neighbouring node', 'Xử Nữ: mở ô Phong Ấn kề bên');
+        } else {
+          draw(1);
+          effect = localized('Virgo spark: draw 1', 'Xử Nữ: rút 1 lá');
+        }
+        break;
+      }
+      case 'libra': {
+        const flipped = next.placed.find((p) => p.card.face === 'reversed');
+        if (flipped) {
+          next = {
+            ...next,
+            placed: next.placed.map((p) =>
+              p.nodeId === flipped.nodeId ? { ...p, card: { ...p.card, face: 'upright' as const } } : p,
+            ),
+            voidMarks: Math.max(0, next.voidMarks - 1),
+          };
+          effect = localized('Libra spark: balances a Reversed card upright', 'Thiên Bình: cân 1 lá Ngược về Xuôi');
+        } else {
+          draw(1);
+          effect = localized('Libra spark: draw 1', 'Thiên Bình: rút 1 lá');
+        }
+        break;
+      }
+      case 'scorpius':
+        next = { ...next, goalDebuff: next.goalDebuff + 1 };
+        effect = localized('Scorpius spark: tier goal -10%', 'Bọ Cạp: đích tầng -10%');
+        break;
+      case 'sagittarius': {
+        const opened = unsealOne(next, spread, false);
+        if (opened !== null) {
+          next = { ...next, unsealedNodes: [...next.unsealedNodes, opened] };
+          effect = localized('Sagittarius spark: unseals a node', 'Nhân Mã: mở 1 ô Phong Ấn');
+        } else {
+          draw(1);
+          effect = localized('Sagittarius spark: draw 1', 'Nhân Mã: rút 1 lá');
+        }
+        break;
+      }
+      case 'capricorn':
+        next = { ...next, echoTurns: next.echoTurns + 1 };
+        effect = localized('Capricorn spark: +1 Echo placement', 'Ma Kết: +1 lượt đặt Echo');
+        break;
+      case 'aquarius':
+        draw(2);
+        effect = localized('Aquarius spark: draw 2', 'Bảo Bình: rút 2 lá');
+        break;
+      case 'pisces': {
+        if (next.hand.length > 0) {
+          const target = next.hand[Math.floor(Math.random() * next.hand.length)];
+          next = {
+            ...next,
+            hand: next.hand.map((c) =>
+              c.uid === target.uid
+                ? { ...c, face: c.face === 'upright' ? ('reversed' as const) : ('upright' as const) }
+                : c,
+            ),
+            voidMarks: Math.max(
+              0,
+              next.voidMarks + (target.face === 'upright' ? -1 : 1),
+            ),
+          };
+          effect = localized('Pisces spark: flips a card in hand', 'Song Ngư: đảo 1 lá trên tay');
+        } else {
+          draw(1);
+          effect = localized('Pisces spark: draw 1', 'Song Ngư: rút 1 lá');
+        }
+        break;
+      }
+      default:
+        effect = localized(`${zodiac?.nameEn ?? 'Sign'} awakens`, `${zodiac?.nameVi ?? 'Cung'} thức tỉnh`);
+        break;
+    }
+  } else if (card.kind === 'major') {
+    draw(2);
+    next = { ...next, tierScore: next.tierScore + 40, placementScore: next.placementScore + 40 };
+    effect = localized('Major Arcana: draw 2, +40 Starlight', 'Major Arcana: rút 2 lá, +40 Ánh Sao');
+  } else {
+    const opened = unsealOne(next, spread, true);
+    if (opened !== null) {
+      next = { ...next, unsealedNodes: [...next.unsealedNodes, opened] };
+      effect = localized('Astral Omen: unseals a node', 'Thiên Tượng: mở 1 ô Phong Ấn');
+    } else {
+      draw(1);
+      effect = localized('Astral Omen: draw 1', 'Thiên Tượng: rút 1 lá');
+    }
+  }
+
+  return { run: next, effect };
+}
+
+/** Flip a card already on the table, keeping the Void Meter in sync. */
+export function flipPlaced(run: RunState, nodeId: number): RunState {
+  const current = run.placed.find((p) => p.nodeId === nodeId);
+  if (!current) return run;
+  const nextFace = current.card.face === 'upright' ? ('reversed' as const) : ('upright' as const);
+  return {
+    ...run,
+    placed: run.placed.map((p) =>
+      p.nodeId === nodeId ? { ...p, card: { ...p.card, face: nextFace } } : p,
+    ),
+    voidMarks: Math.max(0, run.voidMarks + (current.card.face === 'upright' ? 1 : -1)),
+  };
+}

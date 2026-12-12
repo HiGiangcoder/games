@@ -6,6 +6,7 @@ import { battleshipMeta } from './battleship/meta';
 import { minesweeperMeta } from './minesweeper/meta';
 import { ticTacToeMeta } from './tic-tac-toe/meta';
 import { othelloMeta } from './othelo/meta';
+import { echoVoyagerMeta } from './echo-voyager/meta';
 import { EXTERNAL_GAME_CONFIGS, type ExternalGameConfig } from './external';
 
 /**
@@ -28,6 +29,7 @@ const BUILTIN_GAMES: readonly GameDefinition[] = [
   { ...minesweeperMeta, load: () => import('./minesweeper/Minesweeper') },
   { ...ticTacToeMeta, load: () => import('./tic-tac-toe/TicTacToe') },
   { ...othelloMeta, load: () => import('./othelo/Othello') },
+  { ...echoVoyagerMeta, load: () => import('./echo-voyager/EchoVoyager') },
 ];
 
 function embedDefinition(meta: ExternalGameConfig): GameDefinition {

@@ -195,9 +195,8 @@ function CrescentMoonChatIcon() {
 }
 
 interface MoonLightBeam {
-  id: number;
-  angle: number;
-  spreadDeg: number;
+  angleRad: number;
+  tanSpread: number;
   lengthVmax: number;
   alpha: number;
   breatheMs: number;
@@ -210,7 +209,8 @@ interface MoonLightBeam {
 interface MoonAuraLayer {
   id: number;
   originY: number;
-  fadingOut: boolean;
+  createdAt: number;
+  fadeOutAt: number | null;
   beams: MoonLightBeam[];
 }
 
@@ -238,8 +238,77 @@ const MOON_BEAM_SPECS: ReadonlyArray<{
 ];
 
 const MOON_BEAM_REVEAL_ORDER = [6, 3, 9, 1, 11, 5, 8, 2, 10, 4, 7, 0, 12] as const;
+const MOON_FADE_CLEANUP_MS = 1280;
+const MOON_FRAME_INTERVAL_MS = 33; // ~30fps: silky for slow 5.4s-9.6s breathing light with low CPU/GPU
 
-function buildMoonAuraLayer(id: number, originY: number): MoonAuraLayer {
+let cachedMoonBeamSprites: { pale: HTMLCanvasElement; warm: HTMLCanvasElement } | null = null;
+
+/** Pre-render a tiny 256x128 feathered optical light cone sprite once (256 KB total). */
+function createMoonBeamSprite(warm: boolean): HTMLCanvasElement {
+  const width = 256;
+  const height = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+  const halfH = height * 0.5;
+  const maxTheta = Math.atan2(halfH, width);
+
+  for (let y = 0; y < height; y += 1) {
+    const dy = y - halfH + 0.5;
+    for (let x = 0; x < width; x += 1) {
+      const dx = x + 0.5;
+      const r = Math.hypot(dx, dy) / width;
+      if (r >= 1) continue;
+
+      const angNorm = Math.abs(Math.atan2(dy, dx)) / maxTheta;
+      if (angNorm >= 1) continue;
+
+      // Gaussian-like angular feathering to 0 at cone edge (zero hard edges).
+      const ang = Math.pow(Math.cos(angNorm * Math.PI * 0.5), 2.3);
+      // Bright rich gold near moon edge (0..14%), steep falloff into blue theme further out.
+      const rad =
+        r < 0.04 ? 0.62 + 0.38 * (r / 0.04) : Math.pow(1 - (r - 0.04) / 0.96, 3.2);
+      const alpha = ang * rad;
+      if (alpha <= 0.001) continue;
+
+      const core = Math.pow(ang, 1.8);
+      const red = warm ? 245 + 9 * ang : 250 + 5 * ang;
+      const green = warm ? 158 + 82 * ang : 204 + 48 * ang;
+      const blue = warm ? 11 + 127 * core : 21 + 207 * core;
+
+      const idx = (y * width + x) * 4;
+      data[idx] = Math.round(red);
+      data[idx + 1] = Math.round(green);
+      data[idx + 2] = Math.round(blue);
+      data[idx + 3] = Math.round(Math.min(1, alpha) * 255);
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function getMoonBeamSprites(): { pale: HTMLCanvasElement; warm: HTMLCanvasElement } {
+  if (!cachedMoonBeamSprites) {
+    cachedMoonBeamSprites = {
+      pale: createMoonBeamSprite(false),
+      warm: createMoonBeamSprite(true),
+    };
+  }
+  return cachedMoonBeamSprites;
+}
+
+function smoothstep01(t: number): number {
+  const c = Math.min(1, Math.max(0, t));
+  return c * c * (3 - 2 * c);
+}
+
+function buildMoonAuraLayer(id: number, originY: number, now: number): MoonAuraLayer {
   const rankByIndex = new Map<number, number>();
   MOON_BEAM_REVEAL_ORDER.forEach((beamIndex, rank) => {
     rankByIndex.set(beamIndex, rank);
@@ -247,32 +316,27 @@ function buildMoonAuraLayer(id: number, originY: number): MoonAuraLayer {
 
   const beams: MoonLightBeam[] = MOON_BEAM_SPECS.map((spec, idx) => {
     const rank = rankByIndex.get(idx) ?? idx;
-    const angleJitter = Number(((Math.random() - 0.5) * 2.8).toFixed(2));
+    const angleDeg = spec.angle + (Math.random() - 0.5) * 2.8;
     return {
-      id: idx,
-      angle: Number((spec.angle + angleJitter).toFixed(2)),
-      spreadDeg: spec.spreadDeg,
+      angleRad: (angleDeg * Math.PI) / 180,
+      tanSpread: Math.tan((spec.spreadDeg * Math.PI) / 180),
       lengthVmax: spec.lengthVmax,
       alpha: spec.alpha,
       breatheMs: spec.breatheMs,
-      phaseMs: -Math.round(((idx * 0.61803398875) % 1) * spec.breatheMs),
+      phaseMs: ((idx * 0.61803398875) % 1) * spec.breatheMs * 2,
       showDelayMs: rank * 52,
       hideDelayMs: (MOON_BEAM_SPECS.length - 1 - rank) * 44,
       warm: spec.warm,
     };
   });
 
-  return { id, originY, fadingOut: false, beams };
+  return { id, originY, createdAt: now, fadeOutAt: null, beams };
 }
 
 /**
- * Feather-soft, translucent golden moonlight beams radiating calmly across the
- * entire night sky from the closed Full Moon (submerged at z-index: 1).
- *
- * - Soft diffused shafts of atmospheric light (no harsh streaks or shooting motion).
- * - Each light layer locks its own spawn Y, so dragging the moon button up/down
- *   never pulls existing light beams across the screen.
- * - Blooms in and dissolves softly one beam at a time when closing/opening chat.
+ * Single lightweight soft-resolution <canvas> renderer for the Full Moon's golden light beams
+ * (z-index: 1, screen-blended). Replaces 13 huge CSS GPU compositor layers (~80-300 MB VRAM)
+ * with ONE ~2 MB canvas and pauses automatically when hidden or when chat is open.
  */
 function MoonRaysBackdrop({
   railTop,
@@ -285,17 +349,181 @@ function MoonRaysBackdrop({
   dragging: boolean;
   brightness: number;
 }) {
-  const [layers, setLayers] = useState<MoonAuraLayer[]>([]);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const layersRef = useRef<MoonAuraLayer[]>([]);
   const layerSeqRef = useRef(0);
   const activeLayerIdRef = useRef<number | null>(null);
   const activeOriginYRef = useRef<number | null>(null);
-  const cleanupTimersRef = useRef<Set<number>>(new Set());
+  const targetBrightnessRef = useRef(brightness);
+  const currentBrightnessRef = useRef(brightness);
+  const wakeLoopRef = useRef<(() => void) | null>(null);
+
+  targetBrightnessRef.current = brightness;
 
   useEffect(() => {
-    const timers = cleanupTimersRef.current;
+    const canvas = canvasRef.current;
+    if (
+      !canvas ||
+      typeof window === 'undefined' ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const sprites = getMoonBeamSprites();
+
+    let vw = window.innerWidth;
+    let vh = window.innerHeight;
+    let scale = 0.5;
+    let rafId = 0;
+    let lastDrawAt = 0;
+    let disposed = false;
+
+    const resize = () => {
+      vw = Math.max(1, window.innerWidth);
+      vh = Math.max(1, window.innerHeight);
+      // Soft backing buffer capped at 960px longest side (~2 MB VRAM even on 4K Retina!).
+      scale = Math.min(0.75, Math.max(0.35, 960 / Math.max(vw, vh, 1)));
+      const targetW = Math.max(1, Math.round(vw * scale));
+      const targetH = Math.max(1, Math.round(vh * scale));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      lastDrawAt = 0;
+    };
+
+    const drawFrame = (now: number) => {
+      rafId = 0;
+      if (disposed) return;
+      if (document.hidden) return;
+
+      if (now - lastDrawAt < MOON_FRAME_INTERVAL_MS && lastDrawAt > 0) {
+        rafId = window.requestAnimationFrame(drawFrame);
+        return;
+      }
+      lastDrawAt = now;
+
+      // Prune fully dissolved layers.
+      const liveLayers = layersRef.current.filter(
+        (layer) => layer.fadeOutAt === null || now - layer.fadeOutAt < MOON_FADE_CLEANUP_MS,
+      );
+      layersRef.current = liveLayers;
+
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.clearRect(0, 0, vw, vh);
+
+      if (liveLayers.length === 0) {
+        return; // Sleep at 0% CPU/GPU when no moonlight layers are visible.
+      }
+
+      // Smoothly interpolate altitude brightness as user drags moon up/down.
+      const targetB = targetBrightnessRef.current;
+      currentBrightnessRef.current += (targetB - currentBrightnessRef.current) * 0.25;
+      const masterB = currentBrightnessRef.current;
+
+      const vmax = Math.max(vw, vh) / 100;
+      const originX = vw - 29;
+      ctx.globalCompositeOperation = 'screen';
+
+      for (const layer of liveLayers) {
+        // 1. Rich golden edge halo concentrated right beside the closed Full Moon.
+        const haloBloom = smoothstep01((now - layer.createdAt) / 780);
+        const haloFade =
+          layer.fadeOutAt === null ? 1 : 1 - smoothstep01((now - layer.fadeOutAt - 60) / 680);
+        const haloWave = 0.5 + 0.5 * Math.cos(((now - layer.createdAt) / 7500) * Math.PI);
+        const haloAlpha = haloBloom * haloFade * (0.66 + 0.34 * haloWave) * masterB;
+
+        if (haloAlpha > 0.004) {
+          const haloRadius = 22 * vmax * (1 + 0.06 * (1 - haloWave));
+          const grad = ctx.createRadialGradient(
+            originX,
+            layer.originY,
+            0,
+            originX,
+            layer.originY,
+            haloRadius,
+          );
+          grad.addColorStop(0, 'rgba(255, 251, 224, 0.56)');
+          grad.addColorStop(0.15, 'rgba(253, 224, 71, 0.34)');
+          grad.addColorStop(0.34, 'rgba(250, 204, 21, 0.14)');
+          grad.addColorStop(0.56, 'rgba(245, 158, 11, 0.04)');
+          grad.addColorStop(0.84, 'rgba(245, 158, 11, 0)');
+          ctx.globalAlpha = haloAlpha;
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(originX, layer.originY, haloRadius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // 2. 13 soft optical light beams continuously pulsing bright <-> dark.
+        for (const beam of layer.beams) {
+          const bloom = smoothstep01((now - layer.createdAt - beam.showDelayMs) / 760);
+          if (bloom <= 0.002) continue;
+          const fade =
+            layer.fadeOutAt === null
+              ? 1
+              : 1 - smoothstep01((now - layer.fadeOutAt - beam.hideDelayMs) / 560);
+          if (fade <= 0.002) continue;
+
+          const wave = 0.5 - 0.5 * Math.cos(((now + beam.phaseMs) / beam.breatheMs) * Math.PI);
+          const beamAlpha = beam.alpha * (0.06 + 0.94 * wave) * bloom * fade * masterB;
+          if (beamAlpha <= 0.003) continue;
+
+          const len = beam.lengthVmax * vmax * (0.84 + 0.22 * wave);
+          const halfH = len * beam.tanSpread * (0.92 + 0.12 * wave);
+          const sprite = beam.warm ? sprites.warm : sprites.pale;
+
+          ctx.save();
+          ctx.translate(originX, layer.originY);
+          ctx.rotate(beam.angleRad);
+          ctx.globalAlpha = beamAlpha;
+          ctx.drawImage(sprite, 0, -halfH, len, halfH * 2);
+          ctx.restore();
+        }
+      }
+
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      rafId = window.requestAnimationFrame(drawFrame);
+    };
+
+    const wakeLoop = () => {
+      if (disposed || document.hidden || rafId !== 0) return;
+      lastDrawAt = 0;
+      rafId = window.requestAnimationFrame(drawFrame);
+    };
+    wakeLoopRef.current = wakeLoop;
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (layersRef.current.length > 0) {
+        wakeLoop();
+      }
+    };
+
+    const onResize = () => {
+      resize();
+      if (layersRef.current.length > 0) wakeLoop();
+    };
+
+    resize();
+    window.addEventListener('resize', onResize);
+    document.addEventListener('visibilitychange', onVisibility);
+    if (layersRef.current.length > 0) wakeLoop();
+
     return () => {
-      for (const id of timers) window.clearTimeout(id);
-      timers.clear();
+      disposed = true;
+      wakeLoopRef.current = null;
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
@@ -306,33 +534,25 @@ function MoonRaysBackdrop({
     ) {
       activeLayerIdRef.current = null;
       activeOriginYRef.current = null;
-      setLayers([]);
+      layersRef.current = [];
       return;
     }
 
-    const scheduleLayerRemoval = (layerId: number | null) => {
-      if (layerId === null) return;
-      const timerId = window.setTimeout(() => {
-        cleanupTimersRef.current.delete(timerId);
-        setLayers((prev) => prev.filter((item) => item.id !== layerId));
-      }, 1350);
-      cleanupTimersRef.current.add(timerId);
-    };
+    const now = performance.now();
 
     if (!visible) {
-      const prevId = activeLayerIdRef.current;
-      if (prevId !== null) {
+      if (activeLayerIdRef.current !== null) {
         activeLayerIdRef.current = null;
         activeOriginYRef.current = null;
-        setLayers((prev) =>
-          prev.map((item) => (item.fadingOut ? item : { ...item, fadingOut: true })),
+        layersRef.current = layersRef.current.map((layer) =>
+          layer.fadeOutAt !== null ? layer : { ...layer, fadeOutAt: now },
         );
-        scheduleLayerRemoval(prevId);
+        wakeLoopRef.current?.();
       }
       return;
     }
 
-    // While dragging the moon button, keep existing light shafts completely stationary.
+    // While dragging the moon button, keep existing light beams completely stationary.
     if (dragging) return;
 
     const targetOriginY = railTop + 26;
@@ -341,90 +561,19 @@ function MoonRaysBackdrop({
       return;
     }
 
-    const prevId = activeLayerIdRef.current;
     layerSeqRef.current += 1;
-    const nextLayer = buildMoonAuraLayer(layerSeqRef.current, targetOriginY);
+    const nextLayer = buildMoonAuraLayer(layerSeqRef.current, targetOriginY, now);
     activeLayerIdRef.current = nextLayer.id;
     activeOriginYRef.current = targetOriginY;
 
-    setLayers((prev) => {
-      const faded = prev
-        .slice(-2)
-        .map((item) => (item.fadingOut ? item : { ...item, fadingOut: true }));
-      return [...faded, nextLayer];
-    });
-    scheduleLayerRemoval(prevId);
+    const faded = layersRef.current
+      .slice(-2)
+      .map((layer) => (layer.fadeOutAt !== null ? layer : { ...layer, fadeOutAt: now }));
+    layersRef.current = [...faded, nextLayer];
+    wakeLoopRef.current?.();
   }, [visible, dragging, railTop]);
 
-  if (layers.length === 0) return null;
-
-  return (
-    <div
-      className="chat-moon-rays-layer"
-      style={{ '--moon-brightness': brightness } as CSSProperties}
-      aria-hidden="true"
-    >
-      {layers.map((layer) => (
-        <div
-          key={layer.id}
-          className={`chat-moon-aura-group ${layer.fadingOut ? 'chat-moon-aura-fading' : ''}`}
-        >
-          <div className="chat-moon-aura-halo" style={{ top: `${layer.originY}px` }}>
-            <span className="chat-moon-aura-halo-glow" />
-          </div>
-
-          {layer.beams.map((beam) => {
-            const s = beam.spreadDeg;
-            const s0 = `${(90 - s).toFixed(2)}deg`;
-            const s1 = `${(90 - s * 0.65).toFixed(2)}deg`;
-            const s2 = `${(90 - s * 0.3).toFixed(2)}deg`;
-            const s4 = `${(90 + s * 0.3).toFixed(2)}deg`;
-            const s5 = `${(90 + s * 0.65).toFixed(2)}deg`;
-            const s6 = `${(90 + s).toFixed(2)}deg`;
-
-            return (
-              <div
-                key={beam.id}
-                className="chat-moon-ray-origin"
-                style={{
-                  top: `${layer.originY}px`,
-                  transform: `rotate(${beam.angle}deg)`,
-                }}
-              >
-                <span
-                  className="chat-moon-ray-fade"
-                  style={{ '--hide-delay': `${beam.hideDelayMs}ms` } as CSSProperties}
-                >
-                  <span
-                    className="chat-moon-ray-bloom"
-                    style={{ '--show-delay': `${beam.showDelayMs}ms` } as CSSProperties}
-                  >
-                    <span
-                      className={`chat-moon-beam-cone ${beam.warm ? 'chat-moon-beam-cone-warm' : ''}`}
-                      style={
-                        {
-                          '--beam-len': `${beam.lengthVmax}vmax`,
-                          '--beam-alpha': beam.alpha,
-                          '--beam-dur': `${beam.breatheMs}ms`,
-                          '--beam-phase': `${beam.phaseMs}ms`,
-                          '--s0': s0,
-                          '--s1': s1,
-                          '--s2': s2,
-                          '--s4': s4,
-                          '--s5': s5,
-                          '--s6': s6,
-                        } as CSSProperties
-                      }
-                    />
-                  </span>
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      ))}
-    </div>
-  );
+  return <canvas ref={canvasRef} className="chat-moon-rays-layer" aria-hidden="true" />;
 }
 
 function ScreenVideo({ stream, className }: { stream: MediaStream; className: string }) {

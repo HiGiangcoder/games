@@ -78,6 +78,42 @@ export const astralSfx = {
   resolveGood() {
     playSfx('collect');
   },
+  cascadeCard(step: number) {
+    const freq = PENTATONIC[Math.min(step, PENTATONIC.length - 1)];
+    tone(freq, 0, 0.34, 'sine', 0.13);
+  },
+  aspectBell(kind: string, step: number) {
+    const base = PENTATONIC[Math.min(step + 2, PENTATONIC.length - 1)];
+    if (kind === 'eclipse') {
+      tone(261.63, 0, 1.2, 'sine', 0.16);
+      tone(392, 0.1, 1.1, 'sine', 0.12);
+      tone(523.25, 0.2, 1.4, 'triangle', 0.1);
+      playSfx('bong');
+      return;
+    }
+    if (kind === 'grandCross') {
+      tone(base, 0, 1.1, 'sine', 0.16);
+      tone(base * 1.5, 0.06, 0.9, 'triangle', 0.1);
+      tone(base * 2, 0.12, 1.2, 'sine', 0.08);
+      playSfx('bong');
+      return;
+    }
+    tone(base, 0, 0.7, 'sine', 0.16);
+    tone(base * 2, 0.05, 0.5, 'triangle', 0.09);
+  },
+  objectiveChime() {
+    [0, 1, 2].forEach((i) => tone(PENTATONIC[i + 3], i * 0.07, 0.55, 'sine', 0.13));
+    playSfx('confirmation');
+  },
+  voidWarning() {
+    tone(196, 0, 0.5, 'sawtooth', 0.07);
+    tone(155.56, 0.1, 0.55, 'sawtooth', 0.06);
+    playSfx('error');
+  },
+  reroll() {
+    [0, 1, 2, 3].forEach((i) => tone(PENTATONIC[7 - i], i * 0.04, 0.3, 'triangle', 0.1));
+    playSfx('switch');
+  },
   win() {
     playSfx('win');
     [0, 1, 2, 3].forEach((i) => tone(PENTATONIC[i + 2], i * 0.09, 0.6, 'sine', 0.12));

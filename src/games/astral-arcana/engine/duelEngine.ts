@@ -150,6 +150,8 @@ export function resolveDuel(state: DuelState): DuelState {
     moonPhaseBonus: false,
     dailyBlessingElement: null,
     zodiacTiers: {} as Record<string, number>,
+    voidMarks: 0,
+    objective: null,
   };
 
   const hostBreakdown = resolveSpread({ ...baseCtx, placed: hostPlaced });

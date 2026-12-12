@@ -1,13 +1,16 @@
 import { ZODIAC_BY_ID, ZODIACS, ELEMENT_META } from '../data/zodiacs';
 import { RELIC_BY_ID, MAJOR_BY_ID } from '../data/majorArcana';
+import { evaluateObjective } from './objectives';
 import type {
   AspectHit,
   BossDef,
+  CardValue,
   ElementId,
   HandCard,
   PlacedCard,
   ResolveBreakdown,
   SpreadDef,
+  TierObjective,
 } from './types';
 
 export interface ResolveContext {
@@ -21,6 +24,9 @@ export interface ResolveContext {
   moonPhaseBonus: boolean;
   dailyBlessingElement: ElementId | null;
   zodiacTiers: Record<string, number>;
+  /** Void Marks from Reversed cards — drives Radiant Purity / Void Backlash. */
+  voidMarks: number;
+  objective: TierObjective | null;
 }
 
 function zodiacOf(card: HandCard) {
@@ -129,10 +135,24 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   let baseSum = 0;
   let bonusSum = 0;
   const perCardBonus = new Map<number, number>();
+  const perCardValues: CardValue[] = [];
 
   const addLine = (en: string, vi: string, value: number) => {
     if (value !== 0) lines.push({ label: { en, vi }, value });
   };
+  /** Multiplier lines carry no additive value but must still be shown. */
+  const addFactorLine = (en: string, vi: string) => {
+    lines.push({ label: { en, vi }, value: 0 });
+  };
+
+  // Left-to-right order of the spread: used to schedule aspect VFX in the cascade
+  // so a combo fires the moment the card that completes it lights up.
+  const nodeX = (id: number) => spread.nodes.find((n) => n.id === id)?.x ?? 0;
+  const order = [...placed].sort((a, b) => nodeX(a.nodeId) - nodeX(b.nodeId) || a.nodeId - b.nodeId);
+  const rank = new Map<number, number>();
+  order.forEach((p, i) => rank.set(p.nodeId, i));
+  const lastRank = (nodes: readonly number[]) =>
+    nodes.reduce((m, n) => Math.max(m, rank.get(n) ?? 0), 0);
 
   // --- Aries pioneer momentum (first placed upright/reversed bonus handled below)
   const sortedByPlacement = [...placed].sort((a, b) => a.nodeId - b.nodeId);
@@ -278,47 +298,79 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
       score += 40;
     }
 
+    // Boss "lock" mechanic: an omen suppresses one face across the whole spread.
+    if (boss && boss.lockFactor !== 'none') {
+      const locked =
+        (boss.lockFactor === 'reversed' && card.face === 'reversed') ||
+        (boss.lockFactor === 'upright' && card.face === 'upright');
+      if (locked) score = Math.round(score * 0.5);
+    }
+
+    perCardValues.push({ nodeId, uid: card.uid, base: score, bonus: perCardBonus.get(nodeId) ?? 0 });
     baseSum += score;
     bonusSum += perCardBonus.get(nodeId) ?? 0;
   }
 
   // Major arcana board-wide bonuses (simplified instant effects)
   const majorBonusLines: Array<{ en: string; vi: string; value: number }> = [];
+  const majorBonusByNode = new Map<number, number>();
+  const addMajorBonus = (nodeId: number, amount: number) => {
+    if (amount <= 0) return;
+    bonusSum += amount;
+    majorBonusByNode.set(nodeId, (majorBonusByNode.get(nodeId) ?? 0) + amount);
+  };
   for (const p of placed) {
     if (p.card.kind !== 'major' || !p.card.majorId) continue;
     const id = p.card.majorId;
-    if (id === 'empress') bonusSum += placed.filter((x) => elementOf(x.card) === 'earth').length * 80;
-    if (id === 'strength') bonusSum += placed.filter((x) => elementOf(x.card) === 'fire').length * 100;
-    if (id === 'emperor') bonusSum += 120;
-    if (id === 'hierophant') bonusSum += placed.filter((x) => x.card.face === 'reversed').length * 60;
-    if (id === 'chariot') bonusSum += 140;
-    if (id === 'fool') bonusSum += 90;
+    if (id === 'empress') addMajorBonus(p.nodeId, placed.filter((x) => elementOf(x.card) === 'earth').length * 80);
+    if (id === 'strength') addMajorBonus(p.nodeId, placed.filter((x) => elementOf(x.card) === 'fire').length * 100);
+    if (id === 'emperor') addMajorBonus(p.nodeId, 120);
+    if (id === 'hierophant') addMajorBonus(p.nodeId, placed.filter((x) => x.card.face === 'reversed').length * 60);
+    if (id === 'chariot') addMajorBonus(p.nodeId, 140);
+    if (id === 'fool') addMajorBonus(p.nodeId, 90);
     majorBonusLines.push({ en: MAJOR_BY_ID[id]?.nameEn ?? id, vi: MAJOR_BY_ID[id]?.nameVi ?? id, value: MAJOR_BY_ID[id]?.power ?? 0 });
   }
   for (const line of majorBonusLines) addLine(line.en, line.vi, Math.min(line.value, bonusSum));
+  // Attribute those bonuses to their card so the cascade's running total adds up.
+  for (const cardValue of perCardValues) {
+    const extra = majorBonusByNode.get(cardValue.nodeId);
+    if (extra) cardValue.bonus += extra;
+  }
 
   // --- Aspects ---
   let aspectMultiplierSum = 0;
 
   // Conjunction: linked pair same element or adjacent zodiac order
   let conjunctionCount = 0;
+  let conjunctionRank = Number.MAX_SAFE_INTEGER;
   for (const [a, b] of spread.edges) {
     const pa = byNode.get(a);
     const pb = byNode.get(b);
     if (!pa || !pb || !pa.card.zodiacId || !pb.card.zodiacId) continue;
     const sameElement = elementOf(pa.card) !== null && elementOf(pa.card) === elementOf(pb.card);
     const adjacent = isAdjacentZodiac(pa.card.zodiacId, pb.card.zodiacId);
-    if (sameElement || adjacent) conjunctionCount++;
+    if (sameElement || adjacent) {
+      conjunctionCount++;
+      // The aspect is live as soon as the earliest qualifying pair is complete.
+      conjunctionRank = Math.min(
+        conjunctionRank,
+        Math.max(rank.get(a) ?? 0, rank.get(b) ?? 0),
+      );
+    }
   }
   if (conjunctionCount > 0) {
     const retriggerBonus = hasRelic('gilded-compass') ? conjunctionCount * 70 : conjunctionCount * 45;
+    const conjunctionIncrement = 0.25 * Math.min(2, conjunctionCount);
     bonusSum += retriggerBonus;
-    aspectMultiplierSum += 0.25 * Math.min(2, conjunctionCount);
+    aspectMultiplierSum += conjunctionIncrement;
     aspects.push({
+      id: 'conjunction',
       kind: 'conjunction',
       title: { en: 'Conjunction', vi: 'Hợp Tinh' },
       detail: { en: `${conjunctionCount} linked resonance pair(s) retrigger.`, vi: `${conjunctionCount} cặp cộng hưởng nối dây được kích hoạt lại.` },
-      multiplier: 0.25 * Math.min(2, conjunctionCount),
+      multiplier: conjunctionIncrement,
+      increment: conjunctionIncrement,
+      firstSatisfiedAt: conjunctionRank,
       nodes: placed.map((p) => p.nodeId),
     });
     addLine('Conjunction retrigger', 'Hợp Tinh kích hoạt lại', retriggerBonus);
@@ -336,8 +388,11 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
     }
   }
   if (trineElement) {
-    aspectMultiplierSum += trineMultiplier - 1;
+    const trineNodes = placed.filter((p) => elementOf(p.card) === trineElement).map((p) => p.nodeId);
+    const trineIncrement = trineMultiplier - 1;
+    aspectMultiplierSum += trineIncrement;
     aspects.push({
+      id: 'trine',
       kind: 'trine',
       title: { en: 'Grand Trine', vi: 'Tam Hợp' },
       detail: {
@@ -345,7 +400,9 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
         vi: `Ba cung ${ELEMENT_META[trineElement].labelVi} cộng hưởng ×3.0.`,
       },
       multiplier: trineMultiplier,
-      nodes: placed.filter((p) => elementOf(p.card) === trineElement).map((p) => p.nodeId),
+      increment: trineIncrement,
+      firstSatisfiedAt: lastRank(trineNodes),
+      nodes: trineNodes,
     });
     addLine('Grand Trine ×3.0', 'Tam Hợp ×3.0', 0);
   }
@@ -360,10 +417,13 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
     if (pa.card.face === pb.card.face) continue;
     eclipseHit = true;
     aspects.push({
+      id: 'eclipse-perfect',
       kind: 'eclipse',
       title: { en: 'Perfect Eclipse', vi: 'Nguyệt Thực Đối Xung' },
       detail: { en: 'Opposite signs, one upright and one reversed, eclipse ×4.0.', vi: 'Hai cung đối xứng, một Xuôi một Ngược tạo Nguyệt Thực ×4.0.' },
       multiplier: 4.0,
+      increment: 3.0,
+      firstSatisfiedAt: lastRank([a, b]),
       nodes: [a, b],
     });
     break;
@@ -378,13 +438,17 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   const uprightCount = placed.filter((p) => p.card.face === 'upright').length;
   const reversedCount = placed.filter((p) => p.card.face === 'reversed').length;
   if (libraReversed && uprightCount === reversedCount && placed.length >= 4) {
+    const scaleNodes = placed.filter((p) => p.card.zodiacId === 'libra').map((p) => p.nodeId);
     aspectMultiplierSum += 1.5;
     aspects.push({
+      id: 'broken-scale',
       kind: 'eclipse',
       title: { en: 'Broken Scale', vi: 'Phá Vỡ Cán Cân' },
       detail: { en: 'Upright and reversed are perfectly balanced ×2.5.', vi: 'Xuôi và Ngược cân bằng tuyệt đối ×2.5.' },
       multiplier: 2.5,
-      nodes: placed.filter((p) => p.card.zodiacId === 'libra').map((p) => p.nodeId),
+      increment: 1.5,
+      firstSatisfiedAt: Math.max(lastRank(scaleNodes), placed.length - 1),
+      nodes: scaleNodes,
     });
   }
 
@@ -399,12 +463,16 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
         const mods = new Set([p, ...neighbours.map((n) => byNode.get(n)!).filter(Boolean)].map((x) => ZODIAC_BY_ID[x.card.zodiacId ?? '']?.modality).filter(Boolean));
         if (mods.size === 3) {
           triadHit = true;
+          const triadNodes = [p.nodeId, ...neighbours];
           aspects.push({
+            id: 'triad',
             kind: 'triad',
             title: { en: 'Modality Triad', vi: 'Tam Giác Khởi–Cố–Biến' },
             detail: { en: 'Cardinal + Fixed + Mutable linked: gain an Echo placement.', vi: 'Khởi + Cố + Biến nối nhau: nhận thêm 1 lượt đặt Echo.' },
             multiplier: 1.35,
-            nodes: [p.nodeId, ...neighbours],
+            increment: 0.35,
+            firstSatisfiedAt: lastRank(triadNodes),
+            nodes: triadNodes,
           });
           break;
         }
@@ -417,11 +485,22 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   const grandCross = present.size === 4 || (present.size === 3 && wildcardElement !== null && !present.has(wildcardElement));
   if (grandCross) {
     aspectMultiplierSum += 1.5;
+    // Fire the moment the fourth distinct element lands (left-to-right).
+    const seen = new Set<ElementId>();
+    let crossRank = 0;
+    order.forEach((p, i) => {
+      const el = elementOf(p.card);
+      if (el) seen.add(el);
+      if (seen.size >= 4) crossRank = i;
+    });
     aspects.push({
+      id: 'grand-cross',
       kind: 'grandCross',
       title: { en: 'Grand Cross', vi: 'Đại Thập Tự' },
       detail: { en: 'All four elements resonate ×2.5 and curses are cleansed.', vi: 'Đủ 4 nguyên tố cộng hưởng ×2.5 và hoá giải lời nguyền.' },
       multiplier: 2.5,
+      increment: 1.5,
+      firstSatisfiedAt: crossRank,
       nodes: placed.map((p) => p.nodeId),
     });
   }
@@ -437,15 +516,27 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
     if (relic) relicMultiplier *= relic.multiplier;
   }
 
-  const bossMultiplier = boss ? bossNullified : 1;
+  // Void economy: 0 Reversed cards rewards pure alignment, 3+ punishes the gamble.
+  const voidMarks = ctx.voidMarks;
+  const voidFactor = voidMarks === 0 ? 1.1 : voidMarks >= 3 ? 0.85 : 1;
+
+  const bossMultiplier = (boss ? bossNullified : 1) * voidFactor;
   const aspectFactor = 1 + aspectMultiplierSum;
   const total = Math.max(0, Math.round((baseSum + bonusSum) * aspectFactor * relicMultiplier * bossMultiplier));
 
   addLine('Base Starlight', 'Ánh Sao gốc', baseSum);
   if (bonusSum !== 0) addLine('Synergy bonus', 'Bonus cộng hưởng', bonusSum);
-  if (aspectFactor !== 1) addLine(`Aspects ×${aspectFactor.toFixed(2)}`, `Góc chiếu ×${aspectFactor.toFixed(2)}`, 0);
-  if (relicMultiplier !== 1) addLine(`Relics ×${relicMultiplier.toFixed(2)}`, `Thánh Vật ×${relicMultiplier.toFixed(2)}`, 0);
-  if (bossMultiplier !== 1) addLine(`Boss ×${bossMultiplier.toFixed(2)}`, `Boss ×${bossMultiplier.toFixed(2)}`, 0);
+  if (aspectFactor !== 1) addFactorLine(`Aspects ×${aspectFactor.toFixed(2)}`, `Góc chiếu ×${aspectFactor.toFixed(2)}`);
+  if (relicMultiplier !== 1) addFactorLine(`Relics ×${relicMultiplier.toFixed(2)}`, `Thánh Vật ×${relicMultiplier.toFixed(2)}`);
+  if (boss && bossNullified !== 1) addFactorLine(`Boss ×${bossNullified.toFixed(2)}`, `Boss ×${bossNullified.toFixed(2)}`);
+  if (voidFactor !== 1) {
+    addFactorLine(
+      voidFactor > 1 ? 'Radiant Purity ×1.10' : 'Void Backlash ×0.85',
+      voidFactor > 1 ? 'Tịnh Quang ×1.10' : 'Thiêu Đốt Hư Không ×0.85',
+    );
+  }
+
+  const objectiveDone = evaluateObjective(ctx.objective, aspects, total);
 
   const essenceEarned: Partial<Record<ElementId, number>> = {};
   for (const p of placed) {
@@ -469,10 +560,13 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
     bossMultiplier,
     total,
     aspects,
+    perCard: perCardValues,
     lines,
     moonShardsEarned,
     essenceEarned,
     stardustEarned: Math.max(1, Math.round(total / 25)),
+    objective: ctx.objective,
+    objectiveDone,
   };
 }
 

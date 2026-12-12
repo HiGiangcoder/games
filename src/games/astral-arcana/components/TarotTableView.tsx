@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ELEMENT_META, ZODIAC_BY_ID } from '../data/zodiacs';
-import type { HandCard, Locale, PlacedCard, ResolveBreakdown, RunState, SanctuaryState, SpreadDef } from '../engine/types';
+import { MAJOR_BY_ID, OMEN_BY_ID, RELIC_BY_ID } from '../data/majorArcana';
+import type { HandCard, Locale, LocalizedText, PlacedCard, ResolveBreakdown, RunState, SanctuaryState, SpreadDef } from '../engine/types';
 import { previewAspects } from '../engine/resolver';
-import { flipHandCard, placeCard } from '../engine/runManager';
+import { flipHandCard } from '../engine/runManager';
+import { placeCard } from '../engine/placement';
+import type { CascadeStep } from '../engine/cascade';
+import {
+  MAJOR_LORE_BY_ID,
+  OMEN_LORE_BY_ID,
+  ZODIAC_LORE_BY_ID,
+  isMajorLoreUnlocked,
+  isOmenLoreUnlocked,
+  isZodiacLoreUnlocked,
+} from '../data/lore';
 import { t, ui } from '../i18n';
 import { TarotCard } from './TarotCard';
 import { ConstellationVfxCanvas } from '../renderer/ConstellationVfxCanvas';
@@ -17,9 +28,51 @@ interface TarotTableViewProps {
   bossDescription: string | null;
   resolving: boolean;
   breakdown: ResolveBreakdown | null;
+  cascadeSteps: CascadeStep[];
+  cascadeIndex: number;
+  spark: LocalizedText | null;
+  draftChoices: Array<{ kind: 'major' | 'omen' | 'relic'; id: string }> | null;
+  finished: { won: boolean; score: number } | null;
+  onSpark?: (text: LocalizedText) => void;
+  onDraftPick: (choice: { kind: 'major' | 'omen' | 'relic'; id: string }) => void;
+  onBackToSanctuary: () => void;
+  onNewRun: () => void;
+  onOpenHelp: () => void;
+  onSkip: () => void;
+  onReroll: () => void;
+  rerollCost: number;
+  canReroll: boolean;
   onRunChange: (run: RunState) => void;
   onResolve: () => void;
   onFlipPlaced: (nodeId: number) => void;
+}
+
+/** Smoothly counts toward a target so the score ticks instead of jumping. */
+function useAnimatedNumber(target: number, speed = 14): number {
+  const [display, setDisplay] = useState(target);
+  const displayRef = useRef(target);
+
+  useEffect(() => {
+    if (displayRef.current === target) return;
+    let raf = 0;
+    const tick = () => {
+      const current = displayRef.current;
+      const diff = target - current;
+      if (Math.abs(diff) < 1) {
+        displayRef.current = target;
+        setDisplay(target);
+        return;
+      }
+      const next = current + diff / speed;
+      displayRef.current = next;
+      setDisplay(next);
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [target, speed]);
+
+  return Math.round(display);
 }
 
 export function TarotTableView({
@@ -31,6 +84,20 @@ export function TarotTableView({
   bossDescription,
   resolving,
   breakdown,
+  cascadeSteps,
+  cascadeIndex,
+  spark,
+  draftChoices,
+  finished,
+  onSpark,
+  onDraftPick,
+  onBackToSanctuary,
+  onNewRun,
+  onOpenHelp,
+  onSkip,
+  onReroll,
+  rerollCost,
+  canReroll,
   onRunChange,
   onResolve,
   onFlipPlaced,
@@ -64,6 +131,28 @@ export function TarotTableView({
 
   const selectedCard = run.hand.find((c) => c.uid === selectedUid) ?? null;
 
+  /** Lore lines only appear once the entry has been unlocked by progress. */
+  const loreFor = useCallback(
+    (card: HandCard): LocalizedText | null => {
+      if (card.zodiacId) {
+        if (!isZodiacLoreUnlocked(sanctuary, card.zodiacId)) return null;
+        const lore = ZODIAC_LORE_BY_ID[card.zodiacId];
+        if (!lore) return null;
+        return card.face === 'upright' ? lore.flavorUpright : lore.flavorReversed;
+      }
+      if (card.majorId) {
+        if (!isMajorLoreUnlocked(sanctuary, card.majorId)) return null;
+        return MAJOR_LORE_BY_ID[card.majorId]?.flavor ?? null;
+      }
+      if (card.omenId) {
+        if (!isOmenLoreUnlocked(sanctuary, card.omenId)) return null;
+        return OMEN_LORE_BY_ID[card.omenId]?.flavor ?? null;
+      }
+      return null;
+    },
+    [sanctuary],
+  );
+
   const previewBreakdown = useMemo(() => {
     if (!selectedCard || hoverNode === null) return null;
     if (run.placed.some((p) => p.nodeId === hoverNode)) return null;
@@ -79,21 +168,24 @@ export function TarotTableView({
       moonPhaseBonus: run.moonPhaseBonus,
       dailyBlessingElement: null,
       zodiacTiers: sanctuary.zodiacTiers,
+      voidMarks: run.voidMarks,
+      objective: run.objective,
     });
   }, [hoverNode, run, sanctuary.zodiacTiers, selectedCard, spread]);
 
   const tryPlace = useCallback(
     (handUid: string, nodeId: number) => {
-      const next = placeCard(run, handUid, nodeId);
-      if (!next) {
+      const result = placeCard(run, handUid, nodeId, spread);
+      if (!result) {
         astralSfx.error();
         return;
       }
       astralSfx.place();
       setSelectedUid(null);
-      onRunChange(next);
+      onRunChange(result.run);
+      if (result.effect) onSpark?.(result.effect);
     },
-    [onRunChange, run],
+    [onRunChange, onSpark, run, spread],
   );
 
   const handleFlipHand = useCallback(
@@ -141,24 +233,68 @@ export function TarotTableView({
   const canResolve = run.placed.length > 0 && !resolving;
   const remainingTurns = Math.max(0, spread.turns + run.echoTurns - (run.roundInTier - 1));
 
+  const currentStep = cascadeIndex >= 0 ? (cascadeSteps[cascadeIndex] ?? null) : null;
+  const cascadeNodeId = currentStep?.kind === 'card' ? currentStep.nodeId : null;
+  const aspectStep = currentStep?.kind === 'aspect' ? currentStep : null;
+  const objectiveStep = currentStep?.kind === 'objective' ? currentStep : null;
+  const cardStep = currentStep?.kind === 'card' ? currentStep : null;
+  // During a cascade `run` still holds the pre-resolve score, so add the running
+  // total; once it commits, `run.tierScore` already includes the resolve.
+  const liveTierScore = resolving ? run.tierScore + (currentStep?.displayTotal ?? 0) : run.tierScore;
+  const animatedScore = useAnimatedNumber(liveTierScore);
+
+  const voidCount = run.voidMarks;
+  const voidState = voidCount === 0 ? 'purity' : voidCount >= 3 ? 'backlash' : 'safe';
+  const objective = run.objective;
+
   return (
     <div className="aa-table">
       <div className="aa-table-head">
-        <div>
-          <strong>{t(locale, spread.name)}</strong>
-          <span className="aa-muted"> · {t(locale, spread.subtitle)}</span>
-        </div>
+        <span className="aa-table-head-title">
+          {t(locale, spread.name)} <span className="aa-muted">· {t(locale, spread.subtitle)}</span>
+        </span>
         <div className="aa-table-stats">
-          <span>{ui(locale, 'goal')}: {run.tierScore.toLocaleString()} / {spread.goal.toLocaleString()} ✨</span>
+          <span>{ui(locale, 'goal')}: {animatedScore.toLocaleString()} / {spread.goal.toLocaleString()} ✨</span>
           <span>{ui(locale, 'round')}: {Math.min(run.roundInTier, spread.turns + run.echoTurns)}/{spread.turns + run.echoTurns}</span>
-          <span>{ui(locale, 'deck')}: {run.deck.length}</span>
+          <span>{ui(locale, 'deck')}: {run.deck.length + run.discard.length}</span>
+          <span
+            className={`aa-void-chip aa-void-${voidState}`}
+            title={
+              voidState === 'purity'
+                ? ui(locale, 'voidPurity')
+                : voidState === 'backlash'
+                  ? ui(locale, 'voidBacklash')
+                  : ui(locale, 'voidSafe')
+            }
+          >
+            ☾ {ui(locale, 'voidMeter')}: {voidCount}/3
+            {voidState === 'purity' ? ' ✦' : voidState === 'backlash' ? ' ☄' : ''}
+          </span>
         </div>
-        {bossName && (
-          <p className="aa-boss-line">
-            <strong>☄ {bossName}</strong> — {bossDescription}
-          </p>
-        )}
-        {run.blockedReversed && <p className="aa-warn-line">☿ {locale === 'vi' ? 'Sao Thủy Nghịch Hành: 1 lá bị khoá Ngược.' : 'Mercury Retrograde: one card is locked Reversed.'}</p>}
+        <div className="aa-table-sub">
+          {objective && (
+            <span className={`aa-objective-line ${run.objectiveDone ? 'aa-objective-done' : ''}`}>
+              ◈ {ui(locale, 'objective')}: {t(locale, objective.label)}
+              {run.objectiveDone && ` ✓`}
+            </span>
+          )}
+          {bossName && (
+            <strong className="aa-boss-line" title={bossDescription ?? undefined}>
+              ☄ {bossName}
+            </strong>
+          )}
+          {run.blockedReversed && (
+            <span className="aa-warn-line">
+              ☿ {locale === 'vi' ? 'Sao Thủy Nghịch Hành: 1 lá khoá Ngược.' : 'Mercury Retrograde: 1 card locked Reversed.'}
+            </span>
+          )}
+          {selectedCard && (
+            <span className="aa-selected-note">
+              {locale === 'vi' ? 'Đã chọn:' : 'Selected:'} <strong>{cardTitle(selectedCard, locale)}</strong>
+            </span>
+          )}
+          {run.relics.length > 0 && <span className="aa-relics-line">🏺 {run.relics.join(' · ')}</span>}
+        </div>
       </div>
 
       <div
@@ -166,6 +302,9 @@ export function TarotTableView({
         className="aa-board"
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDropOnBoard}
+        onClick={() => {
+          if (resolving) onSkip();
+        }}
       >
         <svg className="aa-leylines" viewBox={`0 0 ${boardSize.w} ${boardSize.h}`} preserveAspectRatio="none" aria-hidden="true">
           {spread.edges.map(([a, b], i) => {
@@ -191,8 +330,9 @@ export function TarotTableView({
         <ConstellationVfxCanvas
           spread={spread}
           placed={run.placed}
-          aspects={breakdown?.aspects ?? []}
-          active={resolving || Boolean(breakdown)}
+          steps={cascadeSteps}
+          currentIndex={cascadeIndex}
+          active={resolving}
           nodesPx={nodesPx}
         />
 
@@ -204,9 +344,12 @@ export function TarotTableView({
           return (
             <div
               key={node.id}
-              className={`aa-node ${placed ? 'aa-node-filled' : 'aa-node-empty'} ${isHover ? 'aa-node-hover' : ''} ${node.covenant ? 'aa-node-covenant' : ''} ${node.eclipse ? 'aa-node-eclipse' : ''} ${node.prism ? 'aa-node-prism' : ''} ${node.sealed ? 'aa-node-sealed' : ''}`}
+              className={`aa-node ${placed ? 'aa-node-filled' : 'aa-node-empty'} ${isHover ? 'aa-node-hover' : ''} ${cascadeNodeId === node.id ? 'aa-node-cascade' : ''} ${node.covenant ? 'aa-node-covenant' : ''} ${node.eclipse ? 'aa-node-eclipse' : ''} ${node.prism ? 'aa-node-prism' : ''} ${node.sealed ? 'aa-node-sealed' : ''}`}
               style={{ left: point.x, top: point.y }}
-              onClick={() => handleNodeClick(node.id)}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleNodeClick(node.id);
+              }}
               onMouseEnter={() => setHoverNode(node.id)}
               onMouseLeave={() => setHoverNode(null)}
               onDragOver={(e) => e.preventDefault()}
@@ -230,6 +373,7 @@ export function TarotTableView({
                   sanctuary={sanctuary}
                   selected={false}
                   compact
+                  flavor={loreFor(placed.card)}
                   onFlip={() => onFlipPlaced(node.id)}
                   onDoubleTap={() => onFlipPlaced(node.id)}
                 />
@@ -254,63 +398,172 @@ export function TarotTableView({
         )}
       </div>
 
-      {breakdown && (
+      {resolving && (
+        <div
+          className={`aa-cascade ${aspectStep ? 'aa-cascade-aspect' : objectiveStep ? 'aa-cascade-objective' : 'aa-cascade-card'}`}
+          role="status"
+        >
+          {aspectStep ? (
+            <>
+              <strong>{t(locale, aspectStep.aspect.title)}</strong>
+              <span>{t(locale, aspectStep.aspect.detail)}</span>
+              <b>×{aspectStep.aspect.multiplier.toFixed(2)}</b>
+            </>
+          ) : objectiveStep ? (
+            <>
+              <strong>◈ {ui(locale, 'objectiveDone')}</strong>
+              <span>{t(locale, objectiveStep.objective.label)}</span>
+              <b>✓</b>
+            </>
+          ) : cardStep ? (
+            <>
+              <strong>
+                {cardStep.zodiacId
+                  ? locale === 'vi'
+                    ? ZODIAC_BY_ID[cardStep.zodiacId]?.nameVi
+                    : ZODIAC_BY_ID[cardStep.zodiacId]?.nameEn
+                  : (cardStep.majorId ?? cardStep.omenId ?? '')}
+              </strong>
+              <span>
+                {cardStep.face === 'upright' ? '☀' : '☾'} {cardStep.base}
+                {cardStep.bonus ? ` +${cardStep.bonus}` : ''}
+              </span>
+              <b>→ {cardStep.displayTotal.toLocaleString()} ✨</b>
+            </>
+          ) : (
+            <span>{ui(locale, 'resolving')}…</span>
+          )}
+          <button type="button" className="aa-skip-btn" onClick={onSkip}>
+            {ui(locale, 'skip')} ▸▸
+          </button>
+        </div>
+      )}
+
+      {!resolving && breakdown && (
         <div className="aa-breakdown" role="status">
           <strong>{breakdown.total.toLocaleString()} ✨</strong>
-          {breakdown.lines.slice(0, 4).map((line, i) => (
+          {breakdown.lines.slice(0, 7).map((line, i) => (
             <span key={i}>{t(locale, line.label)}{line.value ? ` ${line.value > 0 ? '+' : ''}${line.value}` : ''}</span>
           ))}
         </div>
       )}
 
+      {spark && (
+        <div className="aa-spark-toast" role="status">
+          ✦ {locale === 'vi' ? spark.vi : spark.en}
+        </div>
+      )}
+
+      {/* Bottom slot: draft / end-of-run panel / hand — always on screen, never scrolled to. */}
       <div className="aa-hand" aria-label={ui(locale, 'hand')}>
-        {run.hand.map((card, index) => {
-          const rotate = (index - (run.hand.length - 1) / 2) * 4;
-          return (
-            <div
-              key={card.uid}
-              className="aa-hand-slot"
-              style={{ transform: `rotate(${rotate}deg) translateY(${Math.abs(index - (run.hand.length - 1) / 2) * 4}px)`, zIndex: index }}
-              draggable={!resolving}
-              onDragStart={(e) => {
-                e.dataTransfer.setData('text/plain', card.uid);
-                handleDragStart(card);
-              }}
-              onDragEnd={() => setDragUid(null)}
-            >
-              <TarotCard
-                card={card}
-                locale={locale}
-                sanctuary={sanctuary}
-                selected={selectedUid === card.uid}
-                disabled={resolving}
-                onSelect={(c) => setSelectedUid((prev) => (prev === c.uid ? null : c.uid))}
-                onFlip={handleFlipHand}
-                onDoubleTap={handleFlipHand}
-              />
-            </div>
-          );
-        })}
-        {run.hand.length === 0 && <p className="aa-muted">{ui(locale, 'noCards')}</p>}
+        <div className="aa-hand-inner">
+        {draftChoices ? (
+          <div className="aa-draft-row">
+            {draftChoices.map((choice) => {
+              const label =
+                choice.kind === 'major'
+                  ? `${MAJOR_BY_ID[choice.id]?.glyph ?? '✦'} ${locale === 'vi' ? MAJOR_BY_ID[choice.id]?.nameVi : MAJOR_BY_ID[choice.id]?.nameEn}`
+                  : choice.kind === 'omen'
+                    ? `${OMEN_BY_ID[choice.id]?.glyph ?? '✦'} ${locale === 'vi' ? OMEN_BY_ID[choice.id]?.nameVi : OMEN_BY_ID[choice.id]?.nameEn}`
+                    : `${RELIC_BY_ID[choice.id]?.glyph ?? '🏺'} ${locale === 'vi' ? RELIC_BY_ID[choice.id]?.nameVi : RELIC_BY_ID[choice.id]?.nameEn}`;
+              const desc =
+                choice.kind === 'major'
+                  ? t(locale, MAJOR_BY_ID[choice.id]?.effect ?? { en: '', vi: '' })
+                  : choice.kind === 'omen'
+                    ? t(locale, OMEN_BY_ID[choice.id]?.effect ?? { en: '', vi: '' })
+                    : t(locale, RELIC_BY_ID[choice.id]?.description ?? { en: '', vi: '' });
+              return (
+                <button
+                  key={`${choice.kind}-${choice.id}`}
+                  type="button"
+                  className="aa-draft-choice"
+                  onClick={() => onDraftPick(choice)}
+                >
+                  <strong>{label}</strong>
+                  <span>{desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : finished ? (
+          <div className="aa-finished-row" role="status">
+            <strong>
+              {finished.won
+                ? `${ui(locale, 'passed')} ✨ ${finished.score.toLocaleString()}`
+                : `${ui(locale, 'failed')} ✨ ${finished.score.toLocaleString()}`}
+            </strong>
+            <span className="aa-muted">
+              {locale === 'vi'
+                ? 'Tinh hoa đã bay về Vòm Trời.'
+                : 'Essence has flowed back to your Dome.'}
+            </span>
+            <button type="button" className="btn" onClick={onBackToSanctuary}>
+              {ui(locale, 'backToSanctuary')}
+            </button>
+            <button type="button" className="btn btn-primary" onClick={onNewRun}>
+              {ui(locale, 'newRun')}
+            </button>
+          </div>
+        ) : (
+          run.hand.map((card, index) => {
+            const rotate = (index - (run.hand.length - 1) / 2) * 2.2;
+            return (
+              <div
+                key={card.uid}
+                className="aa-hand-slot"
+                style={{
+                  transform: `rotate(${rotate}deg) translateY(${Math.abs(index - (run.hand.length - 1) / 2) * 3}px)`,
+                  zIndex: index,
+                }}
+                draggable={!resolving}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/plain', card.uid);
+                  handleDragStart(card);
+                }}
+                onDragEnd={() => setDragUid(null)}
+              >
+                <TarotCard
+                  card={card}
+                  locale={locale}
+                  sanctuary={sanctuary}
+                  selected={selectedUid === card.uid}
+                  disabled={resolving}
+                  flavor={loreFor(card)}
+                  onSelect={(c) => setSelectedUid((prev) => (prev === c.uid ? null : c.uid))}
+                  onFlip={handleFlipHand}
+                  onDoubleTap={handleFlipHand}
+                />
+              </div>
+            );
+          })
+        )}
+        {!draftChoices && !finished && run.hand.length === 0 && (
+          <p className="aa-muted">{ui(locale, 'noCards')}</p>
+        )}
+        </div>
       </div>
 
       <div className="aa-table-actions">
         <span className="aa-hint">{ui(locale, 'placedHint')}</span>
-        <button type="button" className="btn aa-resolve-btn" disabled={!canResolve} onClick={onResolve}>
-          ✨ {ui(locale, 'resolve')} ({remainingTurns})
-        </button>
+        <div className="aa-action-buttons">
+          <button type="button" className="btn aa-help-btn" onClick={onOpenHelp} aria-label={ui(locale, 'howToPlay')}>
+            ?
+          </button>
+          <button
+            type="button"
+            className="btn aa-reroll-btn"
+            disabled={!canReroll}
+            onClick={onReroll}
+            title={`${ui(locale, 'rerollCost')}: ${run.freeRerolls > 0 ? ui(locale, 'rerollFree') : `${rerollCost} ✨`}`}
+          >
+            ↻ {ui(locale, 'reroll')}
+            <small>{run.freeRerolls > 0 ? ` (${run.freeRerolls}FREE)` : ` (-${rerollCost} ✨)`}</small>
+          </button>
+          <button type="button" className="btn aa-resolve-btn" disabled={!canResolve} onClick={onResolve}>
+            ✨ {ui(locale, 'resolve')} ({remainingTurns})
+          </button>
+        </div>
       </div>
-
-      {selectedCard && (
-        <p className="aa-selected-note">
-          {locale === 'vi' ? 'Đã chọn:' : 'Selected:'} <strong>{cardTitle(selectedCard, locale)}</strong>
-          {selectedCard.zodiacId ? ` · ${ZODIAC_BY_ID[selectedCard.zodiacId]?.glyph ?? ''} ${selectedCard.face}` : ''}
-        </p>
-      )}
-
-      {run.relics.length > 0 && (
-        <p className="aa-relics-line">🏺 {run.relics.join(' · ')}</p>
-      )}
     </div>
   );
 }
