@@ -181,124 +181,145 @@ export function SanctuaryCanvas({ sanctuary, selectedZodiacId, onSelectZodiac, o
         ctx.restore();
       });
 
-      // ── Central Astral Orrery: a black hole — nebula, bent spacetime, an
-      //    accretion disk with its far side lensed up over the horizon, and
-      //    debris/stars falling in orbit around it ──
+      // ── Central Astral Orrery: a black hole. Pure void inside — made visible
+      //    only by the light its event horizon bends around the edge — with loose
+      //    satellites (dust, rocks, planets, stars, a neutron star) in orbit. ──
       const TAU = Math.PI * 2;
       const base = Math.min(w, h);
       const orreryR = base * 0.095;
       const spin = reduced ? 0 : now / 1000;
-      const holeR = orreryR * 0.66;
-      const diskR = orreryR * 2.1;
-      const tilt = -0.4;
+      const holeR = orreryR * 0.72;
 
       // 1) Nebula clouds
-      const nebula = ctx.createRadialGradient(cx, cy, holeR * 0.7, cx, cy, orreryR * 4.4);
-      nebula.addColorStop(0, 'rgba(167, 139, 250, 0.34)');
-      nebula.addColorStop(0.3, 'rgba(56, 189, 248, 0.16)');
-      nebula.addColorStop(0.65, 'rgba(125, 211, 252, 0.07)');
+      const nebula = ctx.createRadialGradient(cx, cy, holeR * 1.1, cx, cy, orreryR * 4.6);
+      nebula.addColorStop(0, 'rgba(167, 139, 250, 0.30)');
+      nebula.addColorStop(0.3, 'rgba(56, 189, 248, 0.15)');
+      nebula.addColorStop(0.62, 'rgba(125, 211, 252, 0.07)');
       nebula.addColorStop(1, 'rgba(4, 8, 23, 0)');
       ctx.fillStyle = nebula;
       ctx.beginPath();
-      ctx.arc(cx, cy, orreryR * 4.4, 0, TAU);
+      ctx.arc(cx, cy, orreryR * 4.6, 0, TAU);
       ctx.fill();
 
-      // 2) Spacetime warp — rings squeezed toward the horizon
-      ctx.save();
-      ctx.translate(cx, cy);
-      for (let i = 1; i <= 5; i++) {
-        const r = holeR * (1.55 + i * 0.5);
-        ctx.strokeStyle = `rgba(148, 163, 184, ${0.15 - i * 0.021})`;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, r, r * (0.94 - i * 0.05), 0, 0, TAU);
-        ctx.stroke();
-      }
-      ctx.restore();
+      // 2) The cloud of light the horizon bends around its edge
+      const rim = ctx.createRadialGradient(cx, cy, holeR * 0.9, cx, cy, holeR * 2.5);
+      rim.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      rim.addColorStop(0.17, 'rgba(253, 230, 138, 0.7)');
+      rim.addColorStop(0.42, 'rgba(167, 139, 250, 0.24)');
+      rim.addColorStop(1, 'rgba(4, 8, 23, 0)');
+      ctx.fillStyle = rim;
+      ctx.beginPath();
+      ctx.arc(cx, cy, holeR * 2.5, 0, TAU);
+      ctx.fill();
 
-      // 3) Accretion disk (its middle is covered by the horizon below)
-      const diskGradient = ctx.createLinearGradient(-diskR, 0, diskR, 0);
-      diskGradient.addColorStop(0, 'rgba(251, 146, 60, 0.25)');
-      diskGradient.addColorStop(0.35, 'rgba(253, 230, 138, 0.95)');
-      diskGradient.addColorStop(0.5, 'rgba(255, 255, 255, 1)');
-      diskGradient.addColorStop(0.65, 'rgba(253, 230, 138, 0.95)');
-      diskGradient.addColorStop(1, 'rgba(167, 139, 250, 0.25)');
-      const drawDiskArc = (start: number, end: number) => {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(tilt);
-        ctx.strokeStyle = diskGradient;
-        ctx.lineWidth = holeR * 0.4;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, diskR, diskR * 0.3, 0, start, end);
-        ctx.stroke();
-        ctx.restore();
-      };
-      ctx.shadowColor = '#fbbf24';
-      ctx.shadowBlur = 26;
-      drawDiskArc(0, TAU);
-      ctx.shadowBlur = 0;
-
-      // 4) Event horizon + photon ring
-      ctx.save();
-      ctx.fillStyle = '#010208';
+      // 3) The void itself — absolutely nothing inside
+      ctx.fillStyle = '#000000';
       ctx.beginPath();
       ctx.arc(cx, cy, holeR, 0, TAU);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.lineWidth = 1.8;
-      ctx.shadowColor = '#fcd34d';
-      ctx.shadowBlur = 16;
-      ctx.beginPath();
-      ctx.arc(cx, cy, holeR + 1.6, 0, TAU);
-      ctx.stroke();
-      ctx.restore();
-      ctx.shadowBlur = 0;
 
-      // 5) Front of the disk passes in front of the horizon
-      drawDiskArc(0, Math.PI);
-
-      // 6) Far side of the disk, lensed up over the top of the hole
+      // 4) Photon ring — the last sliver of light scraping the horizon
       ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(tilt * 0.35);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
-      ctx.lineWidth = holeR * 0.3;
-      ctx.shadowColor = '#a78bfa';
-      ctx.shadowBlur = 22;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.98)';
+      ctx.lineWidth = 1.7;
+      ctx.shadowColor = '#fef3c7';
+      ctx.shadowBlur = 14;
       ctx.beginPath();
-      ctx.ellipse(0, -holeR * 0.62, diskR * 0.98, diskR * 0.26, 0, Math.PI * 1.04, Math.PI * 1.96);
+      ctx.arc(cx, cy, holeR + 1.1, 0, TAU);
       ctx.stroke();
       ctx.restore();
       ctx.shadowBlur = 0;
 
-      // 7) Debris falling around the hole
-      const debris = [
-        { r: 1.85, speed: 0.55, size: 3.6, color: '#a8a29e' },
-        { r: 2.45, speed: -0.36, size: 2.8, color: '#d6d3d1' },
-        { r: 3.15, speed: 0.26, size: 2.2, color: '#94a3b8' },
-        { r: 2.15, speed: -0.46, size: 1.9, color: '#fcd34d' },
+      // 5) Loose satellites: dust motes, rocks, planets, stars, one neutron star.
+      const orbiters = [
+        { r: 1.45, speed: 0.82, size: 1.5, color: '#64748b', kind: 'dust' },
+        { r: 1.75, speed: -0.54, size: 2.6, color: '#a8a29e', kind: 'rock' },
+        { r: 2.05, speed: 0.44, size: 4.4, color: '#7dd3fc', kind: 'planet' },
+        { r: 2.32, speed: -0.35, size: 1.4, color: '#cbd5e1', kind: 'dust' },
+        { r: 2.6, speed: 0.3, size: 5.2, color: '#c084fc', kind: 'planet' },
+        { r: 2.88, speed: -0.25, size: 2.1, color: '#e2e8f0', kind: 'star' },
+        { r: 3.15, speed: 0.2, size: 1.5, color: '#94a3b8', kind: 'dust' },
+        { r: 3.42, speed: -0.17, size: 4.8, color: '#34d399', kind: 'planet' },
+        { r: 2.5, speed: 0.38, size: 3.2, color: '#fcd34d', kind: 'star' },
+        { r: 3.05, speed: -0.22, size: 3.4, color: '#f472b6', kind: 'neutron' },
+        { r: 3.7, speed: 0.14, size: 2.4, color: '#bae6fd', kind: 'star' },
+        { r: 1.95, speed: -0.47, size: 1.3, color: '#94a3b8', kind: 'dust' },
       ];
-      debris.forEach((d, i) => {
-        const a = spin * d.speed + i * 1.7;
-        ctx.fillStyle = d.color;
-        ctx.beginPath();
-        ctx.arc(cx + Math.cos(a) * orreryR * d.r, cy + Math.sin(a) * orreryR * d.r * 0.44, d.size, 0, TAU);
-        ctx.fill();
-      });
 
-      // 8) Stars swept into orbit
-      for (let i = 0; i < 9; i++) {
-        const a = spin * (0.34 + i * 0.04) + i * 0.85;
-        const r = orreryR * (1.65 + (i % 4) * 0.55);
-        const tw = reduced ? 1 : 0.4 + 0.6 * Math.abs(Math.sin(now / 420 + i));
-        ctx.globalAlpha = tw;
-        ctx.fillStyle = '#ffffff';
+      orbiters.forEach((o, i) => {
+        const a = spin * o.speed + i * 1.73;
+        const x = cx + Math.cos(a) * orreryR * o.r;
+        const y = cy + Math.sin(a) * orreryR * o.r * 0.44;
+
+        if (o.kind === 'star') {
+          const tw = reduced ? 1 : 0.45 + 0.55 * Math.abs(Math.sin(now / 380 + i));
+          ctx.globalAlpha = tw;
+          ctx.shadowColor = o.color;
+          ctx.shadowBlur = 8;
+          ctx.fillStyle = o.color;
+          ctx.beginPath();
+          ctx.arc(x, y, o.size, 0, TAU);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.globalAlpha = 1;
+          return;
+        }
+
+        if (o.kind === 'neutron') {
+          // Tiny blazing core with two opposed beams sweeping around.
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(reduced ? 0 : spin * 1.8 + i);
+          ctx.globalAlpha = 0.7;
+          ctx.strokeStyle = o.color;
+          ctx.lineWidth = 1.4;
+          ctx.shadowColor = o.color;
+          ctx.shadowBlur = 8;
+          ctx.beginPath();
+          ctx.moveTo(-o.size * 6, 0);
+          ctx.lineTo(o.size * 6, 0);
+          ctx.stroke();
+          ctx.restore();
+          ctx.shadowBlur = 0;
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(x, y, o.size * 0.9, 0, TAU);
+          ctx.fill();
+          return;
+        }
+
+        if (o.kind === 'planet') {
+          const pg = ctx.createRadialGradient(x - o.size * 0.35, y - o.size * 0.35, 1, x, y, o.size);
+          pg.addColorStop(0, '#ffffff');
+          pg.addColorStop(0.4, o.color);
+          pg.addColorStop(1, '#0b1226');
+          ctx.fillStyle = pg;
+          ctx.beginPath();
+          ctx.arc(x, y, o.size, 0, TAU);
+          ctx.fill();
+          return;
+        }
+
+        if (o.kind === 'rock') {
+          ctx.fillStyle = o.color;
+          ctx.beginPath();
+          ctx.arc(x, y, o.size, 0, TAU);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+          ctx.beginPath();
+          ctx.arc(x - o.size * 0.3, y - o.size * 0.3, o.size * 0.4, 0, TAU);
+          ctx.fill();
+          return;
+        }
+
+        ctx.globalAlpha = 0.7;
+        ctx.fillStyle = o.color;
         ctx.beginPath();
-        ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.44, 1.6, 0, TAU);
+        ctx.arc(x, y, o.size, 0, TAU);
         ctx.fill();
-      }
-      ctx.globalAlpha = 1;
+        ctx.globalAlpha = 1;
+      });
 
       // Tier badge in the corner so it never collides with the zodiac ring
       const badge = `✦ Orrery ${s.orreryTier}`;
