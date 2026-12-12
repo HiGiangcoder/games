@@ -1,6 +1,10 @@
 import { createGameStorage } from '@/lib/storage';
 
 export interface VoiceSettings {
+  /** Preferred microphone input deviceId ('' = System Default). */
+  inputDeviceId: string;
+  /** Preferred speaker/headphones output deviceId ('' = System Default). */
+  outputDeviceId: string;
   /** Self microphone input gain (0..2.0 = 0%..200%, default 1.0 = 100%). */
   micVolume: number;
   /** Default speaker output volume (0..2.0 = 0%..200%, default 1.0 = 100%). */
@@ -21,13 +25,21 @@ export interface VoiceSettings {
   autoGainControl: boolean;
   /** Speech-only vocal band isolation to reject system/music bleed (Discord default: ON). */
   voiceIsolation: boolean;
+  /** Overall noise filtering intensity (0..100, default 75 = Optimal). */
+  noiseFilterStrength: number;
   /** Voice Activity Noise Gate that mutes ambient noise between words (Discord default: ON). */
   noiseGate: boolean;
-  /** Noise gate opening threshold in dBFS (-65..-20, Discord-like default: -45 dB). */
+  /** Automatically adapt noise gate threshold to room/fan noise floor (Discord default: ON). */
+  autoSensitivity: boolean;
+  /** Suppress short mechanical keyboard clacks & mouse clicks (Discord default: ON). */
+  clickSuppression: boolean;
+  /** Manual noise gate opening threshold in dBFS (-65..-20) when autoSensitivity is OFF. */
   noiseGateThresholdDb: number;
 }
 
 export const DISCORD_DEFAULT_VOICE_SETTINGS: Readonly<VoiceSettings> = {
+  inputDeviceId: '',
+  outputDeviceId: '',
   micVolume: 1,
   outputVolume: 1,
   screenAudioVolume: 1,
@@ -38,8 +50,11 @@ export const DISCORD_DEFAULT_VOICE_SETTINGS: Readonly<VoiceSettings> = {
   noiseSuppression: true,
   autoGainControl: true,
   voiceIsolation: true,
+  noiseFilterStrength: 75,
   noiseGate: true,
-  noiseGateThresholdDb: -56,
+  autoSensitivity: true,
+  clickSuppression: true,
+  noiseGateThresholdDb: -52,
 };
 
 const voiceStorage = createGameStorage('settings');
@@ -70,9 +85,18 @@ function sanitizeUserVolumes(raw: unknown): Record<string, number> {
   return out;
 }
 
+function sanitizeDeviceId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'default') return '';
+  return trimmed.slice(0, 256);
+}
+
 function loadVoiceSettings(): VoiceSettings {
   const raw = voiceStorage.get<Partial<VoiceSettings>>(VOICE_KEY, {});
   return {
+    inputDeviceId: sanitizeDeviceId(raw.inputDeviceId),
+    outputDeviceId: sanitizeDeviceId(raw.outputDeviceId),
     micVolume: clamp(Number(raw.micVolume), 0, 2, DISCORD_DEFAULT_VOICE_SETTINGS.micVolume),
     outputVolume: clamp(
       Number(raw.outputVolume),
@@ -110,10 +134,24 @@ function loadVoiceSettings(): VoiceSettings {
       typeof raw.voiceIsolation === 'boolean'
         ? raw.voiceIsolation
         : DISCORD_DEFAULT_VOICE_SETTINGS.voiceIsolation,
+    noiseFilterStrength: clamp(
+      Number(raw.noiseFilterStrength),
+      0,
+      100,
+      DISCORD_DEFAULT_VOICE_SETTINGS.noiseFilterStrength,
+    ),
     noiseGate:
       typeof raw.noiseGate === 'boolean'
         ? raw.noiseGate
         : DISCORD_DEFAULT_VOICE_SETTINGS.noiseGate,
+    autoSensitivity:
+      typeof raw.autoSensitivity === 'boolean'
+        ? raw.autoSensitivity
+        : DISCORD_DEFAULT_VOICE_SETTINGS.autoSensitivity,
+    clickSuppression:
+      typeof raw.clickSuppression === 'boolean'
+        ? raw.clickSuppression
+        : DISCORD_DEFAULT_VOICE_SETTINGS.clickSuppression,
     noiseGateThresholdDb: clamp(
       Number(raw.noiseGateThresholdDb),
       -65,
@@ -157,6 +195,14 @@ function commit(next: VoiceSettings): VoiceSettings {
 
 export function updateVoiceSettings(patch: Partial<VoiceSettings>): VoiceSettings {
   const next: VoiceSettings = {
+    inputDeviceId:
+      patch.inputDeviceId !== undefined
+        ? sanitizeDeviceId(patch.inputDeviceId)
+        : currentSettings.inputDeviceId,
+    outputDeviceId:
+      patch.outputDeviceId !== undefined
+        ? sanitizeDeviceId(patch.outputDeviceId)
+        : currentSettings.outputDeviceId,
     micVolume:
       patch.micVolume !== undefined
         ? clamp(patch.micVolume, 0, 2, currentSettings.micVolume)
@@ -197,10 +243,22 @@ export function updateVoiceSettings(patch: Partial<VoiceSettings>): VoiceSetting
       typeof patch.voiceIsolation === 'boolean'
         ? patch.voiceIsolation
         : currentSettings.voiceIsolation,
+    noiseFilterStrength:
+      patch.noiseFilterStrength !== undefined
+        ? clamp(patch.noiseFilterStrength, 0, 100, currentSettings.noiseFilterStrength)
+        : currentSettings.noiseFilterStrength,
     noiseGate:
       typeof patch.noiseGate === 'boolean'
         ? patch.noiseGate
         : currentSettings.noiseGate,
+    autoSensitivity:
+      typeof patch.autoSensitivity === 'boolean'
+        ? patch.autoSensitivity
+        : currentSettings.autoSensitivity,
+    clickSuppression:
+      typeof patch.clickSuppression === 'boolean'
+        ? patch.clickSuppression
+        : currentSettings.clickSuppression,
     noiseGateThresholdDb:
       patch.noiseGateThresholdDb !== undefined
         ? clamp(patch.noiseGateThresholdDb, -65, -20, currentSettings.noiseGateThresholdDb)

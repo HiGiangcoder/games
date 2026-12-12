@@ -1,11 +1,18 @@
 import { subscribeRealtimeTopic, publishRealtime } from '@/lib/backend';
 import {
+  createSpeechGateNode,
+  tuneVoiceOpusSdp,
+  type MicMeterSnapshot,
+} from '@/lib/voiceDsp';
+import {
   getUserVolume,
   getVoiceSettings,
   isLocalSpeakerEnabled,
   subscribeVoiceSettings,
   type VoiceSettings,
 } from '@/lib/voiceSettings';
+
+export type { MicMeterSnapshot } from '@/lib/voiceDsp';
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -14,8 +21,6 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
-const NOISE_GATE_HOLD_MS = 280;
-const METER_INTERVAL_MS = 35;
 const HANDSHAKE_RETRY_MS = 2500;
 const AUDIO_UNLOCK_TIMEOUT_MS = 350;
 
@@ -145,6 +150,218 @@ function getAudioContextClass(): typeof AudioContext {
   );
 }
 
+interface SinkTarget {
+  setSinkId?: (sinkId: string) => Promise<void>;
+}
+
+export interface AudioDeviceOption {
+  deviceId: string;
+  label: string;
+  kind: 'audioinput' | 'audiooutput';
+}
+
+export interface AudioDeviceList {
+  inputs: AudioDeviceOption[];
+  outputs: AudioDeviceOption[];
+  labelsUnlocked: boolean;
+  supportsOutputSelection: boolean;
+}
+
+function supportsAudioContextSinkId(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const AudioCtx = getAudioContextClass();
+    return Boolean(AudioCtx && typeof (AudioCtx.prototype as SinkTarget).setSinkId === 'function');
+  } catch {
+    return false;
+  }
+}
+
+function supportsMediaElementSinkId(): boolean {
+  if (typeof HTMLMediaElement === 'undefined') return false;
+  return typeof (HTMLMediaElement.prototype as unknown as SinkTarget).setSinkId === 'function';
+}
+
+/** True when the browser allows routing voice/speaker playback to a specific output device. */
+export function supportsAudioOutputSelection(): boolean {
+  return supportsAudioContextSinkId() || supportsMediaElementSinkId();
+}
+
+async function applySinkIdToContextOrElement(
+  ctx: AudioContext,
+  fallbackAudio: HTMLAudioElement | null,
+  deviceId: string,
+): Promise<void> {
+  const sinkId = deviceId && deviceId !== 'default' ? deviceId : '';
+  const sinkCtx = ctx as unknown as SinkTarget;
+  if (typeof sinkCtx.setSinkId === 'function') {
+    await sinkCtx.setSinkId(sinkId).catch(() => undefined);
+    return;
+  }
+  const sinkEl = fallbackAudio as unknown as SinkTarget | null;
+  if (sinkEl && typeof sinkEl.setSinkId === 'function') {
+    await sinkEl.setSinkId(sinkId).catch(() => undefined);
+  }
+}
+
+/** Enumerate available microphones (`audioinput`) and speakers (`audiooutput`). */
+export async function listAudioDevices(): Promise<AudioDeviceList> {
+  const canPickOutput = supportsAudioOutputSelection();
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+    return {
+      inputs: [],
+      outputs: [],
+      labelsUnlocked: false,
+      supportsOutputSelection: canPickOutput,
+    };
+  }
+  try {
+    const raw = await navigator.mediaDevices.enumerateDevices();
+    const inputs: AudioDeviceOption[] = [];
+    const outputs: AudioDeviceOption[] = [];
+    const seenInputs = new Set<string>();
+    const seenOutputs = new Set<string>();
+    let anyLabel = false;
+
+    for (const dev of raw) {
+      if (dev.kind !== 'audioinput' && dev.kind !== 'audiooutput') continue;
+      const id = dev.deviceId?.trim() || '';
+      // Skip browser pseudo-aliases since the UI already offers an explicit "System Default" option.
+      if (!id || id === 'default' || id === 'communications') continue;
+      const rawLabel = dev.label?.trim() || '';
+      if (rawLabel) anyLabel = true;
+
+      if (dev.kind === 'audioinput') {
+        if (seenInputs.has(id)) continue;
+        seenInputs.add(id);
+        inputs.push({
+          deviceId: id,
+          label: rawLabel || `Microphone ${inputs.length + 1}`,
+          kind: 'audioinput',
+        });
+      } else {
+        if (seenOutputs.has(id)) continue;
+        seenOutputs.add(id);
+        outputs.push({
+          deviceId: id,
+          label: rawLabel || `Speaker ${outputs.length + 1}`,
+          kind: 'audiooutput',
+        });
+      }
+    }
+
+    return {
+      inputs,
+      outputs,
+      labelsUnlocked: anyLabel,
+      supportsOutputSelection: canPickOutput,
+    };
+  } catch {
+    return {
+      inputs: [],
+      outputs: [],
+      labelsUnlocked: false,
+      supportsOutputSelection: canPickOutput,
+    };
+  }
+}
+
+/**
+ * Briefly request microphone permission so browsers expose real hardware device names
+ * (e.g. headset / USB mic names), immediately release the stream, and re-enumerate.
+ */
+export async function unlockAudioDeviceLabels(): Promise<AudioDeviceList> {
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    try {
+      const temp = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      temp.getTracks().forEach((track) => track.stop());
+    } catch {
+      // User denied or no mic available; still return whatever enumerateDevices exposes.
+    }
+  }
+  return listAudioDevices();
+}
+
+/** Subscribe to hardware hot-plug / unplug events (`devicechange`). */
+export function subscribeAudioDevices(onChange: () => void): () => void {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) {
+    return () => undefined;
+  }
+  navigator.mediaDevices.addEventListener('devicechange', onChange);
+  return () => {
+    navigator.mediaDevices.removeEventListener('devicechange', onChange);
+  };
+}
+
+/** Play a short, pleasant 2-note chime through the selected output device so users can verify it. */
+export async function playTestSpeakerTone(outputDeviceId: string, volume = 1): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const AudioCtx = getAudioContextClass();
+  const ctx = new AudioCtx();
+  const useElementSink = !supportsAudioContextSinkId() && supportsMediaElementSinkId();
+  let sinkEl: HTMLAudioElement | null = null;
+  let streamDest: MediaStreamAudioDestinationNode | null = null;
+
+  try {
+    if (useElementSink) {
+      streamDest = ctx.createMediaStreamDestination();
+      sinkEl = new Audio();
+      sinkEl.srcObject = streamDest.stream;
+      sinkEl.autoplay = true;
+      sinkEl.setAttribute('playsinline', 'true');
+      await applySinkIdToContextOrElement(ctx, sinkEl, outputDeviceId);
+      await sinkEl.play().catch(() => undefined);
+    } else {
+      await applySinkIdToContextOrElement(ctx, null, outputDeviceId);
+    }
+
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => undefined);
+    }
+
+    const master = ctx.createGain();
+    const clampedVol = Math.max(0.05, Math.min(2, volume));
+    master.gain.value = 0.22 * clampedVol;
+
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -3;
+    limiter.ratio.value = 10;
+
+    master.connect(limiter);
+    if (streamDest) limiter.connect(streamDest);
+    else limiter.connect(ctx.destination);
+
+    const now = ctx.currentTime + 0.02;
+    const notes = [
+      { freq: 523.25, start: now, dur: 0.19 }, // C5
+      { freq: 783.99, start: now + 0.16, dur: 0.28 }, // G5
+    ];
+
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, note.start);
+      env.gain.setValueAtTime(0.0001, note.start);
+      env.gain.exponentialRampToValueAtTime(1, note.start + 0.02);
+      env.gain.exponentialRampToValueAtTime(0.0001, note.start + note.dur);
+      osc.connect(env);
+      env.connect(master);
+      osc.start(note.start);
+      osc.stop(note.start + note.dur + 0.02);
+    }
+
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 560));
+  } finally {
+    if (sinkEl) {
+      sinkEl.pause();
+      sinkEl.srcObject = null;
+    }
+    streamDest?.stream.getTracks().forEach((t) => t.stop());
+    void ctx.close().catch(() => undefined);
+  }
+}
+
 /**
  * Lightweight Realtime Broadcast transport (uses the self-hosted SSE relay online,
  * with automatic BroadcastChannel fallback in backend.ts when offline).
@@ -235,31 +452,8 @@ function measureDb(analyser: AnalyserNode, buffer: Float32Array<ArrayBuffer>): n
   return Math.max(-100, Math.min(0, 20 * Math.log10(rms)));
 }
 
-/**
- * Compute linear power ratio concentrated inside the human vocal band (100Hz..3800Hz)
- * vs audible spectrum (60Hz..8000Hz). Uses true linear power from float dB bins so deep
- * male and soft voices are never falsely rejected by noise-floor scaling.
- */
-function computeSpeechBandRatio(
-  analyser: AnalyserNode,
-  sampleRate: number,
-  freqDbBuffer: Float32Array<ArrayBuffer>,
-): number {
-  analyser.getFloatFrequencyData(freqDbBuffer);
-  const binHz = sampleRate / analyser.fftSize;
-  let speechPower = 0;
-  let totalPower = 0;
-  for (let i = 1; i < freqDbBuffer.length; i += 1) {
-    const hz = i * binHz;
-    if (hz < 60 || hz > 8000) continue;
-    const db = freqDbBuffer[i];
-    if (!Number.isFinite(db) || db <= -110) continue;
-    const power = Math.pow(10, db / 10);
-    totalPower += power;
-    if (hz >= 100 && hz <= 3800) speechPower += power;
-  }
-  if (totalPower <= 1e-12) return 0;
-  return speechPower / totalPower;
+interface ExtendedAudioConstraints extends MediaTrackConstraints {
+  voiceIsolation?: boolean;
 }
 
 export interface ProcessedMicHandle {
@@ -271,16 +465,17 @@ export interface ProcessedMicHandle {
 }
 
 /**
- * Acquire the physical microphone and process it through a Discord-style speech-only DSP chain:
- *  - Hardware AEC + Noise Suppression + AGC (prevents system/YouTube audio bleed)
- *  - Vocal band-shaping (95Hz HPF + 2.1kHz speech presence + 4.8kHz LPF when voice isolation is ON)
+ * Acquire the physical microphone and process it through a broadcast-grade speech DSP chain:
+ *  - Native OS/hardware voiceIsolation + AEC + Noise Suppression + AGC
+ *  - Steep 4th-order 85Hz HPF (24 dB/oct rumble & hum cut), 280Hz de-mud cut, 2.6kHz presence, 9.5kHz LPF
  *  - Input Mic Gain (0%..200% amplification) into a smooth DynamicsCompressor
- *  - True linear-power Spectral VAD + Noise Gate
- *  - Optional self-monitoring loopback for Check Mic in Settings
+ *  - Off-main-thread AudioWorklet with 12ms lookahead (zero clipped consonants), adaptive room noise floor,
+ *    4.5 dB hysteresis, and mechanical keyboard / mouse click rejection
+ *  - Opus speech contentHint + optional routed loopback monitor for Settings -> Check Mic
  */
 export async function createProcessedMic(
   initialSettings: VoiceSettings,
-  onLevel?: (db: number, speaking: boolean) => void,
+  onLevel?: (db: number, speaking: boolean, meter?: MicMeterSnapshot) => void,
   options?: { monitorLoopback?: boolean },
 ): Promise<ProcessedMicHandle> {
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -296,14 +491,19 @@ export async function createProcessedMic(
   const ctx = new AudioCtx();
   void ctx.resume().catch(() => undefined);
 
+  const audioConstraints: ExtendedAudioConstraints = {
+    ...(settings.inputDeviceId ? { deviceId: { ideal: settings.inputDeviceId } } : {}),
+    echoCancellation: settings.echoCancellation || settings.voiceIsolation,
+    noiseSuppression: settings.noiseSuppression || settings.voiceIsolation,
+    autoGainControl: settings.autoGainControl,
+    voiceIsolation: settings.voiceIsolation,
+    channelCount: 1,
+    sampleRate: { ideal: 48000 },
+  };
+
   try {
     rawStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: settings.echoCancellation || settings.voiceIsolation,
-        noiseSuppression: settings.noiseSuppression || settings.voiceIsolation,
-        autoGainControl: settings.autoGainControl,
-        channelCount: 1,
-      },
+      audio: audioConstraints,
       video: false,
     });
   } catch (err) {
@@ -334,15 +534,28 @@ export async function createProcessedMic(
 
   const source = ctx.createMediaStreamSource(rawStream);
 
-  const highPass = ctx.createBiquadFilter();
-  highPass.type = 'highpass';
-  highPass.Q.value = 0.707;
+  // Cascaded 4th-order Linkwitz-Riley high-pass (24 dB/oct): removes 50/60Hz hum, AC & desk thumps
+  const highPassA = ctx.createBiquadFilter();
+  highPassA.type = 'highpass';
+  highPassA.Q.value = 0.707;
 
+  const highPassB = ctx.createBiquadFilter();
+  highPassB.type = 'highpass';
+  highPassB.Q.value = 0.707;
+
+  // Subtle de-mud cut removes boxy room resonance
+  const deMud = ctx.createBiquadFilter();
+  deMud.type = 'peaking';
+  deMud.frequency.value = 280;
+  deMud.Q.value = 1.2;
+
+  // Gentle vocal clarity presence boost
   const speechPresence = ctx.createBiquadFilter();
   speechPresence.type = 'peaking';
-  speechPresence.frequency.value = 2100;
-  speechPresence.Q.value = 1.0;
+  speechPresence.frequency.value = 2600;
+  speechPresence.Q.value = 0.9;
 
+  // Natural air-preserving LPF (9.5kHz cuts hiss/whine without muffled phone tone)
   const lowPass = ctx.createBiquadFilter();
   lowPass.type = 'lowpass';
   lowPass.Q.value = 0.707;
@@ -351,108 +564,106 @@ export async function createProcessedMic(
   const micGain = ctx.createGain();
 
   const compressor = ctx.createDynamicsCompressor();
-  compressor.attack.value = 0.004;
-  compressor.release.value = 0.15;
-  compressor.knee.value = 16;
+  compressor.attack.value = 0.005;
+  compressor.release.value = 0.14;
+  compressor.knee.value = 18;
 
-  const analyser = ctx.createAnalyser();
-  analyser.fftSize = 512;
-  analyser.smoothingTimeConstant = 0.3;
-
-  const gateGain = ctx.createGain();
-  gateGain.gain.value = settings.noiseGate ? 0 : 1;
+  const speechGate = await createSpeechGateNode(ctx, settings, (meter) => {
+    onLevel?.(meter.db, meter.speaking, meter);
+  });
 
   const destination = ctx.createMediaStreamDestination();
   const outputTrack = destination.stream.getAudioTracks()[0];
+  if (outputTrack && 'contentHint' in outputTrack) {
+    try {
+      outputTrack.contentHint = 'speech';
+    } catch {
+      // Ignore on browsers where contentHint is read-only
+    }
+  }
 
-  // Optional loopback monitor for Settings -> Test Mic (hear your own voice!)
+  // Optional loopback monitor for Settings -> Check Mic (routed to chosen output device!)
   const monitorGain = ctx.createGain();
   monitorGain.gain.value = monitorOn ? Math.min(2, settings.outputVolume) : 0;
 
-  source.connect(highPass);
-  highPass.connect(speechPresence);
+  const useElementMonitorSink = !supportsAudioContextSinkId() && supportsMediaElementSinkId();
+  let monitorStreamDest: MediaStreamAudioDestinationNode | null = null;
+  let monitorAudioEl: HTMLAudioElement | null = null;
+
+  source.connect(highPassA);
+  highPassA.connect(highPassB);
+  highPassB.connect(deMud);
+  deMud.connect(speechPresence);
   speechPresence.connect(lowPass);
   lowPass.connect(micGain);
   micGain.connect(compressor);
-  compressor.connect(analyser);
-  analyser.connect(gateGain);
-  gateGain.connect(destination);
-  gateGain.connect(monitorGain);
-  monitorGain.connect(ctx.destination);
+  compressor.connect(speechGate.inputNode);
+  speechGate.outputNode.connect(destination);
+  speechGate.outputNode.connect(monitorGain);
+
+  if (useElementMonitorSink) {
+    monitorStreamDest = ctx.createMediaStreamDestination();
+    monitorGain.connect(monitorStreamDest);
+    monitorAudioEl = new Audio();
+    monitorAudioEl.srcObject = monitorStreamDest.stream;
+    monitorAudioEl.autoplay = true;
+    monitorAudioEl.setAttribute('playsinline', 'true');
+    if (monitorOn) void monitorAudioEl.play().catch(() => undefined);
+  } else {
+    monitorGain.connect(ctx.destination);
+  }
+
+  let appliedOutputDeviceId = settings.outputDeviceId;
+  void applySinkIdToContextOrElement(ctx, monitorAudioEl, appliedOutputDeviceId);
 
   const applyDsp = (next: VoiceSettings) => {
     settings = next;
     const now = ctx.currentTime;
 
-    const hpFreq = next.voiceIsolation ? 95 : next.noiseSuppression ? 80 : 20;
-    const lpFreq = next.voiceIsolation ? 4800 : next.noiseSuppression ? 7600 : 20000;
-    highPass.frequency.setTargetAtTime(hpFreq, now, 0.02);
+    const strength = Math.max(0, Math.min(100, next.noiseFilterStrength)) / 100;
+    const hpFreq = next.voiceIsolation
+      ? 60 + strength * 35
+      : next.noiseSuppression
+        ? 55 + strength * 24
+        : 20;
+    const lpFreq = next.voiceIsolation
+      ? 14000 - strength * 6000
+      : next.noiseSuppression
+        ? 15500 - strength * 4500
+        : 20000;
+    highPassA.frequency.setTargetAtTime(hpFreq, now, 0.02);
+    highPassB.frequency.setTargetAtTime(hpFreq, now, 0.02);
+    deMud.gain.setTargetAtTime(next.voiceIsolation ? -(0.8 + strength * 1.6) : 0, now, 0.02);
+    speechPresence.gain.setTargetAtTime(next.voiceIsolation ? 1.0 + strength * 1.6 : 0, now, 0.02);
     lowPass.frequency.setTargetAtTime(lpFreq, now, 0.02);
-    speechPresence.gain.setTargetAtTime(next.voiceIsolation ? 2.2 : 0, now, 0.02);
     micGain.gain.setTargetAtTime(Math.max(0, Math.min(2, next.micVolume)), now, 0.02);
 
     if (next.autoGainControl || next.micVolume > 1) {
       compressor.threshold.setTargetAtTime(-20, now, 0.02);
-      compressor.ratio.setTargetAtTime(4, now, 0.02);
+      compressor.ratio.setTargetAtTime(3.6, now, 0.02);
     } else {
       compressor.threshold.setTargetAtTime(-2, now, 0.02);
       compressor.ratio.setTargetAtTime(1.5, now, 0.02);
     }
 
-    if (!next.noiseGate) {
-      gateGain.gain.setTargetAtTime(1, now, 0.02);
-    }
-
+    speechGate.updateSettings(next);
     monitorGain.gain.setTargetAtTime(monitorOn ? Math.min(2, next.outputVolume) : 0, now, 0.02);
 
-    void rawTrack
-      .applyConstraints({
-        echoCancellation: next.echoCancellation || next.voiceIsolation,
-        noiseSuppression: next.noiseSuppression || next.voiceIsolation,
-        autoGainControl: next.autoGainControl,
-      })
-      .catch(() => undefined);
+    if (next.outputDeviceId !== appliedOutputDeviceId) {
+      appliedOutputDeviceId = next.outputDeviceId;
+      void applySinkIdToContextOrElement(ctx, monitorAudioEl, appliedOutputDeviceId);
+    }
+
+    const updatedConstraints: ExtendedAudioConstraints = {
+      echoCancellation: next.echoCancellation || next.voiceIsolation,
+      noiseSuppression: next.noiseSuppression || next.voiceIsolation,
+      autoGainControl: next.autoGainControl,
+      voiceIsolation: next.voiceIsolation,
+    };
+    void rawTrack.applyConstraints(updatedConstraints).catch(() => undefined);
   };
 
   applyDsp(settings);
-
-  const sampleBuffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
-  const freqDbBuffer = new Float32Array(new ArrayBuffer(analyser.frequencyBinCount * 4));
-  let gateOpen = !settings.noiseGate;
-  let lastSpeechAt = 0;
-
-  const meterTimer = window.setInterval(() => {
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => undefined);
-    }
-    const db = measureDb(analyser, sampleBuffer);
-    const nowMs = Date.now();
-    const threshold = settings.noiseGateThresholdDb;
-    const loudEnough = db >= threshold;
-    const speechRatio = settings.voiceIsolation
-      ? computeSpeechBandRatio(analyser, ctx.sampleRate, freqDbBuffer)
-      : 1;
-    // True linear vocal energy check: opens cleanly on human speech while rejecting out-of-band hum/hiss.
-    const speechDetected =
-      loudEnough && (!settings.voiceIsolation || db >= threshold + 10 || speechRatio >= 0.25);
-
-    if (speechDetected) lastSpeechAt = nowMs;
-
-    if (settings.noiseGate) {
-      const shouldBeOpen = speechDetected || nowMs - lastSpeechAt <= NOISE_GATE_HOLD_MS;
-      if (shouldBeOpen !== gateOpen) {
-        gateOpen = shouldBeOpen;
-        gateGain.gain.setTargetAtTime(
-          gateOpen ? 1 : 0,
-          ctx.currentTime,
-          gateOpen ? 0.012 : 0.06,
-        );
-      }
-      onLevel?.(db, gateOpen);
-    } else {
-      onLevel?.(db, db >= -54);
-    }
-  }, METER_INTERVAL_MS);
 
   let stopped = false;
 
@@ -466,6 +677,7 @@ export async function createProcessedMic(
       monitorOn = enabled;
       if (!stopped) {
         if (enabled && ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+        if (enabled && monitorAudioEl) void monitorAudioEl.play().catch(() => undefined);
         monitorGain.gain.setTargetAtTime(
           enabled ? Math.min(2, settings.outputVolume) : 0,
           ctx.currentTime,
@@ -476,17 +688,22 @@ export async function createProcessedMic(
     stop: () => {
       if (stopped) return;
       stopped = true;
-      window.clearInterval(meterTimer);
+      speechGate.dispose();
+      if (monitorAudioEl) {
+        monitorAudioEl.pause();
+        monitorAudioEl.srcObject = null;
+      }
+      monitorStreamDest?.stream.getTracks().forEach((t) => t.stop());
       rawStream.getTracks().forEach((t) => t.stop());
       destination.stream.getTracks().forEach((t) => t.stop());
       source.disconnect();
-      highPass.disconnect();
+      highPassA.disconnect();
+      highPassB.disconnect();
+      deMud.disconnect();
       speechPresence.disconnect();
       lowPass.disconnect();
       micGain.disconnect();
       compressor.disconnect();
-      analyser.disconnect();
-      gateGain.disconnect();
       monitorGain.disconnect();
       void ctx.close().catch(() => undefined);
     },
@@ -530,6 +747,13 @@ function createProcessedScreenAudio(
 
     const destination = ctx.createMediaStreamDestination();
     const outputTrack = destination.stream.getAudioTracks()[0];
+    if (outputTrack && 'contentHint' in outputTrack) {
+      try {
+        outputTrack.contentHint = 'music';
+      } catch {
+        // Ignore on browsers where contentHint is read-only
+      }
+    }
 
     source.connect(gainNode);
     gainNode.connect(limiter);
@@ -586,6 +810,7 @@ function createProcessedScreenAudio(
  */
 interface AmplifiedAudioOutput {
   setGain: (gain: number) => void;
+  setOutputDevice: (deviceId: string) => void;
   unlock: () => Promise<boolean>;
   isRunning: () => boolean;
   measureDb: () => number;
@@ -595,6 +820,7 @@ interface AmplifiedAudioOutput {
 function createAmplifiedRemoteAudio(
   stream: MediaStream,
   initialGain: number,
+  initialOutputDeviceId: string,
   onAutoUnlocked?: () => void,
 ): { output: AmplifiedAudioOutput; unlockedPromise: Promise<boolean> } {
   const sinkAudio = new Audio();
@@ -622,7 +848,25 @@ function createAmplifiedRemoteAudio(
   source.connect(analyser);
   source.connect(gainNode);
   gainNode.connect(limiter);
-  limiter.connect(ctx.destination);
+
+  // Use AudioContext.setSinkId on Chromium 110+; fall back to routed <audio> element when only HTMLMediaElement.setSinkId exists.
+  const useElementOutputSink = !supportsAudioContextSinkId() && supportsMediaElementSinkId();
+  let routedDest: MediaStreamAudioDestinationNode | null = null;
+  let routedAudio: HTMLAudioElement | null = null;
+
+  if (useElementOutputSink) {
+    routedDest = ctx.createMediaStreamDestination();
+    limiter.connect(routedDest);
+    routedAudio = new Audio();
+    routedAudio.srcObject = routedDest.stream;
+    routedAudio.autoplay = true;
+    routedAudio.setAttribute('playsinline', 'true');
+  } else {
+    limiter.connect(ctx.destination);
+  }
+
+  let appliedOutputDeviceId = initialOutputDeviceId;
+  void applySinkIdToContextOrElement(ctx, routedAudio, appliedOutputDeviceId);
 
   const sampleBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
   let disposed = false;
@@ -659,7 +903,10 @@ function createAmplifiedRemoteAudio(
     if (disposed) return false;
     try {
       await Promise.race([
-        sinkAudio.play().catch(() => undefined),
+        Promise.all([
+          sinkAudio.play().catch(() => undefined),
+          routedAudio ? routedAudio.play().catch(() => undefined) : Promise.resolve(),
+        ]),
         new Promise<void>((resolve) => window.setTimeout(resolve, AUDIO_UNLOCK_TIMEOUT_MS)),
       ]);
       if (ctx.state === 'suspended') {
@@ -688,6 +935,11 @@ function createAmplifiedRemoteAudio(
         const clamped = Math.max(0, Math.min(3, gain));
         gainNode.gain.setTargetAtTime(clamped, ctx.currentTime, 0.02);
       },
+      setOutputDevice: (deviceId) => {
+        if (disposed || deviceId === appliedOutputDeviceId) return;
+        appliedOutputDeviceId = deviceId;
+        void applySinkIdToContextOrElement(ctx, routedAudio, appliedOutputDeviceId);
+      },
       unlock,
       isRunning: () => !disposed && ctx.state === 'running',
       measureDb: () => (disposed ? -100 : measureDb(analyser, sampleBuf)),
@@ -697,6 +949,11 @@ function createAmplifiedRemoteAudio(
         unbindGesture();
         sinkAudio.pause();
         sinkAudio.srcObject = null;
+        if (routedAudio) {
+          routedAudio.pause();
+          routedAudio.srcObject = null;
+        }
+        routedDest?.stream.getTracks().forEach((t) => t.stop());
         source.disconnect();
         analyser.disconnect();
         gainNode.disconnect();
@@ -766,6 +1023,8 @@ export class VoiceRoomSession {
   private handshakeTimer: number | null = null;
 
   private micOn = false;
+  private activeInputDeviceId = '';
+  private switchingMic = false;
   private localSpeaking = false;
   private screenSharing = false;
   private screenHasAudio = false;
@@ -879,9 +1138,51 @@ export class VoiceRoomSession {
     this.localScreenAudio?.setVolume(settings.localScreenAudioVolume);
     for (const peer of this.peers.values()) {
       peer.voiceOutput?.setGain(this.computePeerVoiceGain(peer.username, settings));
+      peer.voiceOutput?.setOutputDevice(settings.outputDeviceId);
       peer.screenAudioOutput?.setGain(this.computeScreenAudioGain(peer, settings));
+      peer.screenAudioOutput?.setOutputDevice(settings.outputDeviceId);
+    }
+    if (this.micOn && !this.switchingMic && settings.inputDeviceId !== this.activeInputDeviceId) {
+      void this.switchActiveMic(settings);
     }
     this.emit();
+  }
+
+  /** Seamlessly hot-swap the active microphone device mid-call without dropping WebRTC peers. */
+  private async switchActiveMic(settings: VoiceSettings): Promise<void> {
+    if (this.disposed || !this.micOn || this.switchingMic) return;
+    this.switchingMic = true;
+    const requestedDeviceId = settings.inputDeviceId;
+    try {
+      const nextMic = await createProcessedMic(settings, (_db, speaking) => {
+        if (speaking !== this.localSpeaking) {
+          this.localSpeaking = speaking;
+          this.emit();
+        }
+      });
+      if (this.disposed || !this.micOn) {
+        nextMic.stop();
+        return;
+      }
+      const prevMic = this.mic;
+      this.mic = nextMic;
+      this.activeInputDeviceId = requestedDeviceId;
+      for (const peer of this.peers.values()) {
+        await this.syncLocalTracksOnPeer(peer);
+      }
+      prevMic?.stop();
+      this.error = null;
+      this.emit();
+    } catch (err) {
+      this.error = err instanceof Error ? err.message : 'Could not switch microphone.';
+      this.emit();
+    } finally {
+      this.switchingMic = false;
+      const latest = getVoiceSettings();
+      if (!this.disposed && this.micOn && latest.inputDeviceId !== this.activeInputDeviceId) {
+        void this.switchActiveMic(latest);
+      }
+    }
   }
 
   private ensureTransport(): void {
@@ -1132,12 +1433,18 @@ export class VoiceRoomSession {
     }
     entry.voiceOutput?.dispose();
 
-    const gain = this.computePeerVoiceGain(entry.username);
-    const { output, unlockedPromise } = createAmplifiedRemoteAudio(stream, gain, () => {
-      if (this.disposed) return;
-      entry.autoplayBlocked = false;
-      this.emit();
-    });
+    const settings = getVoiceSettings();
+    const gain = this.computePeerVoiceGain(entry.username, settings);
+    const { output, unlockedPromise } = createAmplifiedRemoteAudio(
+      stream,
+      gain,
+      settings.outputDeviceId,
+      () => {
+        if (this.disposed) return;
+        entry.autoplayBlocked = false;
+        this.emit();
+      },
+    );
     entry.voiceOutput = output;
 
     void unlockedPromise.then((ok) => {
@@ -1164,12 +1471,18 @@ export class VoiceRoomSession {
 
   private attachRemoteScreenAudio(entry: RemotePeerEntry, stream: MediaStream): void {
     entry.screenAudioOutput?.dispose();
-    const gain = this.computeScreenAudioGain(entry);
-    const { output, unlockedPromise } = createAmplifiedRemoteAudio(stream, gain, () => {
-      if (this.disposed) return;
-      entry.autoplayBlocked = false;
-      this.emit();
-    });
+    const settings = getVoiceSettings();
+    const gain = this.computeScreenAudioGain(entry, settings);
+    const { output, unlockedPromise } = createAmplifiedRemoteAudio(
+      stream,
+      gain,
+      settings.outputDeviceId,
+      () => {
+        if (this.disposed) return;
+        entry.autoplayBlocked = false;
+        this.emit();
+      },
+    );
     entry.screenAudioOutput = output;
 
     void unlockedPromise.then((ok) => {
@@ -1223,7 +1536,11 @@ export class VoiceRoomSession {
       await this.syncLocalTracksOnPeer(entry);
       const offer = await entry.pc.createOffer({ iceRestart: Boolean(options?.iceRestart) });
       if (this.disposed) return;
-      await entry.pc.setLocalDescription(offer);
+      const tunedOffer: RTCSessionDescriptionInit = {
+        type: offer.type,
+        sdp: tuneVoiceOpusSdp(offer.sdp),
+      };
+      await entry.pc.setLocalDescription(tunedOffer);
       if (entry.pc.localDescription) {
         this.transport?.send({
           type: 'offer',
@@ -1393,7 +1710,11 @@ export class VoiceRoomSession {
           await this.syncLocalTracksOnPeer(entry);
           const answer = await entry.pc.createAnswer();
           if (this.disposed) return;
-          await entry.pc.setLocalDescription(answer);
+          const tunedAnswer: RTCSessionDescriptionInit = {
+            type: answer.type,
+            sdp: tuneVoiceOpusSdp(answer.sdp),
+          };
+          await entry.pc.setLocalDescription(tunedAnswer);
           if (entry.pc.localDescription) {
             this.transport?.send({
               type: 'answer',
@@ -1479,7 +1800,8 @@ export class VoiceRoomSession {
     this.error = null;
     this.emit();
     try {
-      const mic = await createProcessedMic(getVoiceSettings(), (_db, speaking) => {
+      const initialVoiceSettings = getVoiceSettings();
+      const mic = await createProcessedMic(initialVoiceSettings, (_db, speaking) => {
         if (speaking !== this.localSpeaking) {
           this.localSpeaking = speaking;
           this.emit();
@@ -1492,6 +1814,7 @@ export class VoiceRoomSession {
       }
 
       this.mic = mic;
+      this.activeInputDeviceId = initialVoiceSettings.inputDeviceId;
       this.micOn = true;
       this.ensureTransport();
 

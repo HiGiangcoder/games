@@ -36,7 +36,16 @@ import {
   type AudioSettings,
   type MusicTrackId,
 } from '@/lib/audioAssets';
-import { createProcessedMic, type ProcessedMicHandle } from '@/lib/voice';
+import {
+  createProcessedMic,
+  listAudioDevices,
+  playTestSpeakerTone,
+  subscribeAudioDevices,
+  supportsAudioOutputSelection,
+  unlockAudioDeviceLabels,
+  type AudioDeviceList,
+  type ProcessedMicHandle,
+} from '@/lib/voice';
 import {
   getVoiceSettings,
   resetVoiceSettings,
@@ -87,7 +96,18 @@ export function SettingsPage() {
   const [hearSelf, setHearSelf] = useState(true);
   const [micTestError, setMicTestError] = useState<string | null>(null);
   const [micDb, setMicDb] = useState(-100);
+  const [micNoiseFloorDb, setMicNoiseFloorDb] = useState(-64);
+  const [micActiveThresholdDb, setMicActiveThresholdDb] = useState(-52);
   const [micSpeaking, setMicSpeaking] = useState(false);
+  const [micClickBlocked, setMicClickBlocked] = useState(false);
+  const [audioDevices, setAudioDevices] = useState<AudioDeviceList>(() => ({
+    inputs: [],
+    outputs: [],
+    labelsUnlocked: false,
+    supportsOutputSelection: supportsAudioOutputSelection(),
+  }));
+  const [devicesBusy, setDevicesBusy] = useState(false);
+  const [speakerTesting, setSpeakerTesting] = useState(false);
   const micHandleRef = useRef<ProcessedMicHandle | null>(null);
 
   const [displayName, setDisplayName] = useState('');
@@ -144,6 +164,7 @@ export function SettingsPage() {
     setMicTesting(false);
     setMicDb(-100);
     setMicSpeaking(false);
+    setMicClickBlocked(false);
   }, []);
 
   // Sync active tab with URL hash (e.g. /settings#voice from chat ⚙ button).
@@ -153,12 +174,27 @@ export function SettingsPage() {
     setActiveTab(next);
   }, [location.hash]);
 
-  // Stop mic loopback automatically when navigating away from the Voice tab.
+  // Load & live-update audio input/output devices whenever the Voice tab is active.
+  const refreshAudioDevices = useCallback(async (unlockLabels = false) => {
+    setDevicesBusy(true);
+    try {
+      const list = unlockLabels ? await unlockAudioDeviceLabels() : await listAudioDevices();
+      setAudioDevices(list);
+    } finally {
+      setDevicesBusy(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (activeTab !== 'voice') {
       stopMicCheck();
+      return;
     }
-  }, [activeTab, stopMicCheck]);
+    void refreshAudioDevices(false);
+    return subscribeAudioDevices(() => {
+      void refreshAudioDevices(false);
+    });
+  }, [activeTab, refreshAudioDevices, stopMicCheck]);
 
   const handleSelectTab = (tab: SettingsTab) => {
     setActiveTab(tab);
@@ -360,10 +396,45 @@ export function SettingsPage() {
     playSfx('switch');
   };
 
+  const startMicCheckWith = useCallback(
+    async (settingsToUse: VoiceSettings) => {
+      setMicTestError(null);
+      try {
+        const handle = await createProcessedMic(
+          settingsToUse,
+          (db, speaking, meter) => {
+            setMicDb(db);
+            setMicSpeaking(speaking);
+            if (meter) {
+              setMicNoiseFloorDb(meter.noiseFloorDb);
+              setMicActiveThresholdDb(meter.thresholdDb);
+              setMicClickBlocked(meter.clickBlocked);
+            }
+          },
+          { monitorLoopback: hearSelf },
+        );
+        micHandleRef.current?.stop();
+        micHandleRef.current = handle;
+        setMicTesting(true);
+        setMusicAutoMuted('mic-check', true);
+        // Permission is now granted — refresh device list so hardware names appear immediately.
+        void refreshAudioDevices(false);
+      } catch (err) {
+        setMicTestError(err instanceof Error ? err.message : 'Could not access microphone.');
+      }
+    },
+    [hearSelf, refreshAudioDevices],
+  );
+
   const handleVoicePatch = (patch: Partial<VoiceSettings>) => {
+    const prevInputId = voice.inputDeviceId;
     const next = updateVoiceSettings(patch);
     setVoice(next);
-    micHandleRef.current?.updateSettings(next);
+    if (patch.inputDeviceId !== undefined && next.inputDeviceId !== prevInputId && micHandleRef.current) {
+      void startMicCheckWith(next);
+    } else {
+      micHandleRef.current?.updateSettings(next);
+    }
   };
 
   const handleToggleHearSelf = (checked: boolean) => {
@@ -376,28 +447,26 @@ export function SettingsPage() {
       stopMicCheck();
       return;
     }
-    setMicTestError(null);
+    await startMicCheckWith(getVoiceSettings());
+  };
+
+  const handleTestSpeaker = async () => {
+    if (speakerTesting) return;
+    setSpeakerTesting(true);
     try {
-      const handle = await createProcessedMic(
-        getVoiceSettings(),
-        (db, speaking) => {
-          setMicDb(db);
-          setMicSpeaking(speaking);
-        },
-        { monitorLoopback: hearSelf },
-      );
-      micHandleRef.current = handle;
-      setMicTesting(true);
-      setMusicAutoMuted('mic-check', true);
-    } catch (err) {
-      setMicTestError(err instanceof Error ? err.message : 'Could not access microphone.');
+      await playTestSpeakerTone(voice.outputDeviceId, voice.outputVolume);
+    } finally {
+      setSpeakerTesting(false);
     }
   };
 
+  const activeGateThreshold =
+    micTesting && voice.autoSensitivity ? micActiveThresholdDb : voice.noiseGateThresholdDb;
   const meterPercent = Math.max(0, Math.min(100, ((micDb + 75) / 65) * 100));
+  const noiseFloorPercent = Math.max(0, Math.min(100, ((micNoiseFloorDb + 75) / 65) * 100));
   const thresholdPercent = Math.max(
     0,
-    Math.min(100, ((voice.noiseGateThresholdDb + 75) / 65) * 100),
+    Math.min(100, ((activeGateThreshold + 75) / 65) * 100),
   );
 
   return (
@@ -692,6 +761,94 @@ export function SettingsPage() {
               controls support 0%–200% amplification (default 100%).
             </p>
 
+            {/* Input & Output Audio Devices */}
+            <div className="settings-device-box">
+              <div className="settings-device-grid">
+                <label className="settings-field">
+                  <span>🎙 Input Device (Microphone)</span>
+                  <select
+                    className="settings-select"
+                    value={voice.inputDeviceId}
+                    onChange={(e) => handleVoicePatch({ inputDeviceId: e.target.value })}
+                    aria-label="Input device (microphone)"
+                  >
+                    <option value="">System Default</option>
+                    {voice.inputDeviceId &&
+                      !audioDevices.inputs.some((d) => d.deviceId === voice.inputDeviceId) && (
+                        <option value={voice.inputDeviceId}>Saved Microphone (disconnected)</option>
+                      )}
+                    {audioDevices.inputs.map((device) => (
+                      <option key={device.deviceId} value={device.deviceId}>
+                        {device.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="settings-field">
+                  <span>🔊 Output Device (Speaker / Headphones)</span>
+                  <select
+                    className="settings-select"
+                    value={audioDevices.supportsOutputSelection ? voice.outputDeviceId : ''}
+                    disabled={!audioDevices.supportsOutputSelection}
+                    onChange={(e) => handleVoicePatch({ outputDeviceId: e.target.value })}
+                    aria-label="Output device (speaker)"
+                  >
+                    <option value="">System Default</option>
+                    {audioDevices.supportsOutputSelection &&
+                      voice.outputDeviceId &&
+                      !audioDevices.outputs.some((d) => d.deviceId === voice.outputDeviceId) && (
+                        <option value={voice.outputDeviceId}>Saved Speaker (disconnected)</option>
+                      )}
+                    {audioDevices.supportsOutputSelection &&
+                      audioDevices.outputs.map((device) => (
+                        <option key={device.deviceId} value={device.deviceId}>
+                          {device.label}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="settings-device-foot">
+                <p className="settings-hint">
+                  {!audioDevices.supportsOutputSelection
+                    ? 'Output device routing is managed by your OS on this browser; microphone input can still be chosen.'
+                    : !audioDevices.labelsUnlocked
+                      ? 'Click "Detect Devices" (or Check Mic) once to display full hardware names.'
+                      : 'Device changes apply immediately to active chats, screen audio, and Mic Check.'}
+                </p>
+                <div className="settings-device-actions">
+                  <button
+                    type="button"
+                    className="btn settings-device-btn"
+                    disabled={speakerTesting}
+                    onClick={() => void handleTestSpeaker()}
+                    title="Play a short test chime on the selected output speaker"
+                  >
+                    {speakerTesting ? '🔊 Playing…' : '🔊 Test Speaker'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn settings-device-btn"
+                    disabled={devicesBusy}
+                    onClick={() => void refreshAudioDevices(!audioDevices.labelsUnlocked)}
+                    title={
+                      audioDevices.labelsUnlocked
+                        ? 'Re-scan connected audio devices'
+                        : 'Request permission to show full hardware device names'
+                    }
+                  >
+                    {devicesBusy
+                      ? 'Scanning…'
+                      : audioDevices.labelsUnlocked
+                        ? '🔄 Refresh'
+                        : '🔓 Detect Devices'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
             {/* Mic Check (Self-monitoring loopback) */}
             <div className="settings-mic-check-box">
               <div className="settings-mic-check-head">
@@ -721,6 +878,13 @@ export function SettingsPage() {
               </label>
 
               <div className="settings-mic-meter" aria-label="Microphone input level">
+                {micTesting && voice.noiseGate && (
+                  <div
+                    className="settings-mic-floor"
+                    style={{ width: `${noiseFloorPercent}%` }}
+                    title={`Detected room noise floor: ${Math.round(micNoiseFloorDb)} dB`}
+                  />
+                )}
                 <div
                   className={`settings-mic-fill ${micSpeaking ? 'settings-mic-fill-live' : ''}`}
                   style={{ width: `${micTesting ? meterPercent : 0}%` }}
@@ -729,16 +893,22 @@ export function SettingsPage() {
                   <div
                     className="settings-mic-threshold"
                     style={{ left: `${thresholdPercent}%` }}
-                    title={`Gate threshold: ${voice.noiseGateThresholdDb} dB`}
+                    title={
+                      voice.autoSensitivity
+                        ? `Adaptive gate threshold: ${Math.round(activeGateThreshold)} dB`
+                        : `Manual gate threshold: ${voice.noiseGateThresholdDb} dB`
+                    }
                   />
                 )}
               </div>
               <p className="settings-hint">
                 {micTesting
                   ? micSpeaking
-                    ? `Voice active (${Math.round(micDb)} dB — passing speech filter & noise gate)`
-                    : `Filtered quiet (${Math.round(micDb)} dB — blocked below gate)`
-                  : 'Press "Check Mic" and speak normally to hear how friends will hear you.'}
+                    ? `Voice active (${Math.round(micDb)} dB · Room floor ${Math.round(micNoiseFloorDb)} dB · 12ms lookahead active)`
+                    : micClickBlocked
+                      ? `Keyboard/click impulse blocked (${Math.round(micDb)} dB · Room floor ${Math.round(micNoiseFloorDb)} dB)`
+                      : `Filtered quiet (${Math.round(micDb)} dB · Room floor ${Math.round(micNoiseFloorDb)} dB · Gate ${Math.round(activeGateThreshold)} dB)`
+                  : 'Press "Check Mic" and speak normally — adaptive noise floor & 12ms lookahead prevent clipped words.'}
               </p>
               {micTestError && <Message kind="error" text={micTestError} />}
             </div>
@@ -846,6 +1016,18 @@ export function SettingsPage() {
 
               <label className="settings-toggle-row">
                 <span className="settings-toggle-info">
+                  <strong>Keyboard &amp; mouse click suppression</strong>
+                  <span>Rejects sharp short keystrokes and clicks while 12ms lookahead keeps first syllables intact.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={voice.clickSuppression}
+                  onChange={(e) => handleVoicePatch({ clickSuppression: e.target.checked })}
+                />
+              </label>
+
+              <label className="settings-toggle-row">
+                <span className="settings-toggle-info">
                   <strong>Voice activity noise gate</strong>
                   <span>Silences ambient room noise automatically whenever you pause speaking.</span>
                 </span>
@@ -855,21 +1037,74 @@ export function SettingsPage() {
                   onChange={(e) => handleVoicePatch({ noiseGate: e.target.checked })}
                 />
               </label>
+
+              {voice.noiseGate && (
+                <label className="settings-toggle-row">
+                  <span className="settings-toggle-info">
+                    <strong>Auto sensitivity (adaptive noise floor)</strong>
+                    <span>Automatically tracks fans, AC, and room hum — turn off to set a fixed dB threshold.</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={voice.autoSensitivity}
+                    onChange={(e) => handleVoicePatch({ autoSensitivity: e.target.checked })}
+                  />
+                </label>
+              )}
             </div>
+
+            {/* Noise Filter Strength (0%-100%, default 75% Optimal) */}
+            <label className="settings-field">
+              <span className="settings-label">
+                <span>🛡 Noise filter strength</span>
+                <span className="settings-value">
+                  {Math.round(voice.noiseFilterStrength)}% ·{' '}
+                  {voice.noiseFilterStrength >= 85
+                    ? 'Maximum'
+                    : voice.noiseFilterStrength >= 65
+                      ? 'Optimal (Default)'
+                      : voice.noiseFilterStrength >= 35
+                        ? 'Balanced'
+                        : 'Light'}
+                </span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(voice.noiseFilterStrength)}
+                onChange={(e) => handleVoicePatch({ noiseFilterStrength: Number(e.target.value) })}
+                aria-label="Noise filter strength"
+              />
+            </label>
 
             {voice.noiseGate && (
               <label className="settings-field">
                 <span className="settings-label">
                   <span>🎚 Input sensitivity threshold</span>
-                  <span className="settings-value">{voice.noiseGateThresholdDb} dB</span>
+                  <span className="settings-value">
+                    {voice.autoSensitivity
+                      ? `Auto (${Math.round(activeGateThreshold)} dB)`
+                      : `${voice.noiseGateThresholdDb} dB`}
+                  </span>
                 </span>
                 <input
                   type="range"
                   min={-65}
                   max={-20}
                   step={1}
-                  value={voice.noiseGateThresholdDb}
-                  onChange={(e) => handleVoicePatch({ noiseGateThresholdDb: Number(e.target.value) })}
+                  value={
+                    voice.autoSensitivity
+                      ? Math.round(activeGateThreshold)
+                      : voice.noiseGateThresholdDb
+                  }
+                  onChange={(e) =>
+                    handleVoicePatch({
+                      autoSensitivity: false,
+                      noiseGateThresholdDb: Number(e.target.value),
+                    })
+                  }
                   aria-label="Noise gate threshold"
                 />
               </label>
@@ -880,9 +1115,14 @@ export function SettingsPage() {
                 type="button"
                 className="btn"
                 onClick={() => {
+                  const prevInputId = voice.inputDeviceId;
                   const next = resetVoiceSettings();
                   setVoice(next);
-                  micHandleRef.current?.updateSettings(next);
+                  if (prevInputId !== next.inputDeviceId && micHandleRef.current) {
+                    void startMicCheckWith(next);
+                  } else {
+                    micHandleRef.current?.updateSettings(next);
+                  }
                   playSfx('click');
                 }}
               >
