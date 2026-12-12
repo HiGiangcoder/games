@@ -781,6 +781,7 @@ function ChatWindow({
     toggleRemoteScreenAudioFor,
     voiceFor,
     unlockVoiceFor,
+    retryVoiceFor,
     avatarForUsername,
   } = useChat();
   const navigate = useNavigate();
@@ -1175,7 +1176,10 @@ function ChatWindow({
   let voiceLabel = 'Voice ready';
   let voiceTone: 'idle' | 'live' | 'muted' | 'connecting' = 'idle';
 
-  if (voice.micOn && voice.remoteMicOn) {
+  if (voice.error && (voice.micOn || voice.remoteMicOn || voice.screenSharing || voice.remoteScreenSharer)) {
+    voiceLabel = 'Voice connection issue';
+    voiceTone = 'muted';
+  } else if (voice.micOn && voice.remoteMicOn) {
     const count = voice.remoteActivePeers.length + 1;
     voiceLabel =
       voice.status === 'connected'
@@ -1715,9 +1719,16 @@ function ChatWindow({
             </div>
 
             {voice.error && (
-              <p className="chat-voice-error" role="alert">
-                {voice.error}
-              </p>
+              <div className="chat-voice-error" role="alert">
+                <span>{voice.error}</span>
+                <button
+                  type="button"
+                  className="chat-voice-retry-btn"
+                  onClick={() => void retryVoiceFor(chat.key)}
+                >
+                  ↻ Retry
+                </button>
+              </div>
             )}
 
             {/* Always-visible compact members bar in Group chats */}

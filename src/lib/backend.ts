@@ -96,6 +96,7 @@ interface RealtimeListener {
   eventName: string;
   onPayload: (payload: unknown) => void;
   onOpen?: () => void;
+  onDenied?: () => void;
   opened: boolean;
 }
 
@@ -115,6 +116,22 @@ function dispatchRealtimeMessage(topic: string, eventName: string, payload: unkn
   for (const listener of [...realtimeListeners]) {
     if (listener.topic === topic && listener.eventName === eventName) {
       listener.onPayload(payload);
+    }
+  }
+}
+
+function notifyOpenedForTopics(requestedTopics: readonly string[], acceptedTopics: readonly string[]): void {
+  const requestedSet = new Set(requestedTopics);
+  const acceptedSet = new Set(acceptedTopics);
+  for (const listener of [...realtimeListeners]) {
+    if (!requestedSet.has(listener.topic)) continue;
+    if (acceptedSet.has(listener.topic)) {
+      if (!listener.opened) {
+        listener.opened = true;
+        listener.onOpen?.();
+      }
+    } else {
+      listener.onDenied?.();
     }
   }
 }
@@ -193,13 +210,19 @@ function syncSharedEventSource(): void {
       }
     });
 
-    source.addEventListener('ready', () => {
+    source.addEventListener('ready', (event: MessageEvent) => {
+      try {
+        const data = JSON.parse(event.data) as { topics?: unknown };
+        if (Array.isArray(data?.topics)) {
+          const accepted = data.topics.filter((t): t is string => typeof t === 'string');
+          notifyOpenedForTopics(topics, accepted);
+          return;
+        }
+      } catch {
+        // Fall through to generic ready notification
+      }
       notifyAllOpened();
     });
-
-    source.onopen = () => {
-      notifyAllOpened();
-    };
 
     source.onerror = () => {
       // Allow queued signals to flush via BroadcastChannel fallback when backend SSE is unreachable.
@@ -223,12 +246,14 @@ export function subscribeRealtimeTopic<T>(
   eventName: string,
   onPayload: (payload: T) => void,
   onOpen?: () => void,
+  onDenied?: () => void,
 ): () => void {
   const entry: RealtimeListener = {
     topic,
     eventName,
     onPayload: (payload) => onPayload(payload as T),
     onOpen,
+    onDenied,
     opened: false,
   };
   realtimeListeners.add(entry);

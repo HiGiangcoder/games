@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createHmac } from 'node:crypto';
 import { createReadStream, mkdirSync } from 'node:fs';
 import { appendFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -1734,6 +1735,91 @@ async function handlePresence(req, res, pathname, method) {
   return false;
 }
 
+const DEFAULT_STUN_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+
+async function buildVoiceIceServers(user) {
+  const iceServers = [...DEFAULT_STUN_SERVERS];
+  let hasTurn = false;
+  const ttlSeconds = Math.max(300, Math.min(86400, Number(process.env.TURN_TTL_SECONDS || 43200)));
+
+  const turnUrls = String(process.env.TURN_URLS || '')
+    .split(',')
+    .map((u) => u.trim())
+    .filter(Boolean);
+
+  if (turnUrls.length > 0) {
+    const turnSecret = String(process.env.TURN_SECRET || '').trim();
+    const staticUser = String(process.env.TURN_USERNAME || '').trim();
+    const staticPass = String(process.env.TURN_CREDENTIAL || '').trim();
+
+    if (turnSecret) {
+      const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
+      const username = `${expiry}:${user?.username || 'orz'}`;
+      const credential = createHmac('sha1', turnSecret).update(username).digest('base64');
+      iceServers.push({ urls: turnUrls, username, credential });
+      hasTurn = true;
+    } else if (staticUser && staticPass) {
+      iceServers.push({ urls: turnUrls, username: staticUser, credential: staticPass });
+      hasTurn = true;
+    }
+  }
+
+  // Optional Cloudflare Calls TURN dynamic credential generation.
+  const cfKeyId = String(process.env.CLOUDFLARE_TURN_TOKEN_ID || '').trim();
+  const cfApiToken = String(process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+  if (!hasTurn && cfKeyId && cfApiToken) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      const cfRes = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cfKeyId)}/credentials/generate-ice-servers`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfApiToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ttl: ttlSeconds }),
+          signal: controller.signal,
+        },
+      );
+      clearTimeout(timeout);
+      if (cfRes.ok) {
+        const data = await cfRes.json();
+        const generated = Array.isArray(data?.iceServers)
+          ? data.iceServers
+          : data?.iceServers
+            ? [data.iceServers]
+            : [];
+        if (generated.length > 0) {
+          iceServers.push(...generated);
+          hasTurn = true;
+        }
+      }
+    } catch {
+      // Fall back gracefully to STUN if Cloudflare TURN API is unreachable.
+    }
+  }
+
+  return { iceServers, hasTurn, ttlSeconds };
+}
+
+async function handleVoice(req, res, pathname, method) {
+  if (pathname !== '/api/voice/ice-servers') return false;
+  if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+  const user = optionalUser(req);
+  const ip = getClientIp(req) || 'unknown';
+  enforceRateLimit(`voice-ice:${user?.id ?? ip}`, 30, 60 * 1000, 'Too many ICE config requests.');
+  const config = await buildVoiceIceServers(user);
+  sendJson(res, 200, config);
+  return true;
+}
+
 async function handleRealtimePublish(req, res, pathname, method) {
   if (pathname !== '/realtime/publish') return false;
   if (method !== 'POST') throw httpError(405, 'Method not allowed.');
@@ -1741,7 +1827,7 @@ async function handleRealtimePublish(req, res, pathname, method) {
   const ip = getClientIp(req) || 'unknown';
   enforceRateLimit(
     `rt-pub:${user?.id ?? ip}`,
-    240,
+    user ? 400 : 120,
     60 * 1000,
     'Realtime relay rate limit exceeded.',
   );
@@ -1823,6 +1909,7 @@ const server = createServer(async (req, res) => {
       (await handleMultiplayer(req, res, pathname, method, url)) ||
       (await handleAdmin(req, res, pathname, method, url)) ||
       (await handlePresence(req, res, pathname, method)) ||
+      (await handleVoice(req, res, pathname, method)) ||
       (await handleAccessLogs(req, res, pathname, method))
     ) {
       return;

@@ -186,6 +186,7 @@ interface ChatContextValue {
   toggleRemoteScreenAudioFor: (key: string) => void;
   voiceFor: (key: string) => VoiceRoomSnapshot;
   unlockVoiceFor: (key: string) => void;
+  retryVoiceFor: (key: string) => Promise<void>;
   activeVoiceCount: number;
   avatarForUsername: (username: string) => string | null;
 }
@@ -1616,11 +1617,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return err;
       }
 
+      // Immediately connect to any remote speakers/sharers already active in this room.
+      const existingRing = remoteRingMap[key];
+      if (existingRing) {
+        for (const sender of Object.values(existingRing.senders)) {
+          session.ensurePeerListening(sender.username, sender.micActive, sender.screenActive);
+        }
+      }
+
       syncRingHeartbeat(key);
       playSfx('confirmation');
       return null;
     },
-    [applyVoiceFocus, getOrCreateSession, me, syncRingHeartbeat, topicForRoom],
+    [applyVoiceFocus, getOrCreateSession, me, remoteRingMap, syncRingHeartbeat, topicForRoom],
   );
 
   /** Exclusive Screen Share toggle with independent system audio (never mixed with mic). */
@@ -1656,12 +1665,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
 
       if (session.getSnapshot().screenSharing) {
+        const existingRing = remoteRingMap[key];
+        if (existingRing) {
+          for (const sender of Object.values(existingRing.senders)) {
+            session.ensurePeerListening(sender.username, sender.micActive, sender.screenActive);
+          }
+        }
         syncRingHeartbeat(key);
         playSfx('confirmation');
       }
       return null;
     },
-    [getOrCreateSession, me, syncRingHeartbeat, topicForRoom],
+    [getOrCreateSession, me, remoteRingMap, syncRingHeartbeat, topicForRoom],
   );
 
   const toggleShareAudioFor = useCallback((key: string) => {
@@ -1758,6 +1773,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (session) void session.unlockPlayback();
   }, []);
 
+  const retryVoiceFor = useCallback(
+    async (key: string) => {
+      const topic = topicForRoom(key);
+      const session =
+        sessionsRef.current.get(key) ?? (topic ? getOrCreateSession(key, topic) : null);
+      if (!session) return;
+      await session.retryConnection();
+      const ring = remoteRingMap[key];
+      if (ring) {
+        for (const sender of Object.values(ring.senders)) {
+          session.ensurePeerListening(sender.username, sender.micActive, sender.screenActive);
+        }
+      }
+      syncRingHeartbeat(key);
+      playSfx('switch');
+    },
+    [getOrCreateSession, remoteRingMap, syncRingHeartbeat, topicForRoom],
+  );
+
   const avatarForUsername = useCallback(
     (username: string): string | null => {
       const key = username.trim().toLowerCase();
@@ -1847,6 +1881,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       toggleRemoteScreenAudioFor,
       voiceFor,
       unlockVoiceFor,
+      retryVoiceFor,
       activeVoiceCount,
       avatarForUsername,
     }),
@@ -1890,6 +1925,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       toggleRemoteScreenAudioFor,
       voiceFor,
       unlockVoiceFor,
+      retryVoiceFor,
       activeVoiceCount,
       avatarForUsername,
     ],
