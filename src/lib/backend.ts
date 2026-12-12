@@ -41,21 +41,31 @@ export function backendUrl(path: string): string {
   return `${API_BASE_URL}${clean}`;
 }
 
-export async function backendFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+export interface BackendFetchOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
+export async function backendFetch<T>(path: string, init: BackendFetchOptions = {}): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: externalSignal, ...fetchInit } = init;
   const controller = new AbortController();
   let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timeout = window.setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, DEFAULT_TIMEOUT_MS);
+  }, timeoutMs);
   try {
     const response = await fetch(backendUrl(path), {
       credentials: 'same-origin',
-      ...init,
+      ...fetchInit,
       signal: controller.signal,
       headers: {
-        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(init.headers || {}),
+        ...(fetchInit.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(fetchInit.headers || {}),
       },
     });
     const text = await response.text();
@@ -82,6 +92,7 @@ export async function backendFetch<T>(path: string, init: RequestInit = {}): Pro
     throw err;
   } finally {
     window.clearTimeout(timeout);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
 

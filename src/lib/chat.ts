@@ -71,7 +71,7 @@ export const GROUP_ENVELOPE_PREFIX = '[[ORZ_GRP]]';
 export const GROUP_MSG_MAX_LENGTH = 700;
 export const ATTACHMENT_ENVELOPE_PREFIX = '[[ORZ_ATT]]';
 export const INVITE_ENVELOPE_PREFIX = '[[ORZ_INV]]';
-export const CHAT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+export const CHAT_ATTACHMENT_MAX_BYTES = 100 * 1024 * 1024;
 
 export interface ChatGameInvite {
   gameId: string;
@@ -263,6 +263,7 @@ export function formatChatPreview(body: string): string {
 
 async function readImageDimensions(file: File): Promise<{ width: number; height: number } | null> {
   if (!isSafeInlineImageMime(file.type)) return null;
+  if (file.size > 30 * 1024 * 1024) return null;
   if (typeof window === 'undefined') return null;
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -284,7 +285,8 @@ async function readImageDimensions(file: File): Promise<{ width: number; height:
 }
 
 /**
- * Upload an image or file attachment in <= 512 KB binary chunks (safe behind stock Nginx 1m limit).
+ * Upload an image or file attachment (up to 100 MB) in <= 768 KB binary chunks
+ * (safe behind stock Nginx 1m limit).
  */
 export async function uploadChatAttachment(
   file: File,
@@ -319,7 +321,7 @@ export async function uploadChatAttachment(
     });
 
     uploadId = init.uploadId;
-    const chunkSize = Math.max(64 * 1024, Math.min(512 * 1024, init.chunkSize || 512 * 1024));
+    const chunkSize = Math.max(64 * 1024, Math.min(768 * 1024, init.chunkSize || 512 * 1024));
     let offset = 0;
     while (offset < file.size) {
       const end = Math.min(file.size, offset + chunkSize);
@@ -329,6 +331,7 @@ export async function uploadChatAttachment(
         method: 'PUT',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: buffer,
+        timeoutMs: 45_000,
       });
       offset = end;
       const pct = Math.min(96, Math.max(5, Math.round((offset / file.size) * 95)));
@@ -337,7 +340,7 @@ export async function uploadChatAttachment(
 
     const done = await backendFetch<{ attachment: ChatAttachment }>(
       `/api/chat/attachments/${encodeURIComponent(uploadId)}/complete`,
-      { method: 'POST' },
+      { method: 'POST', timeoutMs: 60_000 },
     );
     uploadId = null;
     onProgress?.(100);

@@ -2186,7 +2186,7 @@ function ChatWindow({
 
             {dragActive && (
               <div className="chat-drop-overlay" aria-hidden="true">
-                <span>📎 Drop image or file to attach (max 10 MB)</span>
+                <span>📎 Drop image or file to attach (max 100 MB)</span>
               </div>
             )}
 

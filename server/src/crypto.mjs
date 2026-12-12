@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const ENC_PREFIX = 'enc:v1:';
@@ -184,7 +185,39 @@ export async function encryptAttachmentFile(sourcePath, destPath, aad = '') {
 }
 
 /**
- * Verify GCM authentication tag completely BEFORE returning decrypted attachment bytes.
+ * Verify GCM authentication tag completely in streaming chunks (~64 KB RAM, safe for 100 MB files)
+ * BEFORE sending a single plaintext byte to the client.
+ */
+export async function verifyEncryptedAttachmentFile(filePath, ivB64, tagB64, aad = '') {
+  ensureKeys();
+  const iv = Buffer.from(String(ivB64), 'base64url');
+  const tag = Buffer.from(String(tagB64), 'base64url');
+  const decipher = createDecipheriv('aes-256-gcm', attachmentKey, iv);
+  if (aad) decipher.setAAD(Buffer.from(String(aad), 'utf8'));
+  decipher.setAuthTag(tag);
+  const sink = new Writable({
+    write(_chunk, _encoding, cb) {
+      cb();
+    },
+  });
+  await pipeline(createReadStream(filePath), decipher, sink);
+}
+
+/**
+ * Stream-decrypt an already-verified AES-256-GCM encrypted file (~64 KB RAM) straight to an HTTP response.
+ */
+export async function streamDecryptedAttachmentFile(filePath, ivB64, tagB64, aad, destStream) {
+  ensureKeys();
+  const iv = Buffer.from(String(ivB64), 'base64url');
+  const tag = Buffer.from(String(tagB64), 'base64url');
+  const decipher = createDecipheriv('aes-256-gcm', attachmentKey, iv);
+  if (aad) decipher.setAAD(Buffer.from(String(aad), 'utf8'));
+  decipher.setAuthTag(tag);
+  await pipeline(createReadStream(filePath), decipher, destStream);
+}
+
+/**
+ * Verify GCM authentication tag completely BEFORE returning decrypted attachment bytes (small-file helper).
  */
 export async function decryptAttachmentFile(filePath, ivB64, tagB64, aad = '') {
   ensureKeys();

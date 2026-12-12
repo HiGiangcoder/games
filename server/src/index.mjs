@@ -25,7 +25,8 @@ import {
   encryptMessageText,
   encryptReportSnapshot,
   encryptAttachmentFile,
-  decryptAttachmentFile,
+  verifyEncryptedAttachmentFile,
+  streamDecryptedAttachmentFile,
   getCryptoStatus,
 } from './crypto.mjs';
 import {
@@ -58,10 +59,10 @@ const UPLOADS_DIR =
   process.env.UPLOADS_DIR ||
   (DATABASE_PATH === ':memory:' ? '/tmp/orz-games-uploads' : join(dirname(DATABASE_PATH), 'uploads'));
 const MAX_BODY_BYTES = 1024 * 1024;
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB per attachment
-const UPLOAD_CHUNK_BYTES = 512 * 1024; // 512 KB chunks stay well under stock Nginx 1m limit
-const MAX_UPLOAD_CHUNK_BYTES = 700 * 1024;
-const PENDING_UPLOAD_TTL_MS = 10 * 60 * 1000;
+const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024; // 100 MB per attachment
+const UPLOAD_CHUNK_BYTES = 768 * 1024; // 768 KB chunks stay safely under stock Nginx 1m limit
+const MAX_UPLOAD_CHUNK_BYTES = 900 * 1024;
+const PENDING_UPLOAD_TTL_MS = 20 * 60 * 1000;
 const ATTACHMENT_ID_RE = /^att_[a-z0-9]{6,40}$/i;
 const SAFE_ROOM_ID_RE = /^[a-z0-9_-]{3,80}$/i;
 const SAFE_INLINE_IMAGE_MIMES = new Set([
@@ -1044,7 +1045,7 @@ async function handleChat(req, res, pathname, method, url) {
       throw httpError(400, 'Cannot upload an empty file.');
     }
     if (expectedSize > MAX_ATTACHMENT_BYTES) {
-      throw httpError(413, 'File exceeds the 10 MB limit.');
+      throw httpError(413, 'File exceeds the 100 MB limit.');
     }
     const filename = sanitizeAttachmentFilename(body.filename);
     const mimeType = normalizeMimeType(body.mimeType);
@@ -1209,26 +1210,28 @@ async function handleChat(req, res, pathname, method, url) {
       const encodedName = encodeURIComponent(row.filename);
 
       if (row.enc_iv && row.enc_tag) {
-        let plaintext;
+        const aad = attachmentAad(row.id, row.uploader_id);
         try {
-          plaintext = await decryptAttachmentFile(
-            filePath,
-            row.enc_iv,
-            row.enc_tag,
-            attachmentAad(row.id, row.uploader_id),
-          );
+          // Pass 1: verify GCM authentication tag completely (~64 KB RAM) before releasing any bytes.
+          await verifyEncryptedAttachmentFile(filePath, row.enc_iv, row.enc_tag, aad);
         } catch {
-          throw httpError(500, 'Attachment could not be decrypted.');
+          throw httpError(500, 'Attachment integrity check failed.');
         }
+        // AES-256-GCM is unpadded CTR mode: ciphertext size on disk equals exact plaintext size.
         res.writeHead(200, {
           ...SECURITY_HEADERS,
           'Content-Type': contentType,
-          'Content-Length': plaintext.length,
+          'Content-Length': fileInfo.size,
           'Content-Disposition': `${dispositionType}; filename="${fallbackName}"; filename*=UTF-8''${encodedName}`,
           'Content-Security-Policy': 'sandbox',
           'Cache-Control': 'private, max-age=300',
         });
-        res.end(plaintext);
+        // Pass 2: stream decrypted bytes directly to response (~64 KB RAM, safe for 100 MB files).
+        try {
+          await streamDecryptedAttachmentFile(filePath, row.enc_iv, row.enc_tag, aad, res);
+        } catch {
+          if (!res.destroyed) res.destroy();
+        }
         return true;
       }
 
