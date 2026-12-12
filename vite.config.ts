@@ -1,10 +1,11 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
+import { orzGamesPlugin } from './scripts/vite-orz-games-plugin';
 
 export default defineConfig({
   base: '/',
-  plugins: [react()],
+  plugins: [react(), orzGamesPlugin()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

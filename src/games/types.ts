@@ -55,6 +55,20 @@ export interface GameMeta {
    * for embedded games.
    */
   muteBackgroundMusic?: boolean;
+  /** Optional CSS aspect ratio hint for embedded builds (e.g. `"16 / 9"`). */
+  aspectRatio?: string;
+  /**
+   * Optional multiplayer declaration for embedded WebGL games using the ORZ SDK:
+   * - `offline`: single-player / local only (no online room bar).
+   * - `online`: online 1v1 match powered by ORZ InvitePanel + WebRTC P2P/SSE bridge.
+   * - `both`: supports both solo/offline play and 1v1 online rooms.
+   */
+  multiplayer?: {
+    mode: 'offline' | 'online' | 'both';
+    /** Show the built-in ORZ room/invite bar above the game iframe. Defaults to `true` for online/both. */
+    showInviteBar?: boolean;
+    maxPlayers?: number;
+  };
 }
 
 export interface GameDefinition extends GameMeta {

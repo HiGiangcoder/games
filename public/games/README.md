@@ -1,51 +1,77 @@
-# Hosting exported games here
+# Hosting Exported WebGL Games (Unity / Godot / HTML5)
 
-Drop a web export (Godot **Web** preset, Unity **WebGL** build, or any
-HTML5 game with an `index.html` entry point) into a folder here:
+Every folder in `public/games/<game-id>/` containing an **`orz-game.json`** manifest is **automatically discovered** by Vite — no edits to `src/games/registry.ts` or `src/games/external.ts` are needed (zero PR merge conflicts!).
 
+## Quick Start (1 Command)
+
+Export your game (Godot: **Export → Web**, Unity: **Build → WebGL**), then run:
+
+```bash
+# Offline game
+npm run game:import -- --src /path/to/export --id my-game --title "My Game" --mode offline
+
+# Online 1v1 (or Solo + Online 1v1)
+npm run game:import -- --src /path/to/export --id my-game --title "My Game" --mode both
 ```
+
+This automatically:
+1. Copies the build into `public/games/my-game/`.
+2. Detects `Unity`, `Godot`, or `HTML5` and warns on Unity compression pitfalls.
+3. Injects `<script src="/sdk/orz-sdk.js"></script>` into `index.html`.
+4. Generates `public/games/my-game/orz-game.json`.
+
+Then validate and test locally:
+
+```bash
+npm run game:validate
+npm run dev
+```
+
+Your game is live at `/play/my-game` — and both `vite dev` and production Nginx automatically serve `/games/` with `COOP`/`COEP` headers (`SharedArrayBuffer` / WASM threads ready!).
+
+## Folder Layout
+
+```text
 public/games/my-game/
-  index.html        <- entry point (required)
-  index.js / Build/ <- loader + engine files from the export
-  index.wasm / *.wasm
-  *.pck / *.data    <- packed game data, keep next to index.html
+├── orz-game.json     <- auto-discovered game manifest (required)
+├── index.html        <- entry point (loads /sdk/orz-sdk.js)
+├── index.js / Build/ <- engine loader + scripts
+├── *.wasm            <- WebAssembly binary
+└── *.pck / *.data    <- packed game assets
 ```
 
-Then register it in `src/games/external.ts`:
+## Example `orz-game.json`
 
-```ts
+```json
 {
-  id: 'my-game',
-  title: 'My Game',
-  tagline: '…',
-  description: '…',
-  category: 'arcade',
-  tags: ['webgl'],
-  accentColor: '#38bdf8',
-  icon: '🚀',
-  controls: [{ keys: 'WASD', action: 'Move' }],
-  supportsTouch: true,
-  source: 'webgl',
-  engine: 'Godot',
-  url: '/games/my-game/index.html',
+  "id": "my-game",
+  "title": "My Game",
+  "tagline": "One-sentence hook for the card.",
+  "description": "Longer description shown beneath the game stage.",
+  "category": "arcade",
+  "tags": ["godot", "webgl", "multiplayer"],
+  "accentColor": "#38bdf8",
+  "icon": "🚀",
+  "engine": "Godot",
+  "source": "webgl",
+  "entry": "index.html",
+  "status": "playable",
+  "supportsTouch": true,
+  "muteBackgroundMusic": true,
+  "controls": [
+    { "keys": "WASD", "action": "Move" }
+  ],
+  "multiplayer": {
+    "mode": "both",
+    "showInviteBar": true
+  }
 }
 ```
 
-and rebuild/redeploy. The game appears on the hub at `/play/my-game`.
+## Native Engine Plugins
 
-Notes:
+- **Godot 4:** `plugins/godot/addons/orz_sdk/` (`OrzSDK` autoload for Offline + Online 1v1)
+- **Unity WebGL:** `plugins/unity/OrzGamesSDK/` (`OrzSDK.cs` + `.jslib` + `ORZ` WebGL Template)
+- **HTML5 / JS / TS:** `/sdk/orz-sdk.js` + `plugins/sdk/orz-sdk.d.ts`
 
-- Run the export through a local web server to test (do **not** open
-  `index.html` via `file://` — WebGL/wasm is blocked there). In this
-  project `npm run dev` / `npm run preview` already serve `public/`.
-- Production nginx serves `/games/` with `Cross-Origin-Opener-Policy` /
-  `Cross-Origin-Embedder-Policy` headers so wasm threads
-  (`SharedArrayBuffer`) work, and returns a real 404 (not the SPA index)
-  for missing files.
-- Sending the SCORE back to the hub: from the game page call
-  `window.parent.postMessage({ type: 'orz:score', score: 1234 }, '*')`
-  (see `example-webgl/index.html` for a working sample). Use
-  `orz:highscore` the same way to persist a personal best.
-
-`example-webgl/` is a tiny self-contained demo of that bridge — replace or
-remove it along with its entry in `external.ts` when you add real games.
+See `public/games/example-webgl/` for a complete live demo of both Offline and Online 1v1 SDK features.

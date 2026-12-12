@@ -8,6 +8,7 @@ import { ticTacToeMeta } from './tic-tac-toe/meta';
 import { othelloMeta } from './othelo/meta';
 import { echoVoyagerMeta } from './echo-voyager/meta';
 import { EXTERNAL_GAME_CONFIGS, type ExternalGameConfig } from './external';
+import { DISCOVERED_EXTERNAL_GAMES } from 'virtual:orz-external-games';
 
 /**
  * Central game registry. Two sources are merged into one catalog:
@@ -55,21 +56,19 @@ function buildCatalog(): readonly GameDefinition[] {
     games.push(game);
   };
   for (const game of BUILTIN_GAMES) push(game);
+  for (const config of DISCOVERED_EXTERNAL_GAMES) push(embedDefinition(config));
   for (const config of EXTERNAL_GAME_CONFIGS) push(embedDefinition(config));
   return games;
 }
 
-/** All games (built-in + externally built games configured in external.ts). */
+/** All games (built-in + auto-discovered `public/games/<id>/orz-game.json` + manual `external.ts`). */
 export function getAllGames(): readonly GameDefinition[] {
   if (!cachedGames) cachedGames = buildCatalog();
   return cachedGames;
 }
 
 /** Built-in + externally built games — the published catalog. */
-export const GAMES: readonly GameDefinition[] = [
-  ...BUILTIN_GAMES,
-  ...EXTERNAL_GAME_CONFIGS.map(embedDefinition),
-];
+export const GAMES: readonly GameDefinition[] = buildCatalog();
 
 export const CATEGORY_LABELS: Record<GameCategory, string> = {
   arcade: 'Arcade',

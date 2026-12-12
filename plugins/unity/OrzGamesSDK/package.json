@@ -1,0 +1,8 @@
+{
+  "name": "com.orzgames.webgl-sdk",
+  "version": "1.0.0",
+  "displayName": "ORZ Games WebGL SDK",
+  "description": "Drop-in Offline & Online 1v1 WebGL bridge for ORZ Games (HUD score, stats, save storage, invite rooms, and ~25ms WebRTC P2P).",
+  "unity": "2021.3",
+  "keywords": ["orz", "webgl", "multiplayer", "p2p", "sdk"]
+}

@@ -4,54 +4,251 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>ORZ Example WebGL Game</title>
+    <script src="/sdk/orz-sdk.js"></script>
     <style>
-      html, body { margin: 0; height: 100%; background: #1b1035; color: #f8fafc; font-family: system-ui, sans-serif; }
-      body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; box-sizing: border-box; text-align: center; }
-      h1 { margin: 0; font-size: clamp(1.4rem, 4vw, 2.2rem); }
-      .score { font-size: clamp(2.4rem, 8vw, 4rem); font-weight: 800; color: #c084fc; font-variant-numeric: tabular-nums; }
-      button { font: inherit; font-size: 1.1rem; font-weight: 700; padding: 14px 28px; border: 0; border-radius: 999px; background: #a855f7; color: #fff; cursor: pointer; }
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: radial-gradient(circle at 50% 20%, #24144a, #0e0a22 75%);
+        color: #f8fafc;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 20px;
+        box-sizing: border-box;
+        text-align: center;
+      }
+      h1 { margin: 0; font-size: clamp(1.25rem, 3.6vw, 1.9rem); }
+      .meta {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        font-size: 0.78rem;
+        color: #c4b5fd;
+      }
+      .pill {
+        padding: 3px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(196, 181, 253, 0.35);
+        background: rgba(168, 85, 247, 0.14);
+      }
+      .scores {
+        display: flex;
+        align-items: baseline;
+        justify-content: center;
+        gap: 28px;
+      }
+      .score-box {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+      }
+      .score-label {
+        font-size: 0.72rem;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #c4b5fd;
+      }
+      .score {
+        font-size: clamp(2.2rem, 7vw, 3.6rem);
+        font-weight: 800;
+        color: #d8b4fe;
+        font-variant-numeric: tabular-nums;
+      }
+      .score.rival { color: #7dd3fc; }
+      .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+      button {
+        font: inherit;
+        font-size: 0.98rem;
+        font-weight: 700;
+        padding: 12px 24px;
+        border: 0;
+        border-radius: 999px;
+        background: #a855f7;
+        color: #fff;
+        cursor: pointer;
+        transition: transform 90ms ease, background 140ms ease;
+      }
       button:hover { background: #9333ea; }
-      p { margin: 0; max-width: 520px; color: #c4b5fd; font-size: .92rem; line-height: 1.5; }
-      code { background: rgba(255,255,255,.12); padding: 1px 6px; border-radius: 6px; }
+      button:active { transform: scale(0.97); }
+      button.secondary {
+        background: rgba(148, 163, 184, 0.2);
+        border: 1px solid rgba(196, 181, 253, 0.35);
+      }
+      p { margin: 0; max-width: 540px; color: #c4b5fd; font-size: 0.86rem; line-height: 1.5; }
+      code { background: rgba(255, 255, 255, 0.12); padding: 1px 6px; border-radius: 6px; }
     </style>
   </head>
   <body>
-    <h1>🧪 Example WebGL Game</h1>
-    <div class="score" id="score">0</div>
-    <button id="pad" type="button">Hit the pad (+10)</button>
+    <h1>🧪 ORZ WebGL SDK Demo</h1>
+    <div class="meta">
+      <span class="pill" id="player-pill">Player: Guest</span>
+      <span class="pill" id="save-pill">Lifetime clicks: 0</span>
+      <span class="pill" id="net-pill">Mode: Solo</span>
+    </div>
+
+    <div class="scores">
+      <div class="score-box">
+        <span class="score-label" id="my-label">Your Score</span>
+        <div class="score" id="score">0</div>
+      </div>
+      <div class="score-box" id="rival-box" style="display: none">
+        <span class="score-label" id="rival-label">Opponent</span>
+        <div class="score rival" id="rival-score">0</div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="pad" type="button">Hit the pad (+10)</button>
+      <button id="reset-btn" type="button" class="secondary">Reset (R)</button>
+    </div>
+
     <p>
-      This page stands in for a Godot/Unity WebGL export dropped into
-      <code>public/games/example-webgl/</code>. Clicking sends
-      <code>{ "type": "orz:score", "score": … }</code> to the parent ORZ hub,
-      which updates the HUD score — replace this file with your real export and
-      send the same message from your game code.
+      Auto-discovered via <code>public/games/example-webgl/orz-game.json</code> using
+      <code>/sdk/orz-sdk.js</code>. Works offline (score, best, stats, persistent save) and in
+      <strong>1v1 Online</strong> mode above (~25ms WebRTC P2P + SSE fallback). See
+      <code>plugins/unity/</code> and <code>plugins/godot/</code> for drop-in Unity &amp; Godot 4 packages.
     </p>
-    <p>Press <strong>R</strong> to reset.</p>
+
     <script>
       var score = 0;
+      var rivalScore = 0;
+      var lifetimeClicks = 0;
       var best = 0;
-      var el = document.getElementById('score');
-      function send(type) {
-        // '*' works for this same-origin demo; a production game should pass
-        // the hub's exact origin instead.
-        window.parent.postMessage({ type: type, score: score }, '*');
-      }
-      function render() { el.textContent = String(score); }
-      document.getElementById('pad').addEventListener('click', function () {
-        score += 10;
-        if (score > best) best = score;
-        render();
-        send('orz:score');
-        if (best === score) send('orz:highscore');
-      });
-      window.addEventListener('keydown', function (event) {
-        if (event.key === 'r' || event.key === 'R') {
-          score = 0;
-          render();
-          send('orz:score');
+
+      var scoreEl = document.getElementById('score');
+      var rivalEl = document.getElementById('rival-score');
+      var rivalBox = document.getElementById('rival-box');
+      var playerPill = document.getElementById('player-pill');
+      var savePill = document.getElementById('save-pill');
+      var netPill = document.getElementById('net-pill');
+
+      function updateHudStats() {
+        if (!window.ORZ) return;
+        var stats = [{ label: 'Clicks', value: String(lifetimeClicks) }];
+        if (window.ORZ.net.isConnected()) {
+          stats.push({ label: 'Role', value: window.ORZ.net.getRole() === 'host' ? 'Host' : 'Guest' });
+          stats.push({ label: 'Link', value: window.ORZ.net.getTransport().toUpperCase() });
         }
+        window.ORZ.setStats(stats);
+      }
+
+      function render() {
+        scoreEl.textContent = String(score);
+        rivalEl.textContent = String(rivalScore);
+        savePill.textContent = 'Lifetime clicks: ' + lifetimeClicks;
+
+        var connected = window.ORZ && window.ORZ.net.isConnected();
+        rivalBox.style.display = connected ? 'flex' : 'none';
+        if (connected) {
+          var m = window.ORZ.net.getMatch();
+          var opp = m.role === 'host' ? m.guestUsername : m.hostUsername;
+          netPill.textContent =
+            '1v1 ' + (m.role === 'host' ? 'Host' : 'Guest') +
+            (opp ? ' vs @' + opp : ' (waiting…)') +
+            ' · ' + window.ORZ.net.getTransport().toUpperCase();
+        } else {
+          netPill.textContent = 'Mode: ' + (window.ORZ && window.ORZ.getMode() === 'online' ? '1v1 Lobby' : 'Solo');
+        }
+        updateHudStats();
+      }
+
+      function hydrateMatchScores(match) {
+        if (!match || !match.state) return;
+        var myKey = match.role === 'host' ? 'hostScore' : 'guestScore';
+        var oppKey = match.role === 'host' ? 'guestScore' : 'hostScore';
+        if (typeof match.state[myKey] === 'number') score = match.state[myKey];
+        if (typeof match.state[oppKey] === 'number') rivalScore = match.state[oppKey];
+      }
+
+      function handleHit() {
+        score += 10;
+        lifetimeClicks += 1;
+        if (score > best) best = score;
+        if (window.ORZ) {
+          window.ORZ.setScore(score);
+          if (score >= best) window.ORZ.setHighScore(score);
+          window.ORZ.storage.set('lifetimeClicks', lifetimeClicks);
+          window.ORZ.playSfx('collect');
+          if (window.ORZ.net.isConnected()) {
+            window.ORZ.net.send({ type: 'score', score: score });
+            var patch = {};
+            patch[window.ORZ.net.isHost() ? 'hostScore' : 'guestScore'] = score;
+            window.ORZ.net.setState(patch);
+          }
+        }
+        render();
+      }
+
+      function handleReset() {
+        score = 0;
+        if (window.ORZ) {
+          window.ORZ.setScore(0);
+          window.ORZ.playSfx('switch');
+          if (window.ORZ.net.isConnected()) {
+            window.ORZ.net.send({ type: 'score', score: 0 });
+            var patch = {};
+            patch[window.ORZ.net.isHost() ? 'hostScore' : 'guestScore'] = 0;
+            window.ORZ.net.setState(patch);
+          }
+        }
+        render();
+      }
+
+      document.getElementById('pad').addEventListener('click', handleHit);
+      document.getElementById('reset-btn').addEventListener('click', handleReset);
+      window.addEventListener('keydown', function (event) {
+        if (event.key === 'r' || event.key === 'R') handleReset();
       });
-      render();
+
+      if (window.ORZ) {
+        window.ORZ.on('player', function (player) {
+          playerPill.textContent = 'Player: ' + (player.username ? '@' + player.username : 'Guest');
+        });
+        window.ORZ.on('mode', function () {
+          render();
+        });
+        window.ORZ.net.onJoined(function (evt) {
+          score = 0;
+          rivalScore = 0;
+          hydrateMatchScores(evt.match);
+          render();
+        });
+        window.ORZ.net.onMatch(function (match) {
+          hydrateMatchScores(match);
+          render();
+        });
+        window.ORZ.net.onMessage(function (msg) {
+          if (msg && msg.payload && msg.payload.type === 'score' && typeof msg.payload.score === 'number') {
+            rivalScore = msg.payload.score;
+            render();
+          }
+        });
+        window.ORZ.net.onTransport(function () { render(); });
+        window.ORZ.net.onLeft(function () {
+          rivalScore = 0;
+          render();
+        });
+
+        window.ORZ.ready().then(function (init) {
+          best = init.highScore || 0;
+          lifetimeClicks = Number(window.ORZ.storage.get('lifetimeClicks', 0)) || 0;
+          playerPill.textContent =
+            'Player: ' + (init.player && init.player.username ? '@' + init.player.username : 'Guest');
+          if (init.match) hydrateMatchScores(init.match);
+          window.ORZ.setScore(score);
+          render();
+        });
+      } else {
+        render();
+      }
     </script>
   </body>
 </html>

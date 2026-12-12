@@ -64,60 +64,50 @@ export const GAMES: readonly GameDefinition[] = [
 
 That's it — the game will immediately appear on the Hub, get its own `/play/my-game` route, share the `GameShell` HUD/fullscreen/restart controls, and persist high scores in `localStorage`.
 
-## 3. Embed an exported game (Godot / Unity / WebGL / itch.io)
+## 3. Embed an exported game (Unity / Godot / HTML5 WebGL)
 
-No React component needed. Export for the web in your engine, host the
-build, and register one config entry:
+No React component and no edits to `registry.ts` or `external.ts` needed!
+Folders inside `public/games/<your-game-id>/` with an `orz-game.json` manifest are **auto-discovered** by Vite (`scripts/vite-orz-games-plugin.ts`).
 
-1. **Export** — Godot: *Export → Web*. Unity: *Build → WebGL*. Keep the
-   whole exported folder together (`index.html` plus the loader, `.wasm`
-   and `.pck`/`.data` files). Test it through a web server first — opening
-   `index.html` via `file://` will not work.
-2. **Host it** — either copy the folder into `public/games/<your-game-id>/`
-   (served at `/games/<your-game-id>/index.html`, recommended: same-origin,
-   wasm headers handled by `docker/nginx.conf`), or host it anywhere over
-   https and reuse that URL.
-3. **Register it** — add an entry to `src/games/external.ts`:
+### Ready-made Engine Plugins (Offline + Online 1v1)
+- **Godot 4:** Copy `plugins/godot/addons/orz_sdk/` into your Godot project and enable the **ORZ Games SDK** plugin.
+- **Unity WebGL:** Install `plugins/unity/OrzGamesSDK/package.json` via Unity Package Manager (includes `OrzSDK.cs`, `OrzSDK.jslib`, and the `ORZ` WebGL Template).
+- **HTML5 / JS / TS:** Load `<script src="/sdk/orz-sdk.js"></script>` (types in `plugins/sdk/orz-sdk.d.ts`).
 
-   ```ts
-   {
-     id: 'my-game',
-     title: 'My Game',
-     tagline: 'One-sentence hook for the card.',
-     description: 'Longer description.',
-     category: 'arcade',
-     tags: ['webgl'],
-     accentColor: '#38bdf8',
-     icon: '🚀',
-     controls: [{ keys: 'WASD', action: 'Move' }],
-     supportsTouch: true,
-     source: 'webgl',   // or 'iframe' for a plain web page embed
-     engine: 'Godot',   // shown as a badge on the card
-     url: '/games/my-game/index.html',
-   }
+### Import in 1 Command
+
+1. **Export** from your engine (*Godot → Export → Web* or *Unity → Build → WebGL* with Compression = `Disabled` or `Decompression Fallback` enabled).
+2. **Import into ORZ Games:**
+   ```bash
+   # Offline single-player game:
+   npm run game:import -- --src /path/to/export --id my-game --title "My Game" --mode offline
+
+   # Online 1v1 (or Solo + Online 1v1) game with built-in InvitePanel & ~25ms WebRTC P2P:
+   npm run game:import -- --src /path/to/export --id my-game --title "My Game" --mode both
    ```
+3. **Validate & Run:**
+   ```bash
+   npm run game:validate
+   npm run dev
+   ```
+   Open `/play/my-game`. Both `vite dev` and production Nginx send `COOP`/`COEP` headers for `/games/` so WASM threads (`SharedArrayBuffer`) work out of the box.
 
-4. **Rebuild/redeploy** (`npm run build`) — changed files under `public/`
-   and `external.ts` are part of the build, so the new game only goes live
-   after rebuilding. During development `npm run dev` / `npm run preview`
-   serve `public/` directly, so you can iterate without Docker.
-
-### Reporting a score back to the hub
-
-From inside the game page (same-origin builds — the recommended setup):
+### SDK Quick Reference (`/sdk/orz-sdk.js`)
 
 ```js
-window.parent.postMessage({ type: 'orz:score', score: 1234 }, window.location.origin);
-window.parent.postMessage({ type: 'orz:highscore', score: 1234 }, window.location.origin);
+// Offline: HUD score, personal best, extra HUD stats, persistent save storage
+const init = await window.ORZ.ready();
+window.ORZ.setScore(120);
+window.ORZ.setHighScore(120);
+window.ORZ.setStats([{ label: 'Wave', value: '3' }]);
+await window.ORZ.storage.set('level', 2);
+
+// Online 1v1: ~25ms WebRTC P2P DataChannel + SSE relay fallback + SQLite match state
+window.ORZ.net.onJoined(({ match, transport }) => console.log(match.role, transport));
+window.ORZ.net.onMessage(({ from, payload }) => console.log('from', from, payload));
+window.ORZ.net.send({ type: 'move', x: 4, y: 2 });
+window.ORZ.net.finishMatch('host', { winner: 'host' });
 ```
 
-`orz:score` updates the live HUD; `orz:highscore` persists a personal best
-through the normal namespaced storage. Use the hub's origin as the target
-when the game is hosted on another domain. See
-`public/games/example-webgl/index.html` for a working sample.
-
-Caveats: remote hosts may send `X-Frame-Options`/`frame-ancestors` that
-block embedding (the GameShell "Open ↗" button is the fallback). Builds
-with wasm threads need the COOP/COEP headers — provided for `/games/`
-paths, but remember those headers only apply to pages served from those
-paths, not to external hosts.
+See `plugins/README.md`, `public/games/README.md`, and `public/games/example-webgl/` for full working examples.
+For remote third-party HTTPS embeds (e.g. itch.io), add an entry to `src/games/external.ts`.
