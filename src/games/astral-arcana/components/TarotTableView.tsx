@@ -194,6 +194,20 @@ export function TarotTableView({
     });
   }, [hoverNode, run, sanctuary.zodiacTiers, selectedCard, spread]);
 
+  // Bloom the constellation effect around the slot a card just landed in — the
+  // same bloom that follows the pointer over a hand card.
+  const placeFx = (nodeId: number, card: HandCard) => {
+    const trect = tableRef.current?.getBoundingClientRect();
+    const point = nodesPx.get(nodeId);
+    if (!trect || !point) return;
+    const uid = `placed-${nodeId}`;
+    setHoverAnchor({ uid, x: point.x, y: point.y, card });
+    window.setTimeout(
+      () => setHoverAnchor((prev) => (prev?.uid === uid ? null : prev)),
+      2400,
+    );
+  };
+
   const tryPlace = useCallback(
     (handUid: string, nodeId: number) => {
       const result = placeCard(run, handUid, nodeId, spread);
@@ -204,6 +218,8 @@ export function TarotTableView({
       astralSfx.place();
       setSelectedUid(null);
       onRunChange(result.run);
+      const placedCard = run.hand.find((c) => c.uid === handUid);
+      if (placedCard) placeFx(nodeId, placedCard);
       if (result.effect) onSpark?.(result.effect);
     },
     [onRunChange, onSpark, run, spread],
@@ -268,15 +284,14 @@ export function TarotTableView({
   const voidState = voidCount === 0 ? 'purity' : voidCount >= 3 ? 'backlash' : 'safe';
   const objective = run.objective;
 
-  // The hand is split into two side rails so the board keeps the full height.
-  const half = Math.ceil(run.hand.length / 2);
-  const leftHand = run.hand.slice(0, half);
-  const rightHand = run.hand.slice(half);
+  // All cards live in one rail on the left so the board keeps the full height.
 
   const renderHandCard = (card: HandCard, index: number, total: number) => {
     const mid = (total - 1) / 2;
     const rotate = (index - mid) * 1.5;
     const fanY = Math.abs(index - mid) * 1.5;
+    // Stagger alternate cards sideways so the stack reads as "so le", not a flat pile.
+    const fanX = index % 2 === 0 ? -7 : 7;
     return (
       <div
         key={card.uid}
@@ -285,6 +300,7 @@ export function TarotTableView({
           {
             '--fan-rot': `${rotate}deg`,
             '--fan-y': `${fanY}px`,
+            '--fan-x': `${fanX}px`,
             zIndex: index,
           } as React.CSSProperties
         }
@@ -319,7 +335,16 @@ export function TarotTableView({
   };
 
   return (
-    <div className="aa-table" ref={tableRef}>
+    <div className={`aa-table ${isNarrow ? 'aa-table-narrow' : ''}`} ref={tableRef}>
+      {!isNarrow && (
+        <aside className="aa-hand aa-hand-rail" aria-label={ui(locale, 'hand')}>
+          <div className="aa-hand-inner">
+            {run.hand.map((c, i) => renderHandCard(c, i, run.hand.length))}
+          </div>
+        </aside>
+      )}
+
+      <div className="aa-table-main">
       <div className="aa-table-head">
         <span className="aa-table-head-title">
           {t(locale, spread.name)} <span className="aa-muted">· {t(locale, spread.subtitle)}</span>
@@ -370,16 +395,8 @@ export function TarotTableView({
 
       {/* Two side rails hold the hand so the board keeps the full height. */}
       <div className="aa-play-body">
-        {!isNarrow && (
-          <div className="aa-hand aa-hand-rail" aria-label={ui(locale, 'hand')}>
-            <div className="aa-hand-inner">
-              {leftHand.map((c, i) => renderHandCard(c, i, leftHand.length))}
-            </div>
-          </div>
-        )}
-
-      <div
-        ref={boardRef}
+        <div
+          ref={boardRef}
         className="aa-board"
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDropOnBoard}
@@ -495,16 +512,6 @@ export function TarotTableView({
         )}
       </div>
 
-        {!isNarrow && (
-          <div
-            className={`aa-hand aa-hand-rail ${rightHand.length === 0 ? 'aa-hand-rail-empty' : ''}`}
-            aria-hidden={rightHand.length === 0}
-          >
-            <div className="aa-hand-inner">
-              {rightHand.map((c, i) => renderHandCard(c, i, rightHand.length))}
-            </div>
-          </div>
-        )}
       </div>
 
       {isNarrow && (
@@ -644,6 +651,7 @@ export function TarotTableView({
           </div>
         </div>
       )}
+      </div>{/* /.aa-table-main */}
 
       <ConstellationHoverFx anchor={hoverAnchor} />
     </div>
