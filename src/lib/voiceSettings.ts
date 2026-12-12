@@ -168,9 +168,23 @@ export function getVoiceSettings(): VoiceSettings {
   return currentSettings;
 }
 
-/** Whether a specific user/group room's speaker is enabled (default: ON). */
+/**
+ * Group rooms are keyed `group:<id>`; anything else is a DM (a lowercase
+ * username). Kept as a local check so this module never imports `chat.ts`.
+ */
+function isGroupRoomKey(roomKey: string): boolean {
+  return roomKey.startsWith('group:');
+}
+
+/** DMs start audible; a group you were invited into starts muted until you opt in. */
+function defaultSpeakerFor(roomKey: string): boolean {
+  return !isGroupRoomKey(roomKey);
+}
+
+/** Whether a specific user/group room's speaker is enabled. */
 export function isLocalSpeakerEnabled(settings: VoiceSettings, roomKey: string): boolean {
-  return settings.localSpeakers[roomKey] ?? true;
+  const stored = settings.localSpeakers[roomKey];
+  return typeof stored === 'boolean' ? stored : defaultSpeakerFor(roomKey);
 }
 
 /** Individual peer volume multiplier (0..2.0 = 0%..200%, default 1.0 = 100%). */
@@ -270,8 +284,10 @@ export function updateVoiceSettings(patch: Partial<VoiceSettings>): VoiceSetting
 /** Toggle or set the speaker switch for a single user or group room. */
 export function setLocalSpeakerEnabled(roomKey: string, enabled: boolean): VoiceSettings {
   const nextLocal = { ...currentSettings.localSpeakers };
-  if (enabled) delete nextLocal[roomKey];
-  else nextLocal[roomKey] = false;
+  // Only persist a value that differs from this room type's default, so a DM
+  // that is turned back on clears its override instead of storing `true`.
+  if (enabled === defaultSpeakerFor(roomKey)) delete nextLocal[roomKey];
+  else nextLocal[roomKey] = enabled;
   return commit({ ...currentSettings, localSpeakers: nextLocal });
 }
 

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -14,6 +15,8 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { AuthModal } from '@/components/AuthModal';
 import { UserAvatar } from '@/components/UserAvatar';
+import { FriendAction, GroupFriendAction } from '@/components/chat/FriendAction';
+import { friendStatusOf, type FriendBundle, type FriendStatus } from '@/lib/friends';
 import { getGameById } from '@/games/registry';
 import { playSfx } from '@/lib/audioAssets';
 import {
@@ -783,8 +786,14 @@ function ChatWindow({
     unlockVoiceFor,
     retryVoiceFor,
     avatarForUsername,
+    canShareMediaWith,
+    canVoiceWith,
   } = useChat();
   const navigate = useNavigate();
+  /** Images/files and mic are reserved for friends; group rooms stay open. */
+  const friendGateNote = 'Add this player as a friend to send images, files, or use your mic with them.';
+  const mediaAllowed = canShareMediaWith(chat.key);
+  const micAllowed = canVoiceWith(chat.key);
   const [draft, setDraft] = useState('');
   const [joiningInviteId, setJoiningInviteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -943,6 +952,10 @@ function ChatWindow({
 
   const stageAttachmentFile = (file: File | null | undefined) => {
     if (!file) return;
+    if (!mediaAllowed) {
+      setStatus(friendGateNote);
+      return;
+    }
     if (file.size <= 0) {
       setStatus('Cannot attach an empty file.');
       return;
@@ -1576,6 +1589,10 @@ function ChatWindow({
             )}
           </span>
           <span className="chat-window-actions">
+            {!chat.collapsed &&
+              (isGroup
+                ? chat.groupId && <GroupFriendAction groupId={chat.groupId} />
+                : <FriendAction username={chat.username} />)}
             <button
               type="button"
               className="chat-window-btn"
@@ -1642,11 +1659,13 @@ function ChatWindow({
                   }
                   aria-pressed={voice.micOn}
                   title={
-                    voice.micOn
-                      ? `Mic ON in ${chat.title} (click to turn off)`
-                      : `Turn ON Mic in ${chat.title}`
+                    !micAllowed
+                      ? friendGateNote
+                      : voice.micOn
+                        ? `Mic ON in ${chat.title} (click to turn off)`
+                        : `Turn ON Mic in ${chat.title}`
                   }
-                  disabled={!canChat || micBusy}
+                  disabled={!canChat || micBusy || !micAllowed}
                   onClick={() => void handleToggleMic()}
                 >
                   {micBusy ? '…' : '🎙'}
@@ -1793,6 +1812,7 @@ function ChatWindow({
                               🎙
                             </span>
                           )}
+                          {!isMe && <FriendAction username={member.username} />}
                         </div>
                         <label
                           className="chat-member-vol"
@@ -2257,6 +2277,8 @@ function ChatWindow({
                     type="button"
                     role="menuitem"
                     className="chat-option-pill chat-option-pill-image"
+                    disabled={!mediaAllowed}
+                    title={mediaAllowed ? 'Attach an image' : friendGateNote}
                     onClick={() => {
                       setOptionsOpen(false);
                       imagePickerRef.current?.click();
@@ -2269,6 +2291,8 @@ function ChatWindow({
                     type="button"
                     role="menuitem"
                     className="chat-option-pill chat-option-pill-file"
+                    disabled={!mediaAllowed}
+                    title={mediaAllowed ? 'Attach a file' : friendGateNote}
                     onClick={() => {
                       setOptionsOpen(false);
                       filePickerRef.current?.click();
@@ -2651,6 +2675,33 @@ function ChatWindow({
   );
 }
 
+type ChatPanelTab = 'friends' | 'recent' | 'online';
+
+interface ChatListRowItem {
+  key: string;
+  kind: 'dm' | 'group';
+  title: string;
+  username: string;
+  userId: string | null;
+  displayName: string | null;
+  avatar: string | null;
+  groupId: string | null;
+  members: Array<{ username: string; userId: string | null }>;
+  lastMessage: string;
+  lastSender: string | null;
+  lastFromMe: boolean;
+  lastAt: string;
+  hasMessages: boolean;
+  isOpen: boolean;
+  voiceActive: boolean;
+  screenActive: boolean;
+  unread: number;
+  isOnline: boolean;
+  activity: string | null;
+  friendStatus: FriendStatus;
+  invitedGroup: boolean;
+}
+
 export function ChatDock() {
   const {
     me,
@@ -2664,11 +2715,15 @@ export function ChatDock() {
     openGroupChat,
     startChatByUsername,
     createGroup,
-    removeConversation,
     unreadFor,
     totalUnread,
     activeVoiceCount,
     avatarForUsername,
+    friends,
+    pendingIn,
+    pendingOut,
+    friendGroupIds,
+    respondToFriendRequest,
   } = useChat();
 
   const [target, setTarget] = useState('');
@@ -2678,9 +2733,9 @@ export function ChatDock() {
   const [searchState, setSearchState] = useState<'idle' | 'searching' | 'done'>('idle');
   const [authOpen, setAuthOpen] = useState(false);
 
-  // Recommended active online players drawer state
+  // Taskbar tab: Friends (left) | Recent (middle) | Online (right)
   const [presence, setPresence] = useState<PresenceSnapshot>(getPresenceSnapshot);
-  const [activeOpen, setActiveOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<ChatPanelTab>('friends');
 
   // Create Group form state
   const [groupFormOpen, setGroupFormOpen] = useState(false);
@@ -2724,25 +2779,276 @@ export function ChatDock() {
 
   useEffect(() => subscribePresence(setPresence), []);
 
-  // Clicking the Header's "N Online" pill opens Chat straight to Active Player recommendations.
+  // Clicking the Header's "N Online" pill opens Chat straight to Online players.
   useEffect(() => {
     const onOpenActive = () => {
       setPanelOpen(true);
-      setActiveOpen(true);
+      setActiveTab('online');
     };
     window.addEventListener('orz:open-active-chat', onOpenActive);
     return () => window.removeEventListener('orz:open-active-chat', onOpenActive);
   }, [setPanelOpen]);
 
   const meLower = me?.toLowerCase() ?? null;
-  const recommendedUsers = presence.onlineUsers.filter(
-    (entry) => entry.username && entry.username.toLowerCase() !== meLower,
+  const recommendedUsers = useMemo(
+    () =>
+      presence.onlineUsers.filter(
+        (entry) => entry.username && entry.username.toLowerCase() !== meLower,
+      ),
+    [meLower, presence.onlineUsers],
   );
-  const onlineUsernamesSet = new Set(
-    presence.onlineUsers
-      .map((entry) => entry.username?.toLowerCase())
-      .filter((name): name is string => Boolean(name)),
+  const onlineUsernamesSet = useMemo(
+    () =>
+      new Set(
+        presence.onlineUsers
+          .map((entry) => entry.username?.toLowerCase())
+          .filter((name): name is string => Boolean(name)),
+      ),
+    [presence.onlineUsers],
   );
+  const presenceByUser = useMemo(() => {
+    const map = new Map<string, (typeof recommendedUsers)[number]>();
+    for (const entry of recommendedUsers) {
+      if (entry.username) map.set(entry.username.toLowerCase(), entry);
+    }
+    return map;
+  }, [recommendedUsers]);
+
+  const friendBundle = useMemo<FriendBundle>(
+    () => ({ friends, pendingIn, pendingOut }),
+    [friends, pendingIn, pendingOut],
+  );
+  const friendUsernamesSet = useMemo(
+    () => new Set(friends.map((entry) => entry.username.toLowerCase())),
+    [friends],
+  );
+  const friendGroupIdsSet = useMemo(() => new Set(friendGroupIds), [friendGroupIds]);
+
+  const { friendItems, recentItems, friendsUnreadCount, recentUnreadCount } = useMemo(() => {
+    const convByKey = new Map(conversations.map((conv) => [conv.key, conv]));
+    const nextFriends: ChatListRowItem[] = [];
+    const nextRecent: ChatListRowItem[] = [];
+
+    // 1. All accepted friends belong in the Friends tab (even before any messages).
+    for (const entry of friends) {
+      const key = entry.username.toLowerCase();
+      if (meLower && key === meLower) continue;
+      const conv = convByKey.get(key);
+      const live = presenceByUser.get(key);
+      const unread = unreadFor(key);
+      nextFriends.push({
+        key,
+        kind: 'dm',
+        title: conv?.title ?? entry.username,
+        username: conv?.username ?? entry.username,
+        userId: conv?.userId ?? entry.userId ?? live?.userId ?? null,
+        displayName: conv?.displayName ?? live?.displayName ?? null,
+        avatar: conv?.avatar ?? live?.avatar ?? avatarForUsername(entry.username),
+        groupId: null,
+        members: [],
+        lastMessage: conv?.lastMessage ?? '',
+        lastSender: conv?.lastSender ?? null,
+        lastFromMe: conv?.lastFromMe ?? false,
+        lastAt: conv?.lastAt ?? entry.createdAt ?? '',
+        hasMessages: Boolean(conv?.hasMessages),
+        isOpen: Boolean(conv?.isOpen),
+        voiceActive: Boolean(conv?.voiceActive),
+        screenActive: Boolean(conv?.screenActive),
+        unread,
+        isOnline: onlineUsernamesSet.has(key),
+        activity: live?.activity ?? null,
+        friendStatus: 'friends',
+        invitedGroup: false,
+      });
+    }
+
+    // 2. Partition existing conversations: added groups -> Friends; non-friend DMs & invited groups -> Recent.
+    const recentDmKeys = new Set<string>();
+    for (const conv of conversations) {
+      const unread = unreadFor(conv.key);
+      if (conv.kind === 'group') {
+        const addedToFriends = Boolean(conv.groupId && friendGroupIdsSet.has(conv.groupId));
+        const item: ChatListRowItem = {
+          key: conv.key,
+          kind: 'group',
+          title: conv.title,
+          username: conv.username,
+          userId: null,
+          displayName: null,
+          avatar: null,
+          groupId: conv.groupId,
+          members: conv.members,
+          lastMessage: conv.lastMessage,
+          lastSender: conv.lastSender,
+          lastFromMe: conv.lastFromMe,
+          lastAt: conv.lastAt,
+          hasMessages: conv.hasMessages,
+          isOpen: conv.isOpen,
+          voiceActive: conv.voiceActive,
+          screenActive: conv.screenActive,
+          unread,
+          isOnline: false,
+          activity: null,
+          friendStatus: 'none',
+          invitedGroup: !addedToFriends,
+        };
+        if (addedToFriends) nextFriends.push(item);
+        else nextRecent.push(item);
+        continue;
+      }
+
+      if (friendUsernamesSet.has(conv.key)) continue;
+      recentDmKeys.add(conv.key);
+      const live = presenceByUser.get(conv.key);
+      nextRecent.push({
+        key: conv.key,
+        kind: 'dm',
+        title: conv.title,
+        username: conv.username,
+        userId: conv.userId ?? live?.userId ?? null,
+        displayName: conv.displayName ?? live?.displayName ?? null,
+        avatar: conv.avatar ?? live?.avatar ?? avatarForUsername(conv.username),
+        groupId: null,
+        members: [],
+        lastMessage: conv.lastMessage,
+        lastSender: conv.lastSender,
+        lastFromMe: conv.lastFromMe,
+        lastAt: conv.lastAt,
+        hasMessages: conv.hasMessages,
+        isOpen: conv.isOpen,
+        voiceActive: conv.voiceActive,
+        screenActive: conv.screenActive,
+        unread,
+        isOnline: onlineUsernamesSet.has(conv.key),
+        activity: live?.activity ?? null,
+        friendStatus: friendStatusOf(friendBundle, conv.username),
+        invitedGroup: false,
+      });
+    }
+
+    // 3. Ensure pending incoming & outgoing friend requests also show in Recent even without DM history.
+    for (const [list, status] of [
+      [pendingIn, 'pending-in'] as const,
+      [pendingOut, 'pending-out'] as const,
+    ]) {
+      for (const entry of list) {
+        const key = entry.username.toLowerCase();
+        if ((meLower && key === meLower) || friendUsernamesSet.has(key) || recentDmKeys.has(key)) {
+          continue;
+        }
+        recentDmKeys.add(key);
+        const live = presenceByUser.get(key);
+        nextRecent.push({
+          key,
+          kind: 'dm',
+          title: entry.username,
+          username: entry.username,
+          userId: entry.userId ?? live?.userId ?? null,
+          displayName: live?.displayName ?? null,
+          avatar: live?.avatar ?? avatarForUsername(entry.username),
+          groupId: null,
+          members: [],
+          lastMessage: '',
+          lastSender: null,
+          lastFromMe: false,
+          lastAt: entry.createdAt ?? '',
+          hasMessages: false,
+          isOpen: false,
+          voiceActive: false,
+          screenActive: false,
+          unread: unreadFor(key),
+          isOnline: onlineUsernamesSet.has(key),
+          activity: live?.activity ?? null,
+          friendStatus: status,
+          invitedGroup: false,
+        });
+      }
+    }
+
+    // Sort Friends: active voice/screen -> unread -> messages (newest) -> online -> alphabetical.
+    nextFriends.sort((a, b) => {
+      const aLive = a.voiceActive || a.screenActive ? 1 : 0;
+      const bLive = b.voiceActive || b.screenActive ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      if ((a.unread > 0) !== (b.unread > 0)) return b.unread - a.unread;
+      if (a.hasMessages !== b.hasMessages) return a.hasMessages ? -1 : 1;
+      if (a.hasMessages && b.hasMessages && a.lastAt !== b.lastAt) {
+        return b.lastAt.localeCompare(a.lastAt);
+      }
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      if (a.lastAt !== b.lastAt) return b.lastAt.localeCompare(a.lastAt);
+      return a.title.localeCompare(b.title);
+    });
+
+    // Sort Recent: incoming requests -> active voice/screen -> unread -> newest activity.
+    nextRecent.sort((a, b) => {
+      const aReq = a.friendStatus === 'pending-in' ? 1 : 0;
+      const bReq = b.friendStatus === 'pending-in' ? 1 : 0;
+      if (aReq !== bReq) return bReq - aReq;
+      const aLive = a.voiceActive || a.screenActive ? 1 : 0;
+      const bLive = b.voiceActive || b.screenActive ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      if ((a.unread > 0) !== (b.unread > 0)) return b.unread - a.unread;
+      if (a.lastAt !== b.lastAt) return b.lastAt.localeCompare(a.lastAt);
+      return a.title.localeCompare(b.title);
+    });
+
+    const fUnread = nextFriends.reduce((sum, item) => sum + item.unread, 0);
+    const rUnread = nextRecent.reduce((sum, item) => sum + item.unread, 0) + pendingIn.length;
+
+    return {
+      friendItems: nextFriends,
+      recentItems: nextRecent,
+      friendsUnreadCount: fUnread,
+      recentUnreadCount: rUnread,
+    };
+  }, [
+    avatarForUsername,
+    conversations,
+    friendBundle,
+    friendGroupIdsSet,
+    friendUsernamesSet,
+    friends,
+    meLower,
+    onlineUsernamesSet,
+    pendingIn,
+    pendingOut,
+    presenceByUser,
+    unreadFor,
+  ]);
+
+  const cleanSearch = normalizeChatUsername(target);
+  const searchLower = cleanSearch.toLowerCase();
+
+  const matchesListItem = (item: ChatListRowItem, query: string): boolean => {
+    if (!query) return true;
+    if (item.title.toLowerCase().includes(query)) return true;
+    if (item.username.toLowerCase().includes(query)) return true;
+    if (item.displayName && item.displayName.toLowerCase().includes(query)) return true;
+    if (item.kind === 'group') {
+      if (item.members.some((m) => m.username.toLowerCase().includes(query))) return true;
+    }
+    if (item.lastMessage && item.lastMessage.toLowerCase().includes(query)) return true;
+    return false;
+  };
+
+  const filteredFriendItems = useMemo(
+    () => (searchLower ? friendItems.filter((item) => matchesListItem(item, searchLower)) : friendItems),
+    [friendItems, searchLower],
+  );
+  const filteredRecentItems = useMemo(
+    () => (searchLower ? recentItems.filter((item) => matchesListItem(item, searchLower)) : recentItems),
+    [recentItems, searchLower],
+  );
+  const filteredOnlineUsers = useMemo(() => {
+    if (!searchLower) return recommendedUsers;
+    return recommendedUsers.filter((entry) => {
+      const uname = (entry.username ?? '').toLowerCase();
+      const dname = (entry.displayName ?? '').toLowerCase();
+      const act = (entry.activity ?? '').toLowerCase();
+      return uname.includes(searchLower) || dname.includes(searchLower) || act.includes(searchLower);
+    });
+  }, [recommendedUsers, searchLower]);
 
   const handleRailPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -2793,10 +3099,10 @@ export function ChatDock() {
     setPanelOpen(!panelOpen);
   };
 
-  // Live username search verifying against registered users (online backend profiles or local accounts).
+  // Live username discovery for Friends / Recent tabs (Online tab strictly searches live online players).
   useEffect(() => {
     const query = normalizeChatUsername(target);
-    if (!panelOpen || !me || !canChat || query.length < 1) {
+    if (!panelOpen || !me || !canChat || activeTab === 'online' || query.length < 1) {
       setSuggestions([]);
       setSearchState('idle');
       return;
@@ -2817,7 +3123,17 @@ export function ChatDock() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [canChat, me, panelOpen, target]);
+  }, [activeTab, canChat, me, panelOpen, target]);
+
+  const extraSuggestions = useMemo(() => {
+    if (!searchLower || activeTab === 'online') return [];
+    const shownKeys = new Set(
+      (activeTab === 'friends' ? filteredFriendItems : filteredRecentItems)
+        .filter((item) => item.kind === 'dm')
+        .map((item) => item.key),
+    );
+    return suggestions.filter((peer) => !shownKeys.has(peer.username.toLowerCase()));
+  }, [activeTab, filteredFriendItems, filteredRecentItems, searchLower, suggestions]);
 
   // Live username search inside Create Group member picker (online & offline).
   useEffect(() => {
@@ -2862,6 +3178,32 @@ export function ChatDock() {
   const handleStartChat = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (starting || !target.trim()) return;
+    if (activeTab === 'online') {
+      const firstOnline = filteredOnlineUsers[0];
+      if (firstOnline?.username) {
+        handleOpenPeer({
+          username: firstOnline.username,
+          userId: firstOnline.userId,
+          displayName: firstOnline.displayName,
+          avatar: firstOnline.avatar ?? avatarForUsername(firstOnline.username),
+        });
+      }
+      return;
+    }
+    if (activeTab === 'friends' && filteredFriendItems.length === 1) {
+      const only = filteredFriendItems[0];
+      if (only.kind === 'group' && only.groupId) {
+        handleOpenGroup(only.groupId);
+      } else {
+        handleOpenPeer({
+          username: only.username,
+          userId: only.userId,
+          displayName: only.displayName,
+          avatar: only.avatar,
+        });
+      }
+      return;
+    }
     setStarting(true);
     setTargetError(null);
     const result = await startChatByUsername(target);
@@ -2949,6 +3291,110 @@ export function ChatDock() {
     }
   };
 
+  const renderConversationRow = (item: ChatListRowItem) => {
+    const isGroup = item.kind === 'group';
+    const preview = item.hasMessages
+      ? item.lastFromMe
+        ? `You: ${item.lastMessage}`
+        : isGroup && item.lastSender
+          ? `${item.lastSender}: ${item.lastMessage}`
+          : item.lastMessage
+      : isGroup
+        ? item.invitedGroup
+          ? `${item.members.length} members · Invited group`
+          : `${item.members.length} members · Say hi`
+        : item.friendStatus === 'pending-in'
+          ? 'Sent you a friend request'
+          : item.friendStatus === 'pending-out'
+            ? 'Friend request sent'
+            : item.isOnline && item.activity
+              ? item.activity
+              : item.friendStatus === 'friends'
+                ? 'Friend · Say hi'
+                : 'New chat · Say hi';
+
+    return (
+      <li key={item.key} className="chat-conversation-row">
+        <button
+          type="button"
+          className={`chat-conversation ${item.unread > 0 ? 'chat-conversation-unread' : ''} ${item.isOpen ? 'chat-conversation-active' : ''}`}
+          onClick={() => {
+            if (isGroup && item.groupId) {
+              handleOpenGroup(item.groupId);
+            } else {
+              handleOpenPeer({
+                username: item.username,
+                userId: item.userId,
+                displayName: item.displayName,
+                avatar: item.avatar,
+              });
+            }
+          }}
+        >
+          <span className="chat-avatar-status-wrap">
+            <UserAvatar
+              label={item.title}
+              avatar={item.avatar}
+              isGroup={isGroup}
+              speaking={item.voiceActive}
+            />
+            {!isGroup && item.isOnline && (
+              <span className="chat-avatar-online-dot" title="Online now" aria-label="Online" />
+            )}
+          </span>
+          <span className="chat-conversation-main">
+            <span className="chat-conversation-name-row">
+              <span className="chat-conversation-name">{item.title}</span>
+              {isGroup && (
+                <span className="chat-group-count-badge">{item.members.length}</span>
+              )}
+              {item.voiceActive && (
+                <span className="chat-voice-pill" title="Voice active">
+                  🎙
+                </span>
+              )}
+              {item.screenActive && (
+                <span className="chat-voice-pill chat-screen-pill" title="Screen share active">
+                  <ShareScreenIcon size={11} />
+                </span>
+              )}
+            </span>
+            <span
+              className={`chat-conversation-preview ${!item.hasMessages ? 'chat-conversation-preview-empty' : ''}`}
+            >
+              {preview}
+            </span>
+          </span>
+          <span className="chat-conversation-meta">
+            {item.hasMessages && <span>{formatClock(item.lastAt)}</span>}
+            {item.unread > 0 && (
+              <span className="chat-unread-dot">{item.unread > 9 ? '9+' : item.unread}</span>
+            )}
+          </span>
+        </button>
+        {isGroup ? (
+          item.groupId && <GroupFriendAction groupId={item.groupId} />
+        ) : (
+          <FriendAction username={item.username} />
+        )}
+      </li>
+    );
+  };
+
+  const searchPlaceholder =
+    activeTab === 'friends'
+      ? '🔍 Search friends & groups…'
+      : activeTab === 'online'
+        ? '🔍 Search online players…'
+        : '🔍 Search recent chats or @user…';
+
+  const searchAriaLabel =
+    activeTab === 'friends'
+      ? 'Search friends and saved groups'
+      : activeTab === 'online'
+        ? 'Search online players'
+        : 'Search recent chats or find a username';
+
   return (
     <>
       <MoonRaysBackdrop
@@ -3030,24 +3476,59 @@ export function ChatDock() {
           </div>
         </header>
 
+        {me && pendingIn.length > 0 && activeTab !== 'recent' && (
+          <ul className="chat-friend-requests" role="status" aria-label="Friend requests">
+            {pendingIn.map((request) => (
+              <li key={request.id}>
+                <span className="chat-friend-request-text">
+                  <strong>@{request.username}</strong> wants to be friends
+                </span>
+                <button
+                  type="button"
+                  className="chat-friend-btn chat-friend-accept"
+                  onClick={() => void respondToFriendRequest(request.id, true)}
+                >
+                  Accept
+                </button>
+                <button
+                  type="button"
+                  className="chat-friend-btn chat-friend-decline"
+                  onClick={() => void respondToFriendRequest(request.id, false)}
+                >
+                  Decline
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
         {!me ? (
           <>
-            <div className="chat-view-tabs" role="tablist" aria-label="Switch chat view">
+            <div className="chat-view-tabs chat-view-tabs-3" role="tablist" aria-label="Switch chat view">
               <button
                 type="button"
                 role="tab"
-                aria-selected={!activeOpen}
-                className={`chat-view-tab ${!activeOpen ? 'chat-view-tab-active' : ''}`}
-                onClick={() => setActiveOpen(false)}
+                aria-selected={activeTab === 'friends'}
+                className={`chat-view-tab chat-view-tab-friends ${activeTab === 'friends' ? 'chat-view-tab-active' : ''}`}
+                onClick={() => setActiveTab('friends')}
               >
-                <span>Recent chats</span>
+                <span>Friends</span>
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeOpen}
-                className={`chat-view-tab chat-view-tab-online ${activeOpen ? 'chat-view-tab-active' : ''}`}
-                onClick={() => setActiveOpen(true)}
+                aria-selected={activeTab === 'recent'}
+                className={`chat-view-tab ${activeTab === 'recent' ? 'chat-view-tab-active' : ''}`}
+                onClick={() => setActiveTab('recent')}
+              >
+                <span>Recent</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'online'}
+                className={`chat-view-tab chat-view-tab-online ${activeTab === 'online' ? 'chat-view-tab-active' : ''}`}
+                onClick={() => setActiveTab('online')}
               >
                 <span className="chat-online-mini-dot" aria-hidden="true" />
                 <span>Online</span>
@@ -3055,7 +3536,7 @@ export function ChatDock() {
               </button>
             </div>
 
-            {activeOpen ? (
+            {activeTab === 'online' ? (
               recommendedUsers.length === 0 ? (
                 <p className="chat-panel-empty">
                   No signed-in players are online right now ({presence.totalOnline} online).
@@ -3065,7 +3546,7 @@ export function ChatDock() {
                   {recommendedUsers.map((entry) => {
                     const uname = entry.username ?? '';
                     return (
-                      <li key={uname.toLowerCase()}>
+                      <li key={uname.toLowerCase()} className="chat-active-row">
                         <button
                           type="button"
                           className="chat-active-item"
@@ -3104,7 +3585,7 @@ export function ChatDock() {
             ) : (
               <div className="chat-signin-card" role="tabpanel">
                 <p className="chat-panel-hint">
-                  Sign in with a username to search users, create groups, talk over voice, and share your screen.
+                  Sign in with a username to add friends, create groups, talk over voice, and share your screen.
                 </p>
                 <button
                   type="button"
@@ -3118,83 +3599,6 @@ export function ChatDock() {
           </>
         ) : (
           <>
-            {/* Top Search Bar: find user by username to chat */}
-            {(!online || canChat) && (
-              <div className="chat-new-wrap">
-                <form className="chat-new-form" onSubmit={(event) => void handleStartChat(event)}>
-                  <input
-                    type="search"
-                    className="chat-new-input"
-                    value={target}
-                    maxLength={21}
-                    onChange={(event) => {
-                      setTarget(event.target.value);
-                      setTargetError(null);
-                    }}
-                    placeholder="🔍 Search username to chat…"
-                    aria-label="Search username to start a chat"
-                    autoComplete="off"
-                    disabled={starting}
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-primary chat-new-btn"
-                    disabled={starting || !target.trim()}
-                  >
-                    {starting ? '…' : 'Chat'}
-                  </button>
-                </form>
-
-                {suggestions.length > 0 ? (
-                  <ul className="chat-suggestions" role="listbox" aria-label="Matching users">
-                    {suggestions.map((peer) => (
-                      <li key={peer.username.toLowerCase()}>
-                        <button
-                          type="button"
-                          className="chat-suggestion-item"
-                          onClick={() => handleOpenPeer(peer)}
-                        >
-                          <span className="chat-avatar-status-wrap">
-                            <UserAvatar label={peer.username} avatar={peer.avatar} />
-                            {onlineUsernamesSet.has(peer.username.toLowerCase()) && (
-                              <span
-                                className="chat-avatar-online-dot"
-                                title="Online now"
-                                aria-label="Online"
-                              />
-                            )}
-                          </span>
-                          <span className="chat-suggestion-text">
-                            <span className="chat-suggestion-user">@{peer.username}</span>
-                            {peer.displayName && peer.displayName !== peer.username && (
-                              <span className="chat-suggestion-display">{peer.displayName}</span>
-                            )}
-                          </span>
-                          <span className="chat-suggestion-cta">Chat</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : searchState === 'searching' ? (
-                  <p className="chat-search-feedback" role="status">
-                    Searching users…
-                  </p>
-                ) : searchState === 'done' && normalizeChatUsername(target).length >= 1 ? (
-                  <p className="chat-search-feedback chat-search-not-found" role="status">
-                    {me && normalizeChatUsername(target).toLowerCase() === me.toLowerCase()
-                      ? 'That is your own username.'
-                      : `No user found for "@${normalizeChatUsername(target)}".`}
-                  </p>
-                ) : null}
-              </div>
-            )}
-
-            {targetError && (
-              <p className="chat-new-error" role="status">
-                {targetError}
-              </p>
-            )}
-
             {/* Collapsible Create Group Panel */}
             {groupFormOpen && (
               <form
@@ -3339,23 +3743,40 @@ export function ChatDock() {
               <p className="chat-panel-hint">Restoring your chat session…</p>
             ) : (
               <>
-                <div className="chat-view-tabs" role="tablist" aria-label="Switch chat view">
+                {/* 3-Tab Taskbar: Friends | Recent | Online */}
+                <div className="chat-view-tabs chat-view-tabs-3" role="tablist" aria-label="Switch chat view">
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={!activeOpen}
-                    className={`chat-view-tab ${!activeOpen ? 'chat-view-tab-active' : ''}`}
-                    onClick={() => setActiveOpen(false)}
+                    aria-selected={activeTab === 'friends'}
+                    className={`chat-view-tab chat-view-tab-friends ${activeTab === 'friends' ? 'chat-view-tab-active' : ''}`}
+                    onClick={() => setActiveTab('friends')}
                   >
-                    <span>Recent chats</span>
-                    <span className="chat-view-tab-count">{conversations.length}</span>
+                    <span>Friends</span>
+                    <span className="chat-view-tab-count">{friendItems.length}</span>
+                    {friendsUnreadCount > 0 && activeTab !== 'friends' && (
+                      <span className="chat-view-tab-alert" aria-label={`${friendsUnreadCount} unread`} />
+                    )}
                   </button>
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={activeOpen}
-                    className={`chat-view-tab chat-view-tab-online ${activeOpen ? 'chat-view-tab-active' : ''}`}
-                    onClick={() => setActiveOpen(true)}
+                    aria-selected={activeTab === 'recent'}
+                    className={`chat-view-tab ${activeTab === 'recent' ? 'chat-view-tab-active' : ''}`}
+                    onClick={() => setActiveTab('recent')}
+                  >
+                    <span>Recent</span>
+                    <span className="chat-view-tab-count">{recentItems.length}</span>
+                    {recentUnreadCount > 0 && activeTab !== 'recent' && (
+                      <span className="chat-view-tab-alert" aria-label={`${recentUnreadCount} updates`} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'online'}
+                    className={`chat-view-tab chat-view-tab-online ${activeTab === 'online' ? 'chat-view-tab-active' : ''}`}
+                    onClick={() => setActiveTab('online')}
                   >
                     <span className="chat-online-mini-dot" aria-hidden="true" />
                     <span>Online</span>
@@ -3363,18 +3784,55 @@ export function ChatDock() {
                   </button>
                 </div>
 
-                {activeOpen ? (
-                  recommendedUsers.length === 0 ? (
+                {/* Scoped Search Bar: filters the active tab (Friends / Recent / Online) */}
+                <div className="chat-new-wrap">
+                  <form className="chat-new-form" onSubmit={(event) => void handleStartChat(event)}>
+                    <input
+                      type="search"
+                      className="chat-new-input"
+                      value={target}
+                      maxLength={32}
+                      onChange={(event) => {
+                        setTarget(event.target.value);
+                        setTargetError(null);
+                      }}
+                      placeholder={searchPlaceholder}
+                      aria-label={searchAriaLabel}
+                      autoComplete="off"
+                      disabled={starting}
+                    />
+                    {activeTab !== 'online' && target.trim().length > 0 && (
+                      <button
+                        type="submit"
+                        className="btn btn-primary chat-new-btn"
+                        disabled={starting}
+                      >
+                        {starting ? '…' : 'Chat'}
+                      </button>
+                    )}
+                  </form>
+                </div>
+
+                {targetError && (
+                  <p className="chat-new-error" role="status">
+                    {targetError}
+                  </p>
+                )}
+
+                {activeTab === 'online' ? (
+                  filteredOnlineUsers.length === 0 ? (
                     <p className="chat-panel-empty" role="tabpanel">
-                      No other signed-in players are online right now ({presence.totalOnline}{' '}
-                      online).
+                      {searchLower
+                        ? `No online players match "${cleanSearch}".`
+                        : `No other signed-in players are online right now (${presence.totalOnline} online).`}
                     </p>
                   ) : (
                     <ul className="chat-conversation-list chat-active-list" role="tabpanel">
-                      {recommendedUsers.map((entry) => {
+                      {filteredOnlineUsers.map((entry) => {
                         const uname = entry.username ?? '';
+                        const isFriend = friendUsernamesSet.has(uname.toLowerCase());
                         return (
-                          <li key={uname.toLowerCase()}>
+                          <li key={uname.toLowerCase()} className="chat-active-row">
                             <button
                               type="button"
                               className="chat-active-item"
@@ -3401,6 +3859,11 @@ export function ChatDock() {
                               <span className="chat-active-item-text">
                                 <span className="chat-active-item-name">
                                   @{uname}
+                                  {isFriend && (
+                                    <span className="chat-friend-tag" title="Friend">
+                                      Friend
+                                    </span>
+                                  )}
                                   {entry.displayName && entry.displayName !== uname && (
                                     <span className="chat-active-item-display">
                                       {' '}
@@ -3410,112 +3873,129 @@ export function ChatDock() {
                                 </span>
                                 <span className="chat-active-item-activity">{entry.activity}</span>
                               </span>
-                              <span className="chat-suggestion-cta">Chat</span>
                             </button>
+                            <FriendAction username={uname} />
                           </li>
                         );
                       })}
                     </ul>
                   )
-                ) : conversations.length === 0 ? (
-                  <p className="chat-panel-empty" role="tabpanel">
-                    No recent chats yet. Search a username above or click <strong>+ Group</strong>{' '}
-                    to start chatting.
-                  </p>
+                ) : activeTab === 'friends' ? (
+                  <div className="chat-tab-body" role="tabpanel">
+                    {filteredFriendItems.length > 0 ? (
+                      <ul className="chat-conversation-list">
+                        {filteredFriendItems.map(renderConversationRow)}
+                      </ul>
+                    ) : !searchLower ? (
+                      <p className="chat-panel-empty">
+                        No friends or saved groups yet. Add friends from <strong>Recent</strong> or{' '}
+                        <strong>Online</strong>, or search a username above.
+                      </p>
+                    ) : extraSuggestions.length === 0 && searchState !== 'searching' ? (
+                      <p className="chat-panel-empty">
+                        {me && searchLower === me.toLowerCase()
+                          ? 'That is your own username.'
+                          : `No friends or groups match "${cleanSearch}".`}
+                      </p>
+                    ) : null}
+
+                    {searchLower && (extraSuggestions.length > 0 || searchState === 'searching') && (
+                      <div className="chat-discovery-section">
+                        <span className="chat-discovery-label">
+                          {searchState === 'searching' ? 'Finding users…' : 'Find new friends'}
+                        </span>
+                        {extraSuggestions.length > 0 && (
+                          <ul className="chat-suggestions" role="listbox" aria-label="Matching users">
+                            {extraSuggestions.map((peer) => (
+                              <li key={peer.username.toLowerCase()} className="chat-suggestion-row">
+                                <button
+                                  type="button"
+                                  className="chat-suggestion-item"
+                                  onClick={() => handleOpenPeer(peer)}
+                                >
+                                  <span className="chat-avatar-status-wrap">
+                                    <UserAvatar label={peer.username} avatar={peer.avatar} />
+                                    {onlineUsernamesSet.has(peer.username.toLowerCase()) && (
+                                      <span
+                                        className="chat-avatar-online-dot"
+                                        title="Online now"
+                                        aria-label="Online"
+                                      />
+                                    )}
+                                  </span>
+                                  <span className="chat-suggestion-text">
+                                    <span className="chat-suggestion-user">@{peer.username}</span>
+                                    {peer.displayName && peer.displayName !== peer.username && (
+                                      <span className="chat-suggestion-display">{peer.displayName}</span>
+                                    )}
+                                  </span>
+                                </button>
+                                <FriendAction username={peer.username} />
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 ) : (
-                  <ul className="chat-conversation-list" role="tabpanel">
-                  {conversations.map((conversation) => {
-                    const unread = unreadFor(conversation.key);
-                    const isGroup = conversation.kind === 'group';
-                    const preview = conversation.hasMessages
-                      ? conversation.lastFromMe
-                        ? `You: ${conversation.lastMessage}`
-                        : isGroup && conversation.lastSender
-                          ? `${conversation.lastSender}: ${conversation.lastMessage}`
-                          : conversation.lastMessage
-                      : isGroup
-                        ? `${conversation.members.length} members · Say hi`
-                        : 'New chat · Say hi';
-                    return (
-                      <li key={conversation.key} className="chat-conversation-row">
-                        <button
-                          type="button"
-                          className={`chat-conversation ${unread > 0 ? 'chat-conversation-unread' : ''} ${conversation.isOpen ? 'chat-conversation-active' : ''}`}
-                          onClick={() => {
-                            if (isGroup && conversation.groupId) {
-                              handleOpenGroup(conversation.groupId);
-                            } else {
-                              handleOpenPeer({
-                                username: conversation.username,
-                                userId: conversation.userId,
-                                displayName: conversation.displayName,
-                                avatar: conversation.avatar,
-                              });
-                            }
-                          }}
-                        >
-                          <span className="chat-avatar-status-wrap">
-                            <UserAvatar
-                              label={conversation.title}
-                              avatar={conversation.avatar}
-                              isGroup={isGroup}
-                              speaking={conversation.voiceActive}
-                            />
-                            {!isGroup && onlineUsernamesSet.has(conversation.username.toLowerCase()) && (
-                              <span
-                                className="chat-avatar-online-dot"
-                                title="Online now"
-                                aria-label="Online"
-                              />
-                            )}
-                          </span>
-                          <span className="chat-conversation-main">
-                            <span className="chat-conversation-name-row">
-                              <span className="chat-conversation-name">{conversation.title}</span>
-                              {isGroup && (
-                                <span className="chat-group-count-badge">
-                                  {conversation.members.length}
-                                </span>
-                              )}
-                              {conversation.voiceActive && (
-                                <span className="chat-voice-pill" title="Voice active">
-                                  🎙
-                                </span>
-                              )}
-                              {conversation.screenActive && (
-                                <span className="chat-voice-pill chat-screen-pill" title="Screen share active">
-                                  <ShareScreenIcon size={11} />
-                                </span>
-                              )}
-                            </span>
-                            <span
-                              className={`chat-conversation-preview ${!conversation.hasMessages ? 'chat-conversation-preview-empty' : ''}`}
-                            >
-                              {preview}
-                            </span>
-                          </span>
-                          <span className="chat-conversation-meta">
-                            <span>
-                              {conversation.hasMessages ? formatClock(conversation.lastAt) : 'New'}
-                            </span>
-                            {unread > 0 && (
-                              <span className="chat-unread-dot">{unread > 9 ? '9+' : unread}</span>
-                            )}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className="chat-remove-btn"
-                          aria-label={`Remove ${conversation.title} from recent chats`}
-                          title={isGroup ? 'Leave / remove group' : 'Remove from recent chats'}
-                          onClick={() => removeConversation(conversation.key)}
-                        >
-                          ✕
-                        </button>
-                      </li>
-                    );
-                  })}
-                  </ul>
+                  <div className="chat-tab-body" role="tabpanel">
+                    {filteredRecentItems.length > 0 ? (
+                      <ul className="chat-conversation-list">
+                        {filteredRecentItems.map(renderConversationRow)}
+                      </ul>
+                    ) : !searchLower ? (
+                      <p className="chat-panel-empty">
+                        No recent non-friend chats or pending group invites. Search a username above or
+                        click <strong>+ Group</strong> to start chatting.
+                      </p>
+                    ) : extraSuggestions.length === 0 && searchState !== 'searching' ? (
+                      <p className="chat-panel-empty">
+                        {me && searchLower === me.toLowerCase()
+                          ? 'That is your own username.'
+                          : `No recent chats match "${cleanSearch}".`}
+                      </p>
+                    ) : null}
+
+                    {searchLower && (extraSuggestions.length > 0 || searchState === 'searching') && (
+                      <div className="chat-discovery-section">
+                        <span className="chat-discovery-label">
+                          {searchState === 'searching' ? 'Finding users…' : 'Start new chat'}
+                        </span>
+                        {extraSuggestions.length > 0 && (
+                          <ul className="chat-suggestions" role="listbox" aria-label="Matching users">
+                            {extraSuggestions.map((peer) => (
+                              <li key={peer.username.toLowerCase()} className="chat-suggestion-row">
+                                <button
+                                  type="button"
+                                  className="chat-suggestion-item"
+                                  onClick={() => handleOpenPeer(peer)}
+                                >
+                                  <span className="chat-avatar-status-wrap">
+                                    <UserAvatar label={peer.username} avatar={peer.avatar} />
+                                    {onlineUsernamesSet.has(peer.username.toLowerCase()) && (
+                                      <span
+                                        className="chat-avatar-online-dot"
+                                        title="Online now"
+                                        aria-label="Online"
+                                      />
+                                    )}
+                                  </span>
+                                  <span className="chat-suggestion-text">
+                                    <span className="chat-suggestion-user">@{peer.username}</span>
+                                    {peer.displayName && peer.displayName !== peer.username && (
+                                      <span className="chat-suggestion-display">{peer.displayName}</span>
+                                    )}
+                                  </span>
+                                </button>
+                                <FriendAction username={peer.username} />
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
               </>
             )}

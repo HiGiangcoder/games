@@ -187,6 +187,21 @@ export function openDatabase(path) {
     );
     CREATE INDEX IF NOT EXISTS content_reports_status_idx ON content_reports(status, created_at DESC);
 
+    CREATE TABLE IF NOT EXISTS friendships (
+      id TEXT PRIMARY KEY,
+      requester_id TEXT NOT NULL,
+      requester_username TEXT NOT NULL,
+      addressee_id TEXT NOT NULL,
+      addressee_username TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS friendships_pair_idx
+      ON friendships (requester_id, addressee_id);
+    CREATE INDEX IF NOT EXISTS friendships_addressee_idx
+      ON friendships (addressee_id, status);
+
     CREATE TABLE IF NOT EXISTS data_requests (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,

@@ -380,6 +380,7 @@ const READS_KEY = 'reads';
 const PEERS_PREFIX = 'peers:';
 const HIDDEN_PREFIX = 'hidden:';
 const GROUPS_PREFIX = 'groups:';
+const FRIEND_GROUPS_PREFIX = 'friend-groups:';
 
 function uid(): string {
   return `msg_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
@@ -918,6 +919,31 @@ export function upsertSavedGroup(meUsername: string, group: ChatGroup): ChatGrou
 export function removeSavedGroup(meUsername: string, groupId: string): ChatGroup[] {
   const next = getSavedGroups(meUsername).filter((g) => g.id !== groupId);
   chatStorage.set(groupsStorageKey(meUsername), next);
+  return next;
+}
+
+function friendGroupsStorageKey(meUsername: string): string {
+  return `${FRIEND_GROUPS_PREFIX}${meUsername.trim().toLowerCase()}`;
+}
+
+/** Per-user list of group IDs added to the Friends tab (invited groups default to Recent until added). */
+export function getFriendGroupIds(meUsername: string): string[] {
+  const raw = chatStorage.get<string[]>(friendGroupsStorageKey(meUsername), []);
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))];
+}
+
+export function addFriendGroupId(meUsername: string, groupId: string): string[] {
+  const current = getFriendGroupIds(meUsername);
+  if (current.includes(groupId)) return current;
+  const next = [groupId, ...current];
+  chatStorage.set(friendGroupsStorageKey(meUsername), next);
+  return next;
+}
+
+export function removeFriendGroupId(meUsername: string, groupId: string): string[] {
+  const next = getFriendGroupIds(meUsername).filter((id) => id !== groupId);
+  chatStorage.set(friendGroupsStorageKey(meUsername), next);
   return next;
 }
 

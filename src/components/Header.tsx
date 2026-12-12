@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { GAMES, getGameById } from '@/games/registry';
 import { getAuthUsername, getProfile, signOutUser, subscribeAuth, subscribeProfile } from '@/lib/auth';
 import { getPresenceSnapshot, subscribePresence } from '@/lib/presence';
@@ -28,8 +28,11 @@ function parseGameSlug(pathname: string): string | undefined {
 export function Header() {
   const playableCount = GAMES.filter((g) => (g.status ?? 'playable') !== 'coming-soon').length;
   const location = useLocation();
+  const navigate = useNavigate();
   const inGame = location.pathname.startsWith('/play/');
   const game = inGame ? getGameById(parseGameSlug(location.pathname)) : undefined;
+  /** Last route before Settings, so the Settings button can send you back there. */
+  const prevPathRef = useRef('/');
   const [user, setUser] = useState<string | null>(() => getAuthUsername());
   const [displayName, setDisplayName] = useState<string | null>(() => getProfile().displayName);
   const [avatar, setAvatar] = useState<string | null>(() => getProfile().avatar);
@@ -40,6 +43,9 @@ export function Header() {
   const [onlineCount, setOnlineCount] = useState<number>(() => getPresenceSnapshot().totalOnline);
 
   useEffect(() => subscribeAuth(setUser), []);
+  useEffect(() => {
+    if (location.pathname !== '/settings') prevPathRef.current = location.pathname;
+  }, [location.pathname]);
   useEffect(
     () => subscribePresence((snap) => setOnlineCount(snap.totalOnline)),
     [],
@@ -116,27 +122,23 @@ export function Header() {
               </span>
             </Link>
 
-            {inGame && (
-              <>
-                <Link
-                  to="/"
-                  className="btn header-hub-btn"
-                  aria-label="Back to game hub"
-                  draggable={false}
-                  onClick={handleBackToHub}
-                >
-                  <span className="header-hub-arrow" aria-hidden="true">
-                    ←
-                  </span>
-                  <span>Hub</span>
-                </Link>
-                {game && (
-                  <h1 className="header-game-title" title={game.title}>
-                    <span aria-hidden="true">{game.icon}</span>
-                    <span className="header-game-title-text">{game.title}</span>
-                  </h1>
-                )}
-              </>
+            {location.pathname !== '/' && (
+              <Link
+                to="/"
+                className="btn header-home-btn"
+                aria-label="Home"
+                draggable={false}
+                onClick={handleBackToHub}
+              >
+                <span aria-hidden="true">🏠</span>
+                <span>Home</span>
+              </Link>
+            )}
+            {inGame && game && (
+              <h1 className="header-game-title" title={game.title}>
+                <span aria-hidden="true">{game.icon}</span>
+                <span className="header-game-title-text">{game.title}</span>
+              </h1>
             )}
           </div>
 
@@ -165,7 +167,14 @@ export function Header() {
               to="/settings"
               className={({ isActive }) => `btn btn-ghost header-settings-btn ${isActive ? 'header-settings-active' : ''}`}
               aria-label="Settings"
+              aria-expanded={location.pathname === '/settings'}
               draggable={false}
+              onClick={(event) => {
+                // Pressing Settings while already in Settings backs out to wherever you came from.
+                if (location.pathname !== '/settings') return;
+                event.preventDefault();
+                navigate(prevPathRef.current);
+              }}
             >
               ⚙ Settings
             </NavLink>

@@ -509,8 +509,8 @@ export function SettingsPage() {
             <span className="hero-eyebrow">Settings</span>
             <h1 className="settings-page-title">⚙ Settings</h1>
           </div>
-          <Link to="/" className="btn">
-            ← Back to Hub
+          <Link to="/" className="btn btn-primary">
+            <span aria-hidden="true">🏠</span> Home
           </Link>
         </div>
         <p className="settings-page-sub">
@@ -1358,7 +1358,9 @@ export function SettingsPage() {
               >
                 Reset sound
               </button>
-              <Link to="/" className="btn btn-primary">Back to games</Link>
+              <Link to="/" className="btn btn-primary">
+                <span aria-hidden="true">🏠</span> Home
+              </Link>
             </div>
           </section>
         </div>

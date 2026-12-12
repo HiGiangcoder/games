@@ -21,6 +21,19 @@ import { isOnlineEnabled } from '@/lib/backend';
 import { playSfx, setMusicAutoMuted } from '@/lib/audioAssets';
 import { createGameStorage } from '@/lib/storage';
 import {
+  areFriends,
+  cancelFriendRequest as cancelFriendRequestApi,
+  EMPTY_FRIENDS,
+  fetchFriends,
+  respondFriend,
+  requestFriend,
+  subscribeFriends,
+  unfriend,
+  type FriendBundle,
+  type FriendEntry,
+} from '@/lib/friends';
+import {
+  addFriendGroupId,
   CHAT_MAX_LENGTH,
   createChatGroupRecord,
   createGroupMessageRecord,
@@ -29,6 +42,7 @@ import {
   encodeAttachmentMessage,
   encodeGameInviteMessage,
   formatChatPreview,
+  getFriendGroupIds,
   getHiddenPeers,
   getReadMap,
   getSavedGroups,
@@ -43,6 +57,7 @@ import {
   normalizeChatUsername,
   parseGroupEnvelope,
   readGroupMessages,
+  removeFriendGroupId,
   removeSavedGroup,
   removeSavedPeer,
   resolveChatPeer,
@@ -189,6 +204,19 @@ interface ChatContextValue {
   retryVoiceFor: (key: string) => Promise<void>;
   activeVoiceCount: number;
   avatarForUsername: (username: string) => string | null;
+  friends: FriendEntry[];
+  pendingIn: FriendEntry[];
+  pendingOut: FriendEntry[];
+  friendGroupIds: string[];
+  addGroupToFriends: (groupId: string) => void;
+  removeGroupFromFriends: (groupId: string) => void;
+  /** Attachments and mic require friendship; group rooms stay open to members. */
+  canShareMediaWith: (key: string) => boolean;
+  canVoiceWith: (key: string) => boolean;
+  sendFriendRequest: (username: string) => Promise<string | null>;
+  respondToFriendRequest: (requestId: string, accept: boolean) => Promise<string | null>;
+  cancelFriendRequest: (username: string) => Promise<string | null>;
+  removeFriend: (username: string) => Promise<string | null>;
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null);
@@ -245,6 +273,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [hiddenPeers, setHiddenPeers] = useState<Record<string, string>>(() => {
     const current = getAuthUsername();
     return current ? getHiddenPeers(current) : {};
+  });
+  const [friendGroupIds, setFriendGroupIds] = useState<string[]>(() => {
+    const current = getAuthUsername();
+    return current ? getFriendGroupIds(current) : [];
   });
   const [openChats, setOpenChats] = useState<OpenChat[]>([]);
   const [reads, setReads] = useState<Record<string, string>>(() => getReadMap());
@@ -455,6 +487,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setOpenChats([]);
       setSavedPeers([]);
       setHiddenPeers({});
+      setFriendGroupIds([]);
       setMeId(null);
       return;
     }
@@ -465,6 +498,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setGroupMessages(readGroupMessages(new Set(userGroups.map((g) => g.id))));
     setSavedPeers(getSavedPeers(me));
     setHiddenPeers(getHiddenPeers(me));
+    setFriendGroupIds(getFriendGroupIds(me));
   }, [disposeAllVoice, me]);
 
   useEffect(() => {
@@ -1002,6 +1036,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const updated = upsertSavedGroup(me, group);
       setGroups(updated);
       groupsRef.current = updated;
+      // Groups you create yourself start in Friends; invited groups default to Recent until added.
+      setFriendGroupIds(addFriendGroupId(me, group.id));
       await deliverGroupSync(group, me, senderId);
       playSfx('confirmation');
       openGroupChat(group.id);
@@ -1579,10 +1615,111 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [voiceSettings],
   );
 
+  // ── Friendships & Saved Groups ────────────────────────────────────────────
+  const [friendBundle, setFriendBundle] = useState<FriendBundle>(EMPTY_FRIENDS);
+
+  useEffect(() => {
+    if (!me) {
+      setFriendBundle(EMPTY_FRIENDS);
+      return;
+    }
+    let disposed = false;
+    void fetchFriends().then((bundle) => {
+      if (!disposed) setFriendBundle(bundle);
+    });
+    const unsubscribe = subscribeFriends((bundle) => {
+      if (!disposed) setFriendBundle(bundle);
+    });
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, [me, meId]);
+
+  const addGroupToFriends = useCallback(
+    (groupId: string) => {
+      if (!me || !groupId) return;
+      setFriendGroupIds(addFriendGroupId(me, groupId));
+      playSfx('confirmation');
+    },
+    [me],
+  );
+
+  const removeGroupFromFriends = useCallback(
+    (groupId: string) => {
+      if (!me || !groupId) return;
+      setFriendGroupIds(removeFriendGroupId(me, groupId));
+      playSfx('switch');
+    },
+    [me],
+  );
+
+  const sendFriendRequest = useCallback(async (username: string): Promise<string | null> => {
+    try {
+      setFriendBundle(await requestFriend(username));
+      playSfx('confirmation');
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not send that friend request.';
+    }
+  }, []);
+
+  const respondToFriendRequest = useCallback(
+    async (requestId: string, accept: boolean): Promise<string | null> => {
+      try {
+        setFriendBundle(await respondFriend(requestId, accept));
+        playSfx(accept ? 'confirmation' : 'switch');
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error.message : 'Could not update that request.';
+      }
+    },
+    [],
+  );
+
+  const cancelFriendRequest = useCallback(async (username: string): Promise<string | null> => {
+    try {
+      setFriendBundle(await cancelFriendRequestApi(username));
+      playSfx('switch');
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not cancel that friend request.';
+    }
+  }, []);
+
+  const removeFriend = useCallback(
+    async (username: string): Promise<string | null> => {
+      try {
+        setFriendBundle(await unfriend(username));
+        const roomKey = username.trim().toLowerCase();
+        const session = sessionsRef.current.get(roomKey);
+        if (session?.getSnapshot().micOn) {
+          await session.disableMic();
+          syncRingHeartbeat(roomKey);
+        }
+        playSfx('switch');
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error.message : 'Could not remove that friend.';
+      }
+    },
+    [syncRingHeartbeat],
+  );
+
+  /** Attachments and mic are reserved for friends; a group stays open to its members. */
+  const canShareMediaWith = useCallback(
+    (key: string) => isGroupKey(key) || areFriends(friendBundle, key),
+    [friendBundle],
+  );
+  const canVoiceWith = canShareMediaWith;
+
   /** Exclusive Mic toggle: prevents mic/speaker conflicts across multiple chats & groups. */
   const toggleLocalMicFor = useCallback(
     async (key: string): Promise<string | null> => {
       if (!me) return 'Sign in to use voice chat.';
+      if (!canVoiceWith(key)) {
+        return 'Add this player as a friend before turning on your mic with them.';
+      }
       const existing = sessionsRef.current.get(key);
       if (existing?.getSnapshot().micOn) {
         await existing.disableMic();
@@ -1629,7 +1766,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       playSfx('confirmation');
       return null;
     },
-    [applyVoiceFocus, getOrCreateSession, me, remoteRingMap, syncRingHeartbeat, topicForRoom],
+    [applyVoiceFocus, canVoiceWith, getOrCreateSession, me, remoteRingMap, syncRingHeartbeat, topicForRoom],
   );
 
   /** Exclusive Screen Share toggle with independent system audio (never mixed with mic). */
@@ -1817,7 +1954,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
     return false;
   }, [voiceSettings, voiceSnapshots]);
-
   // Automatically mute background game/hub music whenever voice chat is active.
   useEffect(() => {
     setMusicAutoMuted('voice-chat', isVoiceInUse);
@@ -1884,6 +2020,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       retryVoiceFor,
       activeVoiceCount,
       avatarForUsername,
+      friends: friendBundle.friends,
+      pendingIn: friendBundle.pendingIn,
+      pendingOut: friendBundle.pendingOut,
+      friendGroupIds,
+      addGroupToFriends,
+      removeGroupFromFriends,
+      canShareMediaWith,
+      canVoiceWith,
+      sendFriendRequest,
+      respondToFriendRequest,
+      cancelFriendRequest,
+      removeFriend,
     }),
     [
       me,
@@ -1928,6 +2076,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       retryVoiceFor,
       activeVoiceCount,
       avatarForUsername,
+      friendBundle,
+      friendGroupIds,
+      addGroupToFriends,
+      removeGroupFromFriends,
+      canShareMediaWith,
+      sendFriendRequest,
+      respondToFriendRequest,
+      cancelFriendRequest,
+      removeFriend,
     ],
   );
 

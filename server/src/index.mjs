@@ -401,6 +401,11 @@ function canSubscribeTopic(topic, user) {
     return target === myId || normalizeUsername(target) === myUserLower;
   }
 
+  if (topic.startsWith('friends:')) {
+    const target = topic.slice('friends:'.length);
+    return target === myId || normalizeUsername(target) === myUserLower;
+  }
+
   if (topic.startsWith('voice-ring:')) {
     const target = normalizeUsername(topic.slice('voice-ring:'.length));
     return target === myUserLower;
@@ -1049,6 +1054,145 @@ async function handleChat(req, res, pathname, method, url) {
       dataRequests: reqRows.map(mapDataRequest),
     });
     return true;
+  }
+
+  // ── Friendships ────────────────────────────────────────────────────────────
+  if (pathname === '/api/friends' || pathname.startsWith('/api/friends/')) {
+    const user = requireUser(req);
+
+    const snapshotFor = (userId) => {
+      const rows = db
+        .prepare(
+          `SELECT * FROM friendships
+            WHERE requester_id = ? OR addressee_id = ?
+            ORDER BY updated_at DESC`,
+        )
+        .all(userId, userId);
+      const friends = [];
+      const pendingIn = [];
+      const pendingOut = [];
+      for (const row of rows) {
+        const iAmRequester = row.requester_id === userId;
+        const entry = {
+          id: row.id,
+          userId: iAmRequester ? row.addressee_id : row.requester_id,
+          username: iAmRequester ? row.addressee_username : row.requester_username,
+          createdAt: row.created_at,
+        };
+        if (row.status === 'accepted') friends.push(entry);
+        else if (iAmRequester) pendingOut.push(entry);
+        else pendingIn.push(entry);
+      }
+      return { friends, pendingIn, pendingOut };
+    };
+
+    const notifyBoth = (otherId) => {
+      hub.publish(`friends:${user.id}`, 'friends', snapshotFor(user.id));
+      if (otherId && otherId !== user.id) {
+        hub.publish(`friends:${otherId}`, 'friends', snapshotFor(otherId));
+      }
+    };
+
+    if (pathname === '/api/friends') {
+      if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+      sendJson(res, 200, snapshotFor(user.id));
+      return true;
+    }
+
+    if (pathname === '/api/friends/request') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      enforceRateLimit(
+        `friend-req:${user.id}`,
+        20,
+        10 * 60 * 1000,
+        'Too many friend requests in a short time. Please wait a few minutes.',
+      );
+      const body = await readJson(req);
+      const username = normalizeUsername(body.username || '');
+      if (!username) throw httpError(400, 'Enter a username first.');
+      const target = findProfileByUsername(username);
+      if (!target || target.is_disabled === 1 || target.is_disabled === true) {
+        throw httpError(404, 'That player does not exist.');
+      }
+      if (target.id === user.id) throw httpError(400, 'You cannot add yourself as a friend.');
+
+      const existing = db
+        .prepare(
+          `SELECT * FROM friendships
+            WHERE (requester_id = ? AND addressee_id = ?)
+               OR (requester_id = ? AND addressee_id = ?)`,
+        )
+        .all(user.id, target.id, target.id, user.id);
+      if (existing.length > 0) {
+        const row = existing[0];
+        if (row.status === 'accepted') {
+          throw httpError(409, `You and ${target.username} are already friends.`);
+        }
+        if (row.requester_id === user.id) {
+          throw httpError(409, `A request to ${target.username} is already pending.`);
+        }
+        // Reciprocal request: if they already asked us, accept automatically.
+        db.prepare("UPDATE friendships SET status = 'accepted', updated_at = ? WHERE id = ?").run(
+          nowIso(),
+          row.id,
+        );
+        notifyBoth(target.id);
+        sendJson(res, 200, snapshotFor(user.id));
+        return true;
+      }
+
+      const id = uid('frq');
+      const createdAt = nowIso();
+      db.prepare(
+        `INSERT INTO friendships
+         (id, requester_id, requester_username, addressee_id, addressee_username, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      ).run(id, user.id, user.username, target.id, target.username, createdAt, createdAt);
+
+      notifyBoth(target.id);
+      sendJson(res, 201, snapshotFor(user.id));
+      return true;
+    }
+
+    const respondMatch = /^([^/]+)\/(accept|reject)$/.exec(pathname.slice('/api/friends/'.length));
+    if (respondMatch) {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      const [, requestId, action] = respondMatch;
+      const row = db.prepare('SELECT * FROM friendships WHERE id = ?').get(requestId);
+      if (!row) throw httpError(404, 'That request no longer exists.');
+      if (row.addressee_id !== user.id) throw httpError(403, 'That request was not sent to you.');
+      if (row.status !== 'pending') throw httpError(409, 'That request is no longer pending.');
+
+      if (action === 'reject') {
+        db.prepare('DELETE FROM friendships WHERE id = ?').run(requestId);
+      } else {
+        db.prepare("UPDATE friendships SET status = 'accepted', updated_at = ? WHERE id = ?").run(
+          nowIso(),
+          requestId,
+        );
+      }
+      notifyBoth(row.requester_id);
+      sendJson(res, 200, snapshotFor(user.id));
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      const target = findProfileByUsername(normalizeUsername(pathname.slice('/api/friends/'.length)));
+      if (!target) throw httpError(404, 'That player does not exist.');
+      const info = db
+        .prepare(
+          `DELETE FROM friendships
+            WHERE (status = 'accepted' AND ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)))
+               OR (status = 'pending' AND requester_id = ? AND addressee_id = ?)`,
+        )
+        .run(user.id, target.id, target.id, user.id, user.id, target.id);
+      if (info.changes === 0) throw httpError(404, 'No active friendship or outgoing request found.');
+      notifyBoth(target.id);
+      sendJson(res, 200, snapshotFor(user.id));
+      return true;
+    }
+
+    throw httpError(404, 'Unknown friends endpoint.');
   }
 
   if (pathname === '/api/chat/attachments/init') {

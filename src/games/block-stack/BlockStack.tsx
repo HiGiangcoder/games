@@ -645,7 +645,8 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
     await mergeMatchState(id, (state) => {
       const lb = state.lobby as LobbyState | undefined;
       if (!lb || lb.phase !== 'lobby') return state;
-      const ready = r === 'host' ? { ...lb.ready, host: true } : { ...lb.ready, guest: true };
+      const current = r === 'host' ? lb.ready.host : lb.ready.guest;
+      const ready = r === 'host' ? { ...lb.ready, host: !current } : { ...lb.ready, guest: !current };
       return { ...state, lobby: { ...lb, ready } };
     });
     playSfx('confirmation');
@@ -1107,10 +1108,10 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
                   <button
                     type="button"
                     className={`btn ${myReady ? 'btn-primary' : ''}`}
-                    disabled={!matchId || lobby.phase !== 'lobby' || myReady}
+                    disabled={!matchId || lobby.phase !== 'lobby'}
                     onClick={() => void setReady()}
                   >
-                    {myReady ? 'Ready ✓' : 'Ready'}
+                    {myReady ? 'Cancel Ready' : 'Ready'}
                   </button>
                   <p className="block-stack-lobby-status">{lobbyStatus}</p>
                 </>
