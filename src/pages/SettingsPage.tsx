@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEv
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { UserAvatar } from '@/components/UserAvatar';
 import {
+  getCurrentUserId,
   getProfile,
+  revokeOtherSessions,
+  submitDataSubjectRequest,
   subscribeProfile,
   updateAvatar,
   updateDisplayName,
@@ -11,11 +14,11 @@ import {
   validateDisplayName,
   validateUsername,
   type AuthProfile,
+  type DataSubjectRequestType,
 } from '@/lib/auth';
 import { AVATAR_PRESETS, presetValue, processAvatarUpload } from '@/lib/avatar';
 import { isOnlineEnabled } from '@/lib/backend';
-import { exportMyChatData, recordAccessLogSafely } from '@/lib/chat';
-import { getCurrentUserId } from '@/lib/auth';
+import { exportMyChatData } from '@/lib/chat';
 import {
   getAudioSettings,
   getCurrentPlayingTrackId,
@@ -126,6 +129,11 @@ export function SettingsPage() {
 
   const [dataBusy, setDataBusy] = useState(false);
   const [dataMsg, setDataMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
+  const [sessionsMsg, setSessionsMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [requestType, setRequestType] = useState<DataSubjectRequestType>('erasure');
+  const [eraseReason, setEraseReason] = useState('');
+  const [anonymizeNow, setAnonymizeNow] = useState(false);
   const [erasePassword, setErasePassword] = useState('');
   const [eraseBusy, setEraseBusy] = useState(false);
   const [eraseMsg, setEraseMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -299,7 +307,31 @@ export function SettingsPage() {
     setCurrentPw('');
     setNewPw('');
     setConfirmPw('');
-    setPwMsg({ kind: 'success', text: 'Password changed. Use it the next time you sign in.' });
+    setPwMsg({
+      kind: 'success',
+      text: 'Password changed. All other active device sessions have been signed out.',
+    });
+    playSfx('confirmation');
+  };
+
+  const handleRevokeOtherSessions = async () => {
+    if (sessionsBusy || !profile.username) return;
+    setSessionsBusy(true);
+    setSessionsMsg(null);
+    const result = await revokeOtherSessions();
+    setSessionsBusy(false);
+    if (result.error) {
+      setSessionsMsg({ kind: 'error', text: result.error });
+      return;
+    }
+    const count = result.revokedCount ?? 0;
+    setSessionsMsg({
+      kind: 'success',
+      text:
+        count > 0
+          ? `Signed out ${count} other active session${count === 1 ? '' : 's'}.`
+          : 'No other active device sessions were found.',
+    });
     playSfx('confirmation');
   };
 
@@ -310,12 +342,6 @@ export function SettingsPage() {
     try {
       const userId = getCurrentUserId();
       const data = await exportMyChatData(profile.username, userId);
-      await recordAccessLogSafely({
-        userId,
-        username: profile.username,
-        eventType: 'data_export',
-        metadata: { directMessages: data.directMessages.length, groupMessages: data.groupMessages.length },
-      });
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -323,7 +349,10 @@ export function SettingsPage() {
       anchor.download = `orz-games-my-data-${profile.username}.json`;
       anchor.click();
       URL.revokeObjectURL(url);
-      setDataMsg({ kind: 'success', text: 'Your chat data export has been downloaded.' });
+      setDataMsg({
+        kind: 'success',
+        text: `Export downloaded (${data.directMessages.length} messages, ${data.attachments?.length ?? 0} attachments).`,
+      });
       playSfx('confirmation');
     } catch {
       setDataMsg({ kind: 'error', text: 'Could not export your data. Please try again.' });
@@ -342,22 +371,25 @@ export function SettingsPage() {
     setEraseBusy(true);
     setEraseMsg(null);
     try {
-      const verify = await updatePassword(erasePassword, erasePassword);
-      if (verify) {
-        setEraseMsg({ kind: 'error', text: verify });
+      const res = await submitDataSubjectRequest({
+        password: erasePassword,
+        requestType,
+        reason: eraseReason,
+        anonymizeProfile: anonymizeNow,
+      });
+      if (res.error) {
+        setEraseMsg({ kind: 'error', text: res.error });
         return;
       }
-      const userId = getCurrentUserId();
-      await recordAccessLogSafely({
-        userId,
-        username: profile.username,
-        eventType: 'data_erasure_requested',
-        metadata: { channel: 'settings' },
-      });
       setErasePassword('');
+      setEraseReason('');
+      setAnonymizeNow(false);
       setEraseMsg({
         kind: 'success',
-        text: 'Erasure request recorded. Retained records that must be kept by law may still be held for the required period; other data will be removed through the approved deletion process.',
+        text:
+          requestType === 'withdraw_consent'
+            ? 'Consent withdrawal request recorded. Mandatory statutory logs may still be kept for the legally required period.'
+            : 'Data erasure request recorded. Mandatory statutory logs may still be kept for the legally required period; eligible data will be deleted through our compliance queue.',
       });
       playSfx('confirmation');
     } finally {
@@ -679,7 +711,16 @@ export function SettingsPage() {
                     <button type="submit" className="btn btn-primary" disabled={pwBusy}>
                       {pwBusy ? 'Saving…' : 'Change password'}
                     </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={sessionsBusy}
+                      onClick={() => void handleRevokeOtherSessions()}
+                    >
+                      {sessionsBusy ? 'Signing out…' : 'Sign out other devices'}
+                    </button>
                   </div>
+                  {sessionsMsg && <Message kind={sessionsMsg.kind} text={sessionsMsg.text} />}
                 </form>
 
                 {!isOnlineEnabled && (
@@ -703,17 +744,25 @@ export function SettingsPage() {
               )}
 
               <section className="settings-card" aria-labelledby="settings-data-title">
-                <h2 id="settings-data-title">Your data &amp; privacy rights</h2>
+                <h2 id="settings-data-title">🔒 Your Data, Encryption &amp; Privacy Rights</h2>
                 <p className="settings-card-sub">
-                  Chat messages are retained long-term and are not auto-deleted after 24 hours. You can
-                  export your own retained messages, or request erasure after confirming your password.
-                  Records that must be kept under a legal retention duty may be held for that required
-                  period. See the <Link to="/privacy">Privacy &amp; Data Retention</Link> page.
+                  Chat messages and uploaded attachments are encrypted at rest using{' '}
+                  <strong>AES-256-GCM</strong> and restricted to conversation participants. You can
+                  download a full copy of your retained data, withdraw consent, or request data erasure
+                  under Vietnam PDPL (Law 91/2025/QH15). Records subject to mandatory statutory
+                  retention (VN Cybersecurity Law &amp; Decree 53/2022) may be preserved for the
+                  required period. Read our{' '}
+                  <Link to="/privacy">Privacy &amp; Cybersecurity Compliance Policy</Link>.
                 </p>
 
                 <div className="settings-actions">
-                  <button type="button" className="btn btn-primary" disabled={dataBusy} onClick={() => void handleExportMyData()}>
-                    {dataBusy ? 'Preparing export…' : 'Download my chat data (JSON)'}
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={dataBusy}
+                    onClick={() => void handleExportMyData()}
+                  >
+                    {dataBusy ? 'Preparing export…' : '⬇ Download all my data (JSON)'}
                   </button>
                 </div>
                 {dataMsg && <Message kind={dataMsg.kind} text={dataMsg.text} />}
@@ -722,22 +771,60 @@ export function SettingsPage() {
 
                 <form className="settings-form" onSubmit={(e) => void handleRequestErasure(e)}>
                   <label className="settings-field">
-                    <span>Confirm password to request data erasure</span>
+                    <span>Request type</span>
+                    <select
+                      className="settings-select"
+                      value={requestType}
+                      onChange={(e) => setRequestType(e.target.value as DataSubjectRequestType)}
+                    >
+                      <option value="erasure">Request account / data erasure</option>
+                      <option value="withdraw_consent">Withdraw personal data processing consent</option>
+                    </select>
+                  </label>
+                  <label className="settings-field">
+                    <span>Optional note / reason</span>
+                    <input
+                      type="text"
+                      value={eraseReason}
+                      onChange={(e) => setEraseReason(e.target.value)}
+                      maxLength={400}
+                      placeholder="Optional details for our privacy administrator"
+                    />
+                  </label>
+                  <label className="settings-inline-check">
+                    <input
+                      type="checkbox"
+                      checked={anonymizeNow}
+                      onChange={(e) => setAnonymizeNow(e.target.checked)}
+                    />
+                    <span>
+                      Immediately clear my display name &amp; avatar and sign out all other devices
+                    </span>
+                  </label>
+                  <label className="settings-field">
+                    <span>Confirm current password</span>
                     <input
                       type="password"
                       value={erasePassword}
-                      onChange={(e) => { setErasePassword(e.target.value); setEraseMsg(null); }}
+                      onChange={(e) => {
+                        setErasePassword(e.target.value);
+                        setEraseMsg(null);
+                      }}
                       autoComplete="current-password"
                     />
                   </label>
                   <p className="settings-hint">
-                    This records a verified erasure request in the security log. It does not instantly
-                    delete records that are under a lawful retention duty.
+                    Your verified request is saved to our compliance queue and audit log. Statutory
+                    cybersecurity access logs are retained for at least 12 months as required by law.
                   </p>
                   {eraseMsg && <Message kind={eraseMsg.kind} text={eraseMsg.text} />}
                   <div className="settings-actions">
                     <button type="submit" className="btn" disabled={eraseBusy}>
-                      {eraseBusy ? 'Recording request…' : 'Request data erasure'}
+                      {eraseBusy
+                        ? 'Submitting request…'
+                        : requestType === 'withdraw_consent'
+                          ? 'Submit consent withdrawal'
+                          : 'Submit data erasure request'}
                     </button>
                   </div>
                 </form>

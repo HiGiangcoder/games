@@ -1,6 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { GameExtraStat, GameMeta } from '@/games/types';
+import { createGameStorage } from '@/lib/storage';
 import './GameShell.css';
+
+const uiStorage = createGameStorage('ui');
+const CONTROLS_DEFAULT_HIDDEN_KEY = 'controlsDefaultHidden';
+
+function defaultControlsVisible(): boolean {
+  return !uiStorage.get<boolean>(CONTROLS_DEFAULT_HIDDEN_KEY, false);
+}
 
 interface GameShellProps {
   game: GameMeta;
@@ -17,7 +25,11 @@ interface GameShellProps {
  * row below the stage so the game itself stays the focus.
  */
 export function GameShell({ game, score, highScore, extraStats = [], onRestart, children }: GameShellProps) {
-  const [showControls, setShowControls] = useState(true);
+  const [showControls, setShowControls] = useState<boolean>(() => defaultControlsVisible());
+
+  useEffect(() => {
+    setShowControls(defaultControlsVisible());
+  }, [game.id]);
 
   // The header's "Controls" button toggles the hints row via this event.
   useEffect(() => {

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { GameShell } from '@/components/GameShell';
 import { getGameById } from '@/games/registry';
@@ -9,6 +9,8 @@ import { NotFoundPage } from './NotFoundPage';
 
 export function GamePage() {
   const { gameId } = useParams<{ gameId: string }>();
+  const { search } = useLocation();
+  const matchKey = useMemo(() => new URLSearchParams(search).get('match') ?? '', [search]);
   const game = getGameById(gameId);
 
   const [sessionKey, setSessionKey] = useState(0);
@@ -53,7 +55,7 @@ export function GamePage() {
 
   return (
     <GameShell game={game} score={score} highScore={highScore} extraStats={extraStats} onRestart={handleRestart}>
-      <ErrorBoundary key={`${game.id}-${sessionKey}`} onReset={handleRestart}>
+      <ErrorBoundary key={`${game.id}-${matchKey}-${sessionKey}`} onReset={handleRestart}>
         <Suspense
           fallback={
             <div style={{ color: 'var(--text-secondary)', fontSize: '0.95rem' }}>
@@ -62,7 +64,7 @@ export function GamePage() {
           }
         >
           <LazyGame
-            key={sessionKey}
+            key={`${matchKey}-${sessionKey}`}
             onScoreChange={setScore}
             onHighScoreChange={setHighScore}
             onExtraStatsChange={handleExtraStatsChange}

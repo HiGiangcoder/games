@@ -1,6 +1,5 @@
 import { backendFetch } from '@/lib/backend';
-import { getAuthUsername, getCurrentUserId, resolveUserId } from '@/lib/auth';
-import { recordAccessLogSafely } from '@/lib/chat';
+import { getCurrentUserId } from '@/lib/auth';
 
 export interface AdminUserRow {
   id: string;
@@ -11,6 +10,7 @@ export interface AdminUserRow {
   isDisabled: boolean;
   disabledAt: string | null;
   disabledReason: string | null;
+  privacyConsentAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;
 }
@@ -25,31 +25,69 @@ export interface AdminMessageRow {
   createdAt: string;
 }
 
+export interface AdminReportRow {
+  id: string;
+  reporterId: string;
+  reporterUsername: string;
+  messageId: string | null;
+  targetUserId: string | null;
+  targetUsername: string | null;
+  reason: string;
+  details: string | null;
+  messageSnapshot: string | null;
+  status: 'open' | 'resolved' | 'dismissed';
+  resolutionNote: string | null;
+  resolvedBy: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface AdminDataRequestRow {
+  id: string;
+  userId: string;
+  username: string;
+  requestType: 'erasure' | 'withdraw_consent';
+  reason: string | null;
+  status: 'pending' | 'completed' | 'rejected';
+  anonymizedProfile: boolean;
+  adminNote: string | null;
+  handledBy: string | null;
+  createdAt: string;
+  handledAt: string | null;
+}
+
 export interface AdminLogRow {
   id: string;
   userId: string | null;
   username: string | null;
   eventType: string;
+  ipAddress: string | null;
+  retentionUntil: string | null;
   createdAt: string;
 }
 
-async function audit(eventType: string, metadata: Record<string, unknown>) {
-  await recordAccessLogSafely({
-    userId: getCurrentUserId() ?? (await resolveUserId()),
-    username: getAuthUsername(),
-    eventType,
-    metadata,
-  });
-}
-
 export async function fetchAdminUsers(query = ''): Promise<AdminUserRow[]> {
-  const data = await backendFetch<{ users: AdminUserRow[] }>(`/api/admin/users?q=${encodeURIComponent(query.trim())}`);
+  const data = await backendFetch<{ users: AdminUserRow[] }>(
+    `/api/admin/users?q=${encodeURIComponent(query.trim())}`,
+  );
   return data.users ?? [];
 }
 
 export async function fetchAdminMessages(query = ''): Promise<AdminMessageRow[]> {
-  const data = await backendFetch<{ messages: AdminMessageRow[] }>(`/api/admin/messages?q=${encodeURIComponent(query.trim())}`);
+  const data = await backendFetch<{ messages: AdminMessageRow[] }>(
+    `/api/admin/messages?q=${encodeURIComponent(query.trim())}`,
+  );
   return data.messages ?? [];
+}
+
+export async function fetchAdminReports(): Promise<AdminReportRow[]> {
+  const data = await backendFetch<{ reports: AdminReportRow[] }>('/api/admin/reports');
+  return data.reports ?? [];
+}
+
+export async function fetchAdminDataRequests(): Promise<AdminDataRequestRow[]> {
+  const data = await backendFetch<{ requests: AdminDataRequestRow[] }>('/api/admin/data-requests');
+  return data.requests ?? [];
 }
 
 export async function fetchAdminLogs(): Promise<AdminLogRow[]> {
@@ -69,10 +107,6 @@ export async function setAdminUserDisabled(
     method: 'PATCH',
     body: JSON.stringify({ isDisabled: disabled, reason }),
   });
-  await audit(disabled ? 'admin_disable_user' : 'admin_enable_user', {
-    targetUserId: target.id,
-    targetUsername: target.username,
-  });
 }
 
 export async function setAdminUserRole(
@@ -86,11 +120,6 @@ export async function setAdminUserRole(
     method: 'PATCH',
     body: JSON.stringify({ role }),
   });
-  await audit('admin_set_role', {
-    targetUserId: target.id,
-    targetUsername: target.username,
-    role,
-  });
 }
 
 export async function deleteAdminProfile(target: AdminUserRow): Promise<void> {
@@ -98,17 +127,36 @@ export async function deleteAdminProfile(target: AdminUserRow): Promise<void> {
     throw new Error('You cannot delete your own admin profile.');
   }
   await backendFetch(`/api/admin/users/${encodeURIComponent(target.id)}`, { method: 'DELETE' });
-  await audit('admin_delete_profile', {
-    targetUserId: target.id,
-    targetUsername: target.username,
-  });
 }
 
 export async function deleteAdminMessage(message: AdminMessageRow): Promise<void> {
-  await backendFetch(`/api/admin/messages/${encodeURIComponent(message.id)}`, { method: 'DELETE' });
-  await audit('admin_delete_message', {
-    messageId: message.id,
-    senderUsername: message.senderUsername,
-    recipientUsername: message.recipientUsername,
+  await backendFetch(`/api/admin/messages/${encodeURIComponent(message.id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function resolveAdminReport(
+  reportId: string,
+  status: 'resolved' | 'dismissed',
+  options: { deleteMessage?: boolean; resolutionNote?: string } = {},
+): Promise<void> {
+  await backendFetch(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      status,
+      deleteMessage: options.deleteMessage === true,
+      resolutionNote: options.resolutionNote,
+    }),
+  });
+}
+
+export async function handleAdminDataRequest(
+  requestId: string,
+  status: 'completed' | 'rejected',
+  adminNote?: string,
+): Promise<void> {
+  await backendFetch(`/api/admin/data-requests/${encodeURIComponent(requestId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status, adminNote }),
   });
 }

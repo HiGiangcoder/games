@@ -12,6 +12,7 @@ interface AuthUser {
   avatar: string | null;
   role: 'user' | 'admin';
   isDisabled: boolean;
+  privacyConsentAt: string | null;
 }
 
 let cachedUser: AuthUser | null = null;
@@ -25,6 +26,7 @@ export interface AuthProfile {
   avatar: string | null;
   role: 'user' | 'admin';
   isDisabled: boolean;
+  privacyConsentAt?: string | null;
 }
 
 export interface LocalProfileRecord {
@@ -115,6 +117,7 @@ function getProfileSnapshot(): AuthProfile {
     avatar: cachedUser?.avatar ?? getStoredAvatar(),
     role: cachedUser?.role ?? 'user',
     isDisabled: cachedUser?.isDisabled ?? false,
+    privacyConsentAt: cachedUser?.privacyConsentAt ?? null,
   };
 }
 
@@ -212,21 +215,27 @@ interface SessionProfileInfo {
   avatar: string | null;
   role: 'user' | 'admin';
   isDisabled: boolean;
+  privacyConsentAt: string | null;
 }
 
-function profileInfoFromServerUser(user: {
+interface ServerUserPayload {
+  id: string;
   username: string;
   displayName?: string | null;
   avatar?: string | null;
   role?: string;
   isDisabled?: boolean;
-}): SessionProfileInfo {
+  privacyConsentAt?: string | null;
+}
+
+function profileInfoFromServerUser(user: Omit<ServerUserPayload, 'id'>): SessionProfileInfo {
   return {
     username: normalizeUsername(user.username),
     displayName: user.displayName ?? null,
     avatar: user.avatar ?? null,
     role: user.role === 'admin' ? 'admin' : 'user',
     isDisabled: user.isDisabled === true,
+    privacyConsentAt: user.privacyConsentAt ?? null,
   };
 }
 
@@ -238,6 +247,7 @@ function applyOnlineSession(userId: string, info: SessionProfileInfo): void {
     avatar: info.avatar,
     role: info.role,
     isDisabled: info.isDisabled,
+    privacyConsentAt: info.privacyConsentAt,
   };
   setLocalUser(info.username);
   setStoredDisplayName(info.displayName);
@@ -263,14 +273,13 @@ export function initAuth(): void {
 }
 
 /**
- * Sign in with username + password. When online accounts are configured this
- * uses the self-hosted backend (auto-registering on first login); otherwise it keeps the
- * original local-only nickname behaviour. Returns an error or null.
+ * Sign in to an existing account with username + password.
  */
 export async function signIn(username: string, password: string): Promise<string | null> {
   const nameError = validateUsername(username);
   if (nameError) return nameError;
   if (!password) return 'Please enter a password.';
+  if (password.length > 128) return 'Password must be 128 characters or less.';
   const name = username.trim();
 
   if ((import.meta.env.VITE_FORCE_LOCAL_AUTH as string | undefined) === '1') {
@@ -289,6 +298,62 @@ export async function signIn(username: string, password: string): Promise<string
       avatar,
       role: 'user',
       isDisabled: false,
+      privacyConsentAt: new Date().toISOString(),
+    };
+    notify();
+    return null;
+  }
+
+  try {
+    const data = await backendFetch<{ user: ServerUserPayload }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: normalizeUsername(name), password }),
+    });
+    const sessionUser = data.user;
+    if (!sessionUser?.id) return 'Signed in, but your profile could not be synced. Please try again.';
+    applyOnlineSession(sessionUser.id, profileInfoFromServerUser(sessionUser));
+    return null;
+  } catch (error) {
+    if (error instanceof BackendRequestError) return error.message;
+    return 'Could not reach the server. Please try again.';
+  }
+}
+
+/**
+ * Create a new account after explicit informed consent to the Privacy Policy
+ * (Vietnam PDPL 91/2025/QH15 Art. 9).
+ */
+export async function registerAccount(
+  username: string,
+  password: string,
+  privacyConsent: boolean,
+): Promise<string | null> {
+  const nameError = validateUsername(username);
+  if (nameError) return nameError;
+  if (!password || password.length < 6) return 'Password must be at least 6 characters.';
+  if (password.length > 128) return 'Password must be 128 characters or less.';
+  if (!privacyConsent) {
+    return 'Please read and agree to the Privacy Policy before creating an account.';
+  }
+  const name = username.trim();
+
+  if ((import.meta.env.VITE_FORCE_LOCAL_AUTH as string | undefined) === '1') {
+    if (findLocalProfile(name)) return 'That username is already registered. Please switch to Login.';
+    const displayName = getStoredDisplayName();
+    const avatar = getStoredAvatar();
+    setLocalUser(name);
+    setStoredDisplayName(displayName);
+    setStoredAvatar(avatar);
+    recordLocalProfile(name, displayName, avatar);
+    await setLocalPasswordHash(password);
+    cachedUser = {
+      id: `local:${normalizeUsername(name)}`,
+      username: normalizeUsername(name),
+      displayName,
+      avatar,
+      role: 'user',
+      isDisabled: false,
+      privacyConsentAt: new Date().toISOString(),
     };
     notify();
     return null;
@@ -297,20 +362,80 @@ export async function signIn(username: string, password: string): Promise<string
   const savedDisplayName = getStoredDisplayName();
   const savedAvatar = getStoredAvatar();
   try {
-    const data = await backendFetch<{ user: { id: string; username: string; displayName?: string | null; avatar?: string | null; role?: string; isDisabled?: boolean } }>(
-      '/api/auth/login',
-      {
-        method: 'POST',
-        body: JSON.stringify({ username: normalizeUsername(name), password, displayName: savedDisplayName, avatar: savedAvatar }),
-      },
-    );
+    const data = await backendFetch<{ user: ServerUserPayload }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: normalizeUsername(name),
+        password,
+        displayName: savedDisplayName,
+        avatar: savedAvatar,
+        privacyConsent: true,
+      }),
+    });
     const sessionUser = data.user;
-    if (!sessionUser?.id) return 'Signed in, but your profile could not be synced. Please try again.';
+    if (!sessionUser?.id) return 'Account created, but your profile could not be synced. Please try again.';
     applyOnlineSession(sessionUser.id, profileInfoFromServerUser(sessionUser));
     return null;
   } catch (error) {
     if (error instanceof BackendRequestError) return error.message;
     return 'Could not reach the server. Please try again.';
+  }
+}
+
+/** Revoke all other active sessions for this account except the current device. */
+export async function revokeOtherSessions(): Promise<{ revokedCount?: number; error?: string }> {
+  if ((import.meta.env.VITE_FORCE_LOCAL_AUTH as string | undefined) === '1') {
+    return { revokedCount: 0 };
+  }
+  try {
+    const data = await backendFetch<{ ok: boolean; revokedCount: number }>(
+      '/api/auth/sessions/revoke-others',
+      { method: 'POST' },
+    );
+    return { revokedCount: data.revokedCount ?? 0 };
+  } catch (error) {
+    if (error instanceof BackendRequestError) return { error: error.message };
+    return { error: 'Could not reach the server. Please try again.' };
+  }
+}
+
+export type DataSubjectRequestType = 'erasure' | 'withdraw_consent';
+
+/** Submit a password-verified data erasure or consent-withdrawal request. */
+export async function submitDataSubjectRequest(input: {
+  password: string;
+  requestType: DataSubjectRequestType;
+  reason?: string;
+  anonymizeProfile?: boolean;
+}): Promise<{ requestId?: string; error?: string }> {
+  if (!input.password) return { error: 'Enter your current password to confirm this request.' };
+
+  if ((import.meta.env.VITE_FORCE_LOCAL_AUTH as string | undefined) === '1') {
+    if (!(await checkLocalPassword(input.password))) return { error: 'Current password is incorrect.' };
+    return { requestId: `local_${Date.now()}` };
+  }
+
+  try {
+    const data = await backendFetch<{
+      ok: boolean;
+      request?: { id: string };
+      user?: ServerUserPayload;
+    }>('/api/auth/erasure-request', {
+      method: 'POST',
+      body: JSON.stringify({
+        password: input.password,
+        requestType: input.requestType,
+        reason: input.reason?.trim() || undefined,
+        anonymizeProfile: input.anonymizeProfile === true,
+      }),
+    });
+    if (data.user?.id) {
+      applyOnlineSession(data.user.id, profileInfoFromServerUser(data.user));
+    }
+    return { requestId: data.request?.id };
+  } catch (error) {
+    if (error instanceof BackendRequestError) return { error: error.message };
+    return { error: 'Could not submit your request. Please try again.' };
   }
 }
 
@@ -422,7 +547,7 @@ export async function updateUsername(newUsername: string): Promise<string | null
     if (findLocalProfile(name)) return 'That username is already taken.';
     setLocalUser(name);
     recordLocalProfile(name, cachedUser?.displayName ?? getStoredDisplayName(), cachedUser?.avatar ?? getStoredAvatar(), current);
-    cachedUser = { id: `local:${name}`, username: name, displayName: cachedUser?.displayName ?? getStoredDisplayName(), avatar: cachedUser?.avatar ?? getStoredAvatar(), role: cachedUser?.role ?? 'user', isDisabled: cachedUser?.isDisabled ?? false };
+    cachedUser = { id: `local:${name}`, username: name, displayName: cachedUser?.displayName ?? getStoredDisplayName(), avatar: cachedUser?.avatar ?? getStoredAvatar(), role: cachedUser?.role ?? 'user', isDisabled: cachedUser?.isDisabled ?? false, privacyConsentAt: cachedUser?.privacyConsentAt ?? null };
     notify();
     return null;
   }

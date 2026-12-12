@@ -243,14 +243,16 @@ src/games/echo-voyager/
 ├── EchoVoyager.css                 # Scoped `.ev-*` plain CSS (responsive desktop + <= 640px mobile)
 ├── data/
 │   ├── phrases.ts                  # Kho câu Shadowing & Tongue Twisters theo cấp A2/B1/B2/C1 + IPA + stress map
-│   ├── dialogues.ts                # 6 bộ kịch bản đời thực × 4 tập (nhánh Guided & Freestyle keywords)
+│   ├── dialogues.ts                # 6 bộ kịch bản đời thực × 5 tập (nhánh Guided & Freestyle keywords)
+│   ├── dialogues-extra.ts          # Tập bổ sung cho từng bộ kịch bản (gộp vào dialogues.ts)
+│   ├── sampleAudio.ts              # Chỉ mục audio mẫu đã thu sẵn theo giọng US/UK/AU (khoá = câu đã chuẩn hoá)
 │   ├── speedPrompts.ts             # Bộ thẻ phản xạ nhanh 60s (Quick Answer, Opposite, Finish Sentence)
 │   └── cities.ts                   # 8 tần số thành phố, giọng đọc ưu tiên, vật phẩm trang trí Sky Lounge
 ├── engine/
 │   ├── types.ts                    # Strict TS types cho SpeechResult, WordMatch, VaultEntry, LoungeState
 │   ├── speechCapture.ts            # Wrapper Web Speech API + Web Audio prosody analyser + MediaRecorder RAM clip
 │   ├── scoring.ts                  # Word alignment + Soundex/Levenshtein fuzzy match + Fluency/Pace/Stress 4-axis
-│   ├── tts.ts                      # Wrapper speechSynthesis chọn giọng en-US/en-GB/en-AU + chỉnh tốc độ 0.75x–1.15x
+│   ├── tts.ts                      # Phát audio mẫu neural, fallback speechSynthesis chọn giọng en-US/en-GB/en-AU, chia câu dài + chỉnh tốc độ 0.55x–1.4x
 │   ├── lounge.ts                   # Kinh tế Resonance/Signal, mở khóa thành phố, Daily Warmup seed, Echo Vault
 │   └── duelEngine.ts               # Đồng bộ 1v1 Echo Duel & Co-op Roleplay qua src/lib/multiplayer.ts + voice.ts
 ├── renderer/

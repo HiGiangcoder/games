@@ -34,3 +34,15 @@ Legacy / optional arcade loops:
 
 Users can switch tracks or enable **Shuffle** anytime in **Settings → Game Sound**
 (saved under `orz-games:settings:audio`).
+
+## Echo Voyager model voice (`echo-voyager/voice/`)
+
+489 short narrated clips (Ogg Opus, mono 24 kHz) for the native-model lines of
+Echo Voyager: every shadowing phrase, tongue twister, speed-reflex target and
+dialogue NPC turn, in **US / UK / AU** voices. Filenames are content hashes;
+the mapping lives in `src/games/echo-voyager/data/sampleAudio.ts`.
+
+These are excluded from the CC0 statement above: they are generated speech from
+neural TTS voices, produced for this project. To swap in human recordings later,
+keep the same filenames and re-encode to Ogg Opus mono. Lines without a clip
+fall back automatically to the browser `speechSynthesis` voice.

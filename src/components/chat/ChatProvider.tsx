@@ -27,6 +27,7 @@ import {
   deliverGroupMessage,
   deliverGroupSync,
   encodeAttachmentMessage,
+  encodeGameInviteMessage,
   formatChatPreview,
   getHiddenPeers,
   getReadMap,
@@ -55,6 +56,7 @@ import {
   uploadChatAttachment,
   upsertSavedGroup,
   verifyExistingUser,
+  type ChatGameInvite,
   type ChatGroup,
   type ChatMessage,
   type ChatPeer,
@@ -163,6 +165,10 @@ interface ChatContextValue {
     caption?: string,
     onProgress?: (percent: number) => void,
   ) => Promise<string | null>;
+  sendGameInvite: (
+    targetUsername: string,
+    invite: ChatGameInvite,
+  ) => Promise<{ peer?: ChatPeer; error?: string }>;
   markRead: (key: string) => void;
   voiceSettings: VoiceSettings;
   toggleLocalMicFor: (key: string) => Promise<string | null>;
@@ -1446,6 +1452,51 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [conversations, me, openChats, sendMessage],
   );
 
+  const sendGameInvite = useCallback(
+    async (
+      targetUsername: string,
+      invite: ChatGameInvite,
+    ): Promise<{ peer?: ChatPeer; error?: string }> => {
+      if (!me) return { error: 'Sign in to send a game invite through chat.' };
+      const cleaned = normalizeChatUsername(targetUsername);
+      if (!isChattableName(cleaned)) return { error: 'Enter a valid friend username.' };
+      if (cleaned.toLowerCase() === me.toLowerCase()) {
+        return { error: 'You cannot invite yourself.' };
+      }
+
+      const verified = await verifyExistingUser(cleaned);
+      if (!verified) {
+        return { error: `User "@${cleaned}" does not exist.` };
+      }
+
+      const senderId = meId ?? (isOnlineEnabled ? await resolveUserId() : null);
+      if (senderId && !meId) setMeId(senderId);
+
+      const encoded = encodeGameInviteMessage(invite);
+      const result = await sendChatMessage(verified, encoded, me, senderId);
+      if (result.error) return { error: result.error };
+
+      const sent = result.message;
+      if (sent) {
+        const key = verified.username.toLowerCase();
+        setHiddenPeers(unhideChatPeer(me, key));
+        setSavedPeers(
+          saveChatPeer(me, {
+            username: verified.username,
+            userId: sent.toUserId ?? verified.userId,
+            displayName: verified.displayName,
+            avatar: verified.avatar,
+          }),
+        );
+        setMessages((prev) =>
+          prev.some((item) => item.id === sent.id) ? prev : [...prev, sent].sort(byCreatedAt),
+        );
+      }
+      return { peer: verified };
+    },
+    [me, meId],
+  );
+
   const switchVoiceFocusTo = useCallback(
     (key: string) => {
       if (!isLocalSpeakerEnabled(voiceSettingsRef.current, key)) {
@@ -1778,6 +1829,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       totalUnread,
       sendMessage,
       sendAttachment,
+      sendGameInvite,
       markRead,
       voiceSettings,
       toggleLocalMicFor,
@@ -1820,6 +1872,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       totalUnread,
       sendMessage,
       sendAttachment,
+      sendGameInvite,
       markRead,
       voiceSettings,
       toggleLocalMicFor,

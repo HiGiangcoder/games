@@ -11,20 +11,29 @@ import {
   type PointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { AuthModal } from '@/components/AuthModal';
 import { UserAvatar } from '@/components/UserAvatar';
+import { getGameById } from '@/games/registry';
+import { playSfx } from '@/lib/audioAssets';
 import {
   CHAT_ATTACHMENT_MAX_BYTES,
+  REPORT_REASON_OPTIONS,
   chatAttachmentUrl,
   formatFileSize,
   isSafeInlineImageMime,
   normalizeChatUsername,
   parseChatContent,
+  parseGameInviteMessage,
+  reportChatContent,
   searchChatPeers,
   verifyExistingUser,
   type ChatAttachment,
+  type ChatGameInvite,
   type ChatPeer,
+  type ReportReason,
 } from '@/lib/chat';
+import { joinMatch, updateInvite } from '@/lib/multiplayer';
 import {
   CHAT_STICKERS,
   EMOJI_CATEGORIES,
@@ -747,6 +756,7 @@ function ChatWindow({
     me,
     online,
     canChat,
+    setPanelOpen,
     messagesFor,
     sendMessage,
     sendAttachment,
@@ -773,7 +783,9 @@ function ChatWindow({
     unlockVoiceFor,
     avatarForUsername,
   } = useChat();
+  const navigate = useNavigate();
   const [draft, setDraft] = useState('');
+  const [joiningInviteId, setJoiningInviteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
@@ -798,6 +810,10 @@ function ChatWindow({
   const [newMember, setNewMember] = useState('');
   const [memberError, setMemberError] = useState<string | null>(null);
   const [addingMember, setAddingMember] = useState(false);
+  const [reportTarget, setReportTarget] = useState<{ messageId: string; fromUsername: string } | null>(null);
+  const [reportReason, setReportReason] = useState<ReportReason>('prohibited_content');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -985,6 +1001,59 @@ function ChatWindow({
       el.focus();
       el.setSelectionRange(pos, pos);
     });
+  };
+
+  const handleSubmitReport = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!reportTarget || reportBusy) return;
+    setReportBusy(true);
+    setStatus(null);
+    const result = await reportChatContent({
+      messageId: reportTarget.messageId,
+      targetUsername: reportTarget.fromUsername,
+      reason: reportReason,
+      details: reportDetails,
+    });
+    setReportBusy(false);
+    if (!result.ok) {
+      setStatus(result.error ?? 'Could not submit report.');
+      return;
+    }
+    setReportTarget(null);
+    setReportDetails('');
+    setStatus(`Report submitted against @${reportTarget.fromUsername}. Thank you for keeping ORZ Games safe.`);
+    playSfx('confirmation');
+  };
+
+  const handleJoinGameInvite = async (
+    messageId: string,
+    invite: ChatGameInvite,
+    isMine: boolean,
+  ) => {
+    if (joiningInviteId) return;
+    setJoiningInviteId(messageId);
+    try {
+      playSfx('confirmation');
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => undefined);
+      }
+      if (!isMine && invite.matchId) {
+        await joinMatch(invite.matchId, me ?? 'unknown').catch(() => null);
+      }
+      if (invite.inviteId) {
+        void updateInvite(invite.inviteId, {
+          status: 'accepted',
+          readAt: new Date().toISOString(),
+        }).catch(() => undefined);
+      }
+      if (isCompactViewport()) {
+        setPanelOpen(false);
+        toggleChat(chat.key);
+      }
+      navigate(`/play/${encodeURIComponent(invite.gameId)}?match=${encodeURIComponent(invite.matchId)}&mode=online`);
+    } finally {
+      setJoiningInviteId(null);
+    }
   };
 
   const handleSendSticker = async (stickerId: string) => {
@@ -1886,6 +1955,56 @@ function ChatWindow({
                 list.map((message) => {
                   const mine =
                     me != null && message.fromUsername.toLowerCase() === me.toLowerCase();
+                  const gameInvite = parseGameInviteMessage(message.body);
+                  if (gameInvite) {
+                    const gameMeta = getGameById(gameInvite.gameId);
+                    const gameTitle = gameMeta?.title ?? gameInvite.gameTitle ?? gameInvite.gameId;
+                    const gameIcon = gameMeta?.icon ?? '🎮';
+                    const gameAccent = gameMeta?.accentColor ?? '#7dd3fc';
+                    const isJoining = joiningInviteId === message.id;
+                    return (
+                      <div
+                        key={message.id}
+                        className={`chat-bubble chat-bubble-invite ${mine ? 'chat-bubble-mine' : ''}`}
+                        style={{ '--inv-accent': gameAccent } as CSSProperties}
+                      >
+                        {isGroup && !mine && (
+                          <span className="chat-bubble-sender">@{message.fromUsername}</span>
+                        )}
+                        <button
+                          type="button"
+                          className="chat-invite-card"
+                          disabled={isJoining}
+                          onClick={() => void handleJoinGameInvite(message.id, gameInvite, mine)}
+                          title={`Click to enter ${gameTitle} match directly`}
+                        >
+                          <span className="chat-invite-head">
+                            <span className="chat-invite-icon" aria-hidden="true">
+                              {gameIcon}
+                            </span>
+                            <span className="chat-invite-info">
+                              <span className="chat-invite-kicker">⚔️ 1v1 Game Invite</span>
+                              <strong className="chat-invite-title">{gameTitle}</strong>
+                              <span className="chat-invite-sub">
+                                {mine
+                                  ? 'You sent a match invite'
+                                  : `@${message.fromUsername} invited you to play`}
+                              </span>
+                            </span>
+                          </span>
+                          <span className="chat-invite-cta">
+                            {isJoining
+                              ? 'Joining match…'
+                              : mine
+                                ? '↩ Open Match'
+                                : '▶ Join & Play'}
+                          </span>
+                        </button>
+                        <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
+                      </div>
+                    );
+                  }
+
                   const sticker = parseStickerMessage(message.body);
                   if (sticker) {
                     return (
@@ -1906,7 +2025,24 @@ function ChatWindow({
                           </span>
                           <span className="chat-sticker-label">{sticker.label}</span>
                         </div>
-                        <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
+                        <span className="chat-bubble-foot">
+                          <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
+                          {!mine && online && canChat && (
+                            <button
+                              type="button"
+                              className="chat-report-btn"
+                              title={`Report message from @${message.fromUsername}`}
+                              aria-label={`Report message from @${message.fromUsername}`}
+                              onClick={() => {
+                                setReportTarget({ messageId: message.id, fromUsername: message.fromUsername });
+                                setReportReason('prohibited_content');
+                                setReportDetails('');
+                              }}
+                            >
+                              ⚑
+                            </button>
+                          )}
+                        </span>
                       </div>
                     );
                   }
@@ -1969,12 +2105,73 @@ function ChatWindow({
                           {text}
                         </p>
                       )}
-                      <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
+                      <span className="chat-bubble-foot">
+                        <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
+                        {!mine && online && canChat && (
+                          <button
+                            type="button"
+                            className="chat-report-btn"
+                            title={`Report message from @${message.fromUsername}`}
+                            aria-label={`Report message from @${message.fromUsername}`}
+                            onClick={() => {
+                              setReportTarget({ messageId: message.id, fromUsername: message.fromUsername });
+                              setReportReason('prohibited_content');
+                              setReportDetails('');
+                            }}
+                          >
+                            ⚑
+                          </button>
+                        )}
+                      </span>
                     </div>
                   );
                 })
               )}
             </div>
+
+            {reportTarget && (
+              <form className="chat-report-bar" onSubmit={(e) => void handleSubmitReport(e)}>
+                <div className="chat-report-head">
+                  <strong>⚑ Report @{reportTarget.fromUsername}</strong>
+                  <button
+                    type="button"
+                    className="chat-pending-remove"
+                    aria-label="Cancel report"
+                    onClick={() => setReportTarget(null)}
+                  >
+                    ✕
+                  </button>
+                </div>
+                <select
+                  className="chat-report-select"
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value as ReportReason)}
+                  aria-label="Report reason"
+                >
+                  {REPORT_REASON_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  className="chat-report-input"
+                  value={reportDetails}
+                  onChange={(e) => setReportDetails(e.target.value)}
+                  maxLength={300}
+                  placeholder="Optional details for moderators…"
+                />
+                <div className="chat-report-actions">
+                  <button type="submit" className="btn btn-primary" disabled={reportBusy}>
+                    {reportBusy ? 'Sending…' : 'Submit report'}
+                  </button>
+                  <button type="button" className="btn" onClick={() => setReportTarget(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
 
             {dragActive && (
               <div className="chat-drop-overlay" aria-hidden="true">

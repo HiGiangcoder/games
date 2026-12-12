@@ -1,34 +1,51 @@
 import { createServer } from 'node:http';
 import { createReadStream, mkdirSync } from 'node:fs';
-import { appendFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   openDatabase,
   publicUser,
   mapChatMessage,
   mapChatAttachment,
+  mapContentReport,
+  mapDataRequest,
   mapMatch,
   mapInvite,
   normalizeTimestamp,
-  safeJson,
   nowIso,
   uid,
+  ENCRYPTED_BODY_PLACEHOLDER,
+  messageAad,
+  attachmentAad,
+  reportAad,
+  extractAttachmentId,
 } from './db.mjs';
+import {
+  encryptMessageText,
+  encryptReportSnapshot,
+  encryptAttachmentFile,
+  decryptAttachmentFile,
+  getCryptoStatus,
+} from './crypto.mjs';
 import {
   normalizeUsername,
   validateUsername,
-  registerOrLogin,
+  validatePassword,
+  registerUser,
+  loginUser,
   createSession,
   destroySession,
+  revokeOtherSessions,
+  revokeAllUserSessions,
+  pruneExpiredSessions,
   sessionCookie,
   clearCookie,
-  parseCookies,
+  getSessionToken,
   getSessionUser,
   findUserById,
   findUserByUsername,
   verifyPassword,
   hashPassword,
-  SESSION_COOKIE,
   httpError,
 } from './auth.mjs';
 import { RealtimeHub } from './realtime.mjs';
@@ -37,13 +54,15 @@ const PORT = Number(process.env.PORT || 4000);
 const HOST = process.env.HOST || '0.0.0.0';
 const DATABASE_PATH = process.env.DATABASE_PATH || '/data/orz-games.sqlite';
 const UPLOADS_DIR =
-  DATABASE_PATH === ':memory:' ? '/tmp/orz-games-uploads' : join(dirname(DATABASE_PATH), 'uploads');
+  process.env.UPLOADS_DIR ||
+  (DATABASE_PATH === ':memory:' ? '/tmp/orz-games-uploads' : join(dirname(DATABASE_PATH), 'uploads'));
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB per attachment
 const UPLOAD_CHUNK_BYTES = 512 * 1024; // 512 KB chunks stay well under stock Nginx 1m limit
 const MAX_UPLOAD_CHUNK_BYTES = 700 * 1024;
 const PENDING_UPLOAD_TTL_MS = 10 * 60 * 1000;
 const ATTACHMENT_ID_RE = /^att_[a-z0-9]{6,40}$/i;
+const SAFE_ROOM_ID_RE = /^[a-z0-9_-]{3,80}$/i;
 const SAFE_INLINE_IMAGE_MIMES = new Set([
   'image/png',
   'image/jpeg',
@@ -51,6 +70,22 @@ const SAFE_INLINE_IMAGE_MIMES = new Set([
   'image/gif',
   'image/avif',
 ]);
+const ALLOWED_REPORT_REASONS = new Set([
+  'prohibited_content',
+  'harassment',
+  'scam_spam',
+  'impersonation',
+  'other',
+]);
+const RATE_LIMIT_AUTH_IP_MAX = Number(process.env.RATE_LIMIT_AUTH_IP_MAX || 40);
+const RATE_LIMIT_AUTH_FAIL_MAX = Number(process.env.RATE_LIMIT_AUTH_FAIL_MAX || 10);
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'geolocation=(), payment=(), usb=()',
+};
 
 mkdirSync(UPLOADS_DIR, { recursive: true });
 
@@ -58,13 +93,81 @@ const db = openDatabase(DATABASE_PATH);
 const hub = new RealtimeHub();
 const presenceByTab = new Map();
 const pendingUploads = new Map();
+const rateLimitBuckets = new Map();
 
-function sendJson(res, status, body) {
+function getClientIp(req) {
+  const cfIp = req?.headers?.['cf-connecting-ip'];
+  const realIp = req?.headers?.['x-real-ip'];
+  const forwarded = req?.headers?.['x-forwarded-for'];
+  const raw =
+    (typeof cfIp === 'string' && cfIp.trim()) ||
+    (typeof realIp === 'string' && realIp.trim()) ||
+    (typeof forwarded === 'string' && forwarded.split(',')[0].trim()) ||
+    req?.socket?.remoteAddress ||
+    '';
+  const cleaned = String(raw).replace(/^::ffff:/, '').trim().slice(0, 64);
+  return cleaned || null;
+}
+
+/**
+ * In-memory sliding-window rate limiter.
+ * Returns { allowed, retryAfterSeconds, count }.
+ */
+function consumeRateLimit(key, maxRequests, windowMs, { peekOnly = false } = {}) {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  let timestamps = rateLimitBuckets.get(key);
+  if (!timestamps) {
+    timestamps = [];
+    rateLimitBuckets.set(key, timestamps);
+  }
+  while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+    timestamps.shift();
+  }
+  if (timestamps.length >= maxRequests) {
+    const oldest = timestamps[0] ?? now;
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    return { allowed: false, retryAfterSeconds, count: timestamps.length };
+  }
+  if (!peekOnly) {
+    timestamps.push(now);
+  }
+  return { allowed: true, retryAfterSeconds: 0, count: timestamps.length };
+}
+
+function clearRateLimit(key) {
+  rateLimitBuckets.delete(key);
+}
+
+function cleanupRateLimits() {
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  for (const [key, timestamps] of rateLimitBuckets.entries()) {
+    while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+      timestamps.shift();
+    }
+    if (timestamps.length === 0) rateLimitBuckets.delete(key);
+  }
+}
+
+function enforceRateLimit(key, maxRequests, windowMs, message) {
+  const check = consumeRateLimit(key, maxRequests, windowMs);
+  if (!check.allowed) {
+    throw httpError(
+      429,
+      message || `Too many requests. Please try again in ${check.retryAfterSeconds}s.`,
+      { retryAfter: check.retryAfterSeconds },
+    );
+  }
+}
+
+function sendJson(res, status, body, extraHeaders = {}) {
   const text = JSON.stringify(body);
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(text),
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(text);
 }
@@ -73,7 +176,11 @@ function sendError(res, error) {
   const status = Number(error?.status || 500);
   const message = status >= 500 ? 'Internal server error.' : String(error?.message || 'Request failed.');
   if (status >= 500) console.error(error);
-  sendJson(res, status, { error: message });
+  const extraHeaders =
+    status === 429 && Number.isFinite(Number(error?.retryAfter))
+      ? { 'Retry-After': String(Math.max(1, Math.round(Number(error.retryAfter)))) }
+      : {};
+  sendJson(res, status, { error: message }, extraHeaders);
 }
 
 async function readJson(req) {
@@ -87,7 +194,8 @@ async function readJson(req) {
   if (chunks.length === 0) return {};
   const text = Buffer.concat(chunks).toString('utf8');
   try {
-    return JSON.parse(text);
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
     throw httpError(400, 'Request body must be valid JSON.');
   }
@@ -131,6 +239,22 @@ function asciiFallbackFilename(name) {
   return ascii || 'file';
 }
 
+function sanitizeAvatarValue(raw) {
+  if (raw === null || raw === '') return null;
+  if (typeof raw !== 'string') throw httpError(400, 'Invalid avatar value.');
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 260_000) throw httpError(413, 'Avatar image is too large.');
+  if (trimmed.startsWith('preset:')) {
+    if (!/^preset:[a-z0-9_-]{1,32}$/i.test(trimmed)) throw httpError(400, 'Invalid avatar preset.');
+    return trimmed;
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,[a-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  throw httpError(400, 'Avatar must be a preset or a PNG/JPEG/WebP/GIF image.');
+}
+
 function cleanupPendingUploads() {
   const cutoff = Date.now() - PENDING_UPLOAD_TTL_MS;
   for (const [id, entry] of pendingUploads.entries()) {
@@ -166,7 +290,7 @@ function requireAdmin(req) {
   return user;
 }
 
-function logAccess({ user, eventType, metadata = {}, req }) {
+function logAccess({ user, usernameOverride, eventType, metadata = {}, req }) {
   try {
     db.prepare(
       `INSERT INTO access_logs (id, user_id, username, event_type, ip_address, user_agent, metadata_json)
@@ -174,10 +298,12 @@ function logAccess({ user, eventType, metadata = {}, req }) {
     ).run(
       uid('log'),
       user?.id ?? null,
-      user?.username ?? null,
-      eventType,
-      req?.socket?.remoteAddress ?? null,
-      req?.headers?.['user-agent'] ?? null,
+      user?.username ?? usernameOverride ?? null,
+      String(eventType || 'unknown').slice(0, 80),
+      getClientIp(req),
+      typeof req?.headers?.['user-agent'] === 'string'
+        ? req.headers['user-agent'].slice(0, 300)
+        : null,
       JSON.stringify(metadata),
     );
   } catch {
@@ -229,8 +355,143 @@ function presenceSnapshot() {
   };
 }
 
+/**
+ * Topic-level access control for Server-Sent Events (SSE).
+ * Default-deny allowlist so private DMs, group inboxes, invites, and voice channels
+ * cannot be subscribed to by unauthenticated clients or unrelated users.
+ */
+function canSubscribeTopic(topic, user) {
+  if (typeof topic !== 'string' || topic.length === 0 || topic.length > 200) return false;
+
+  if (topic === 'presence') return true;
+
+  if (topic.startsWith('match:')) {
+    const matchId = topic.slice('match:'.length);
+    return SAFE_ROOM_ID_RE.test(matchId);
+  }
+
+  if (topic.startsWith('echo-coop:') || topic.startsWith('echo-duel:')) {
+    const roomId = topic.slice(topic.indexOf(':') + 1);
+    return SAFE_ROOM_ID_RE.test(roomId);
+  }
+
+  // All remaining topics require an active signed-in session.
+  if (!user) return false;
+  const myId = String(user.id || '');
+  const myUserLower = normalizeUsername(user.username || '');
+
+  if (topic.startsWith('dm:')) {
+    return topic.slice('dm:'.length) === myId;
+  }
+
+  if (topic.startsWith('chat-dm:')) {
+    const target = topic.slice('chat-dm:'.length).toLowerCase();
+    return target === myId.toLowerCase() || target === myUserLower;
+  }
+
+  if (topic.startsWith('group-inbox:')) {
+    const target = normalizeUsername(topic.slice('group-inbox:'.length));
+    return target === myUserLower;
+  }
+
+  if (topic.startsWith('invites:')) {
+    const target = topic.slice('invites:'.length);
+    return target === myId || normalizeUsername(target) === myUserLower;
+  }
+
+  if (topic.startsWith('voice-ring:')) {
+    const target = normalizeUsername(topic.slice('voice-ring:'.length));
+    return target === myUserLower;
+  }
+
+  if (topic.startsWith('voice-dm:')) {
+    const rest = topic.slice('voice-dm:'.length);
+    const parts = rest.split(':');
+    if (parts.length !== 2) return false;
+    return normalizeUsername(parts[0]) === myUserLower || normalizeUsername(parts[1]) === myUserLower;
+  }
+
+  if (topic.startsWith('voice-group:')) {
+    const groupId = topic.slice('voice-group:'.length);
+    return SAFE_ROOM_ID_RE.test(groupId);
+  }
+
+  return false;
+}
+
+/**
+ * Topic-level access control for client-originated `/realtime/publish` relays.
+ * Server-authoritative topics (`presence`, `match:*`, `dm:*`, `invites:*`) cannot be spoofed.
+ */
+function canPublishTopic(topic, user) {
+  if (typeof topic !== 'string' || topic.length === 0 || topic.length > 200) {
+    return { allowed: false, status: 400, message: 'Invalid realtime topic.' };
+  }
+
+  // Guest-friendly Echo Voyager voice rooms (still validated room id).
+  if (topic.startsWith('echo-coop:') || topic.startsWith('echo-duel:')) {
+    const roomId = topic.slice(topic.indexOf(':') + 1);
+    return SAFE_ROOM_ID_RE.test(roomId)
+      ? { allowed: true }
+      : { allowed: false, status: 400, message: 'Invalid room id.' };
+  }
+
+  // Server-authoritative topics are never writable directly by clients.
+  if (
+    topic === 'presence' ||
+    topic.startsWith('match:') ||
+    topic.startsWith('dm:') ||
+    topic.startsWith('invites:')
+  ) {
+    return { allowed: false, status: 403, message: 'Clients cannot publish directly to this topic.' };
+  }
+
+  if (!user) {
+    return { allowed: false, status: 401, message: 'Sign in required to publish realtime events.' };
+  }
+
+  const myUserLower = normalizeUsername(user.username || '');
+
+  if (topic.startsWith('voice-dm:')) {
+    const rest = topic.slice('voice-dm:'.length);
+    const parts = rest.split(':');
+    if (parts.length === 2 && (normalizeUsername(parts[0]) === myUserLower || normalizeUsername(parts[1]) === myUserLower)) {
+      return { allowed: true };
+    }
+    return { allowed: false, status: 403, message: 'You are not a participant of this voice channel.' };
+  }
+
+  if (topic.startsWith('voice-group:')) {
+    const groupId = topic.slice('voice-group:'.length);
+    return SAFE_ROOM_ID_RE.test(groupId)
+      ? { allowed: true }
+      : { allowed: false, status: 400, message: 'Invalid group voice topic.' };
+  }
+
+  if (topic.startsWith('voice-ring:')) {
+    const target = normalizeUsername(topic.slice('voice-ring:'.length));
+    return target.length >= 3 && target.length <= 20
+      ? { allowed: true }
+      : { allowed: false, status: 400, message: 'Invalid voice ring target.' };
+  }
+
+  if (topic.startsWith('group-inbox:') || topic.startsWith('chat-dm:')) {
+    const target = topic.slice(topic.indexOf(':') + 1).trim();
+    return target.length > 0 && target.length <= 80
+      ? { allowed: true }
+      : { allowed: false, status: 400, message: 'Invalid chat relay topic.' };
+  }
+
+  return { allowed: false, status: 403, message: 'Publishing to this topic is not permitted.' };
+}
+
 function handleSse(req, res, topic) {
+  const user = optionalUser(req);
+  if (!canSubscribeTopic(topic, user)) {
+    throw httpError(user ? 403 : 401, user ? 'Access denied for this realtime topic.' : 'Sign in required for this realtime topic.');
+  }
   res.writeHead(200, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
@@ -240,47 +501,217 @@ function handleSse(req, res, topic) {
 }
 
 function handleMultiplexSse(req, res, topics) {
+  const user = optionalUser(req);
+  const uniqueTopics = [...new Set(topics.filter((t) => typeof t === 'string' && t.length > 0 && t.length <= 200))].slice(0, 64);
+  const allowed = uniqueTopics.filter((topic) => canSubscribeTopic(topic, user));
+  const deniedCount = uniqueTopics.length - allowed.length;
+
+  // Authenticated users must never request another user's private topics.
+  if (user && deniedCount > 0) {
+    throw httpError(403, 'One or more requested realtime topics are forbidden.');
+  }
+  // Unauthenticated requests with zero allowed topics are rejected with 401.
+  if (!user && uniqueTopics.length > 0 && allowed.length === 0) {
+    throw httpError(401, 'Sign in required for the requested realtime topic(s).');
+  }
+
   res.writeHead(200, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
   });
-  hub.subscribeMany(topics, res);
+  hub.subscribeMany(allowed, res);
 }
 
-function currentUserFromToken(req) {
-  return optionalUser(req);
+function canAccessAttachment(user, attachmentRow) {
+  if (!user || !attachmentRow) return false;
+  if (user.role === 'admin') return true;
+  if (attachmentRow.uploader_id === user.id) return true;
+  const match = db
+    .prepare(
+      `SELECT 1 FROM chat_messages
+       WHERE attachment_id = ? AND (sender_id = ? OR recipient_id = ?)
+       LIMIT 1`,
+    )
+    .get(attachmentRow.id, user.id, user.id);
+  return Boolean(match);
+}
+
+async function deleteMessageAndOrphanAttachment(row) {
+  db.prepare('DELETE FROM chat_messages WHERE id = ?').run(row.id);
+  if (row.attachment_id) {
+    const remaining = db
+      .prepare('SELECT 1 FROM chat_messages WHERE attachment_id = ? LIMIT 1')
+      .get(row.attachment_id);
+    if (!remaining) {
+      db.prepare('DELETE FROM chat_attachments WHERE id = ?').run(row.attachment_id);
+      await unlink(join(UPLOADS_DIR, row.attachment_id)).catch(() => undefined);
+    }
+  }
+  if (row.recipient_id) hub.publish(`dm:${row.recipient_id}`, 'dm-delete', { id: row.id });
+  if (row.sender_id) hub.publish(`dm:${row.sender_id}`, 'dm-delete', { id: row.id });
 }
 
 async function handleAuth(req, res, pathname, method) {
-  if (pathname === '/api/auth/register' || pathname === '/api/auth/login') {
+  if (pathname === '/api/auth/register') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const ip = getClientIp(req) || 'unknown';
+    enforceRateLimit(
+      `auth-ip:${ip}`,
+      RATE_LIMIT_AUTH_IP_MAX,
+      5 * 60 * 1000,
+      'Too many authentication requests. Please wait a few minutes and try again.',
+    );
     const body = await readJson(req);
-    const user = registerOrLogin(db, body.username, body.password, {
+    const avatar = body.avatar !== undefined ? sanitizeAvatarValue(body.avatar) : null;
+    const user = registerUser(db, body.username, body.password, {
       displayName: body.displayName,
-      avatar: body.avatar,
+      avatar,
+      privacyConsent: body.privacyConsent === true,
     });
     const token = createSession(db, user.id);
+    logAccess({ user, eventType: 'auth_register', req });
+    logAccess({
+      user,
+      eventType: 'auth_consent',
+      req,
+      metadata: { policyVersion: '2026-vn-pdpl', consentedAt: user.privacy_consent_at },
+    });
+    res.setHeader('Set-Cookie', sessionCookie(token, req));
+    sendJson(res, 201, { user: profileRowToClient(user) });
+    return true;
+  }
+
+  if (pathname === '/api/auth/login') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const ip = getClientIp(req) || 'unknown';
+    enforceRateLimit(
+      `auth-ip:${ip}`,
+      RATE_LIMIT_AUTH_IP_MAX,
+      5 * 60 * 1000,
+      'Too many authentication requests. Please wait a few minutes and try again.',
+    );
+    const body = await readJson(req);
+    const attemptedUser = normalizeUsername(body.username || '');
+    const failKey = `auth-fail:${ip}:${attemptedUser || '_'}`;
+    const failStatus = consumeRateLimit(failKey, RATE_LIMIT_AUTH_FAIL_MAX, 5 * 60 * 1000, {
+      peekOnly: true,
+    });
+    if (!failStatus.allowed) {
+      logAccess({
+        usernameOverride: attemptedUser || null,
+        eventType: 'rate_limit_blocked',
+        req,
+        metadata: { scope: 'auth_login' },
+      });
+      throw httpError(
+        429,
+        `Too many failed sign-in attempts. Try again in ${failStatus.retryAfterSeconds}s.`,
+        { retryAfter: failStatus.retryAfterSeconds },
+      );
+    }
+
+    let user;
+    try {
+      user = loginUser(db, body.username, body.password);
+    } catch (err) {
+      if (err?.status === 401) {
+        consumeRateLimit(failKey, RATE_LIMIT_AUTH_FAIL_MAX, 5 * 60 * 1000);
+        logAccess({
+          usernameOverride: attemptedUser || null,
+          eventType: 'auth_failed_login',
+          req,
+        });
+      }
+      throw err;
+    }
+
+    clearRateLimit(failKey);
+    const token = createSession(db, user.id);
     logAccess({ user, eventType: 'auth_login', req });
-    res.setHeader('Set-Cookie', sessionCookie(token));
+    res.setHeader('Set-Cookie', sessionCookie(token, req));
     sendJson(res, 200, { user: profileRowToClient(user) });
     return true;
   }
 
   if (pathname === '/api/auth/logout') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
-    destroySession(db, parseCookies(req)[SESSION_COOKIE]);
-    res.setHeader('Set-Cookie', clearCookie());
+    const user = optionalUser(req);
+    destroySession(db, getSessionToken(req));
+    if (user) logAccess({ user, eventType: 'auth_logout', req });
+    res.setHeader('Set-Cookie', clearCookie(req));
     sendJson(res, 200, { ok: true });
     return true;
   }
 
   if (pathname === '/api/auth/me') {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
-    const user = getSessionUser(db, req);
-    if (!user) throw httpError(401, 'Not signed in.');
+    const user = requireUser(req);
     sendJson(res, 200, { user: profileRowToClient(user) });
+    return true;
+  }
+
+  if (pathname === '/api/auth/sessions/revoke-others') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    const revokedCount = revokeOtherSessions(db, user.id, getSessionToken(req));
+    logAccess({ user, eventType: 'sessions_revoked', req, metadata: { revokedCount } });
+    sendJson(res, 200, { ok: true, revokedCount });
+    return true;
+  }
+
+  if (pathname === '/api/auth/erasure-request') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    enforceRateLimit(
+      `erasure:${user.id}`,
+      5,
+      60 * 60 * 1000,
+      'Too many data requests in a short time. Please try again later.',
+    );
+    const body = await readJson(req);
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!verifyPassword(password, user.password_salt, user.password_hash)) {
+      throw httpError(401, 'Current password is incorrect.');
+    }
+    const requestType = body.requestType === 'withdraw_consent' ? 'withdraw_consent' : 'erasure';
+    const reason =
+      typeof body.reason === 'string' && body.reason.trim()
+        ? body.reason.trim().slice(0, 400)
+        : null;
+    const anonymizeProfile = body.anonymizeProfile === true;
+
+    const reqId = uid('dreq');
+    const createdAt = nowIso();
+    db.prepare(
+      `INSERT INTO data_requests (id, user_id, username, request_type, reason, status, anonymized_profile, created_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
+    ).run(reqId, user.id, user.username, requestType, reason, anonymizeProfile ? 1 : 0, createdAt);
+
+    if (anonymizeProfile) {
+      db.prepare('UPDATE users SET display_name = NULL, avatar_url = NULL, updated_at = ? WHERE id = ?').run(
+        createdAt,
+        user.id,
+      );
+      revokeOtherSessions(db, user.id, getSessionToken(req));
+    }
+
+    logAccess({
+      user,
+      eventType: requestType === 'withdraw_consent' ? 'consent_withdrawn' : 'data_erasure_requested',
+      req,
+      metadata: { requestId: reqId, requestType, anonymizedProfile: anonymizeProfile },
+    });
+
+    const savedReq = db.prepare('SELECT * FROM data_requests WHERE id = ?').get(reqId);
+    const freshUser = findUserById(db, user.id);
+    sendJson(res, 201, {
+      ok: true,
+      request: mapDataRequest(savedReq),
+      user: profileRowToClient(freshUser),
+    });
     return true;
   }
 
@@ -290,15 +721,18 @@ async function handleAuth(req, res, pathname, method) {
     const body = await readJson(req);
     const updates = [];
     const values = [];
+    let passwordChanged = false;
+
     if (typeof body.displayName === 'string') {
       const displayName = body.displayName.trim();
       if (displayName.length > 32) throw httpError(400, 'Display name must be 32 characters or less.');
       updates.push('display_name = ?');
       values.push(displayName || null);
     }
-    if (typeof body.avatar === 'string' || body.avatar === null) {
+    if (body.avatar !== undefined) {
+      const safeAvatar = sanitizeAvatarValue(body.avatar);
       updates.push('avatar_url = ?');
-      values.push(typeof body.avatar === 'string' && body.avatar.trim() ? body.avatar.trim() : null);
+      values.push(safeAvatar);
     }
     if (typeof body.username === 'string') {
       const nextUsername = normalizeUsername(body.username);
@@ -313,15 +747,27 @@ async function handleAuth(req, res, pathname, method) {
       if (!verifyPassword(body.currentPassword, user.password_salt, user.password_hash)) {
         throw httpError(401, 'Current password is incorrect.');
       }
-      if (body.newPassword.length < 6) throw httpError(400, 'New password must be at least 6 characters.');
+      const pwErr = validatePassword(body.newPassword, { minLength: 6 });
+      if (pwErr) throw httpError(400, pwErr);
       const { salt, hash } = hashPassword(body.newPassword);
       updates.push('password_salt = ?', 'password_hash = ?');
       values.push(salt, hash);
-      logAccess({ user, eventType: 'password_changed', req });
+      passwordChanged = true;
     }
     if (updates.length === 0) throw httpError(400, 'Nothing to update.');
     values.push(nowIso(), user.id);
     db.prepare(`UPDATE users SET ${updates.join(', ')}, updated_at = ? WHERE id = ?`).run(...values);
+
+    if (passwordChanged) {
+      const revokedCount = revokeOtherSessions(db, user.id, getSessionToken(req));
+      logAccess({
+        user,
+        eventType: 'password_changed',
+        req,
+        metadata: { revokedOtherSessions: revokedCount },
+      });
+    }
+
     const fresh = findUserById(db, user.id);
     sendJson(res, 200, { user: profileRowToClient(fresh) });
     return true;
@@ -369,18 +815,6 @@ async function handleProfiles(req, res, pathname, method, url) {
   return false;
 }
 
-function fanOutChatMessage(message) {
-  if (message.toUserId) {
-    hub.publish(`dm:${message.toUserId}`, 'dm', message);
-  }
-  hub.publish(`chat-dm:${message.toUserId ?? message.toUsername}`, 'dm', message);
-  if (message.fromUserId) {
-    hub.publish(`dm:${message.fromUserId}`, 'dm', message);
-  }
-  // Group inbox fan-out for envelope messages is handled by the topic name
-  // below in the POST handler (username topics), matching the old transport.
-}
-
 async function handleChat(req, res, pathname, method, url) {
   if (pathname === '/api/chat/messages') {
     if (method === 'GET') {
@@ -399,21 +833,57 @@ async function handleChat(req, res, pathname, method, url) {
     }
     if (method === 'POST') {
       const sender = requireUser(req);
+      enforceRateLimit(
+        `chat-msg:${sender.id}`,
+        60,
+        60 * 1000,
+        'You are sending messages too quickly. Please slow down.',
+      );
       const body = await readJson(req);
       const recipientUsername = normalizeUsername(body.toUsername || '');
-      const recipient = body.toUserId ? findUserById(db, body.toUserId) : findProfileByUsername(recipientUsername);
+      const recipient = body.toUserId
+        ? findUserById(db, body.toUserId)
+        : findProfileByUsername(recipientUsername);
       if (!recipient || recipient.is_disabled === 1 || recipient.is_disabled === true) {
         throw httpError(404, 'This player no longer exists, so online chat is unavailable.');
       }
       const text = String(body.body || '').trim();
       if (!text) throw httpError(400, 'Type a message first.');
       if (text.length > 1000) throw httpError(400, 'Messages are limited to 1000 characters.');
+
       const id = uid('msg');
       const createdAt = nowIso();
+      const aad = messageAad(id, sender.id, recipient.id);
+      const encryptedBody = encryptMessageText(text, aad);
+      const attachmentId = extractAttachmentId(text);
+
       db.prepare(
-        `INSERT INTO chat_messages (id, sender_id, sender_username, recipient_id, recipient_username, body, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(id, sender.id, sender.username, recipient.id, recipient.username, text, createdAt);
+        `INSERT INTO chat_messages
+         (id, sender_id, sender_username, recipient_id, recipient_username, body, body_enc, attachment_id, retention_until, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 months'), ?)`,
+      ).run(
+        id,
+        sender.id,
+        sender.username,
+        recipient.id,
+        recipient.username,
+        ENCRYPTED_BODY_PLACEHOLDER,
+        encryptedBody,
+        attachmentId,
+        createdAt,
+      );
+
+      logAccess({
+        user: sender,
+        eventType: 'chat_message_sent',
+        req,
+        metadata: {
+          messageId: id,
+          recipientId: recipient.id,
+          hasAttachment: Boolean(attachmentId),
+        },
+      });
+
       const message = {
         id,
         fromUserId: sender.id,
@@ -423,7 +893,7 @@ async function handleChat(req, res, pathname, method, url) {
         body: text,
         createdAt,
       };
-      // DB first (source of truth), then instant fan-out to both sides.
+      // DB first (source of truth, AES-256-GCM at rest), then instant fan-out to both sides.
       hub.publish(`dm:${recipient.id}`, 'dm', message);
       hub.publish(`dm:${sender.id}`, 'dm', message);
       hub.publish(`group-inbox:${recipient.username.toLowerCase()}`, 'group-message', message);
@@ -433,22 +903,126 @@ async function handleChat(req, res, pathname, method, url) {
     throw httpError(405, 'Method not allowed.');
   }
 
+  if (pathname === '/api/chat/reports') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const reporter = requireUser(req);
+    enforceRateLimit(
+      `report:${reporter.id}`,
+      10,
+      10 * 60 * 1000,
+      'Too many reports submitted recently. Please wait before submitting another.',
+    );
+    const body = await readJson(req);
+    const reason = String(body.reason || '').trim();
+    if (!ALLOWED_REPORT_REASONS.has(reason)) {
+      throw httpError(400, 'Please select a valid report reason.');
+    }
+    const details =
+      typeof body.details === 'string' && body.details.trim()
+        ? body.details.trim().slice(0, 500)
+        : null;
+
+    const messageId = typeof body.messageId === 'string' && body.messageId.trim() ? body.messageId.trim() : null;
+    let targetUserId = null;
+    let targetUsername =
+      typeof body.targetUsername === 'string' && body.targetUsername.trim()
+        ? normalizeUsername(body.targetUsername)
+        : null;
+    let snapshotPlain = null;
+
+    if (messageId) {
+      const msgRow = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(messageId);
+      if (msgRow) {
+        const isParticipant =
+          msgRow.sender_id === reporter.id ||
+          msgRow.recipient_id === reporter.id ||
+          reporter.role === 'admin';
+        if (!isParticipant) {
+          throw httpError(403, 'You can only report messages from your own conversations.');
+        }
+        const mapped = mapChatMessage(msgRow);
+        snapshotPlain = mapped.body;
+        targetUserId = msgRow.sender_id ?? null;
+        targetUsername = msgRow.sender_username ?? targetUsername;
+      }
+    } else if (targetUsername) {
+      const target = findProfileByUsername(targetUsername);
+      if (target) targetUserId = target.id;
+    }
+
+    const reportId = uid('rep');
+    const createdAt = nowIso();
+    const snapshotEnc = snapshotPlain
+      ? encryptReportSnapshot(snapshotPlain, reportAad(reportId, reporter.id))
+      : null;
+
+    db.prepare(
+      `INSERT INTO content_reports
+       (id, reporter_id, reporter_username, message_id, target_user_id, target_username, reason, details, message_snapshot_enc, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+    ).run(
+      reportId,
+      reporter.id,
+      reporter.username,
+      messageId,
+      targetUserId,
+      targetUsername,
+      reason,
+      details,
+      snapshotEnc,
+      createdAt,
+    );
+
+    logAccess({
+      user: reporter,
+      eventType: 'content_report_created',
+      req,
+      metadata: { reportId, messageId, targetUsername, reason },
+    });
+
+    const saved = db.prepare('SELECT * FROM content_reports WHERE id = ?').get(reportId);
+    sendJson(res, 201, { report: mapContentReport(saved) });
+    return true;
+  }
+
   if (pathname === '/api/chat/export') {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
     const user = requireUser(req);
-    const rows = db
+    const msgRows = db
       .prepare(
         `SELECT * FROM chat_messages WHERE sender_id = ? OR recipient_id = ?
-         ORDER BY created_at DESC LIMIT 500`,
+         ORDER BY created_at DESC LIMIT 50000`,
       )
       .all(user.id, user.id);
-    logAccess({ user, eventType: 'data_export', req, metadata: { directMessages: rows.length } });
+    const attRows = db
+      .prepare(
+        `SELECT * FROM chat_attachments WHERE uploader_id = ?
+         ORDER BY created_at DESC LIMIT 5000`,
+      )
+      .all(user.id);
+    const reqRows = db
+      .prepare(
+        `SELECT * FROM data_requests WHERE user_id = ?
+         ORDER BY created_at DESC LIMIT 200`,
+      )
+      .all(user.id);
+
+    logAccess({
+      user,
+      eventType: 'data_export',
+      req,
+      metadata: { directMessages: msgRows.length, attachments: attRows.length },
+    });
     sendJson(res, 200, {
       exportedAt: nowIso(),
       username: user.username,
       userId: user.id,
-      directMessages: rows.map(mapChatMessage).reverse(),
+      profile: profileRowToClient(user),
+      storageSecurity: getCryptoStatus().algorithm,
+      directMessages: msgRows.map(mapChatMessage).reverse(),
       groupMessages: [],
+      attachments: attRows.map(mapChatAttachment),
+      dataRequests: reqRows.map(mapDataRequest),
     });
     return true;
   }
@@ -456,6 +1030,12 @@ async function handleChat(req, res, pathname, method, url) {
   if (pathname === '/api/chat/attachments/init') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
     const user = requireUser(req);
+    enforceRateLimit(
+      `att-init:${user.id}`,
+      20,
+      5 * 60 * 1000,
+      'Too many file uploads in a short time. Please wait a few minutes.',
+    );
     cleanupPendingUploads();
     const body = await readJson(req);
     const expectedSize = Number(body.size);
@@ -480,7 +1060,7 @@ async function handleChat(req, res, pathname, method, url) {
     const partPath = join(UPLOADS_DIR, `${id}.part`);
     const finalPath = join(UPLOADS_DIR, id);
     mkdirSync(UPLOADS_DIR, { recursive: true });
-    await writeFile(partPath, Buffer.alloc(0));
+    await writeFile(partPath, Buffer.alloc(0), { mode: 0o600 });
 
     pendingUploads.set(id, {
       id,
@@ -548,13 +1128,21 @@ async function handleChat(req, res, pathname, method, url) {
       await unlink(pending.partPath).catch(() => undefined);
       throw httpError(400, 'Incomplete file upload. Please try again.');
     }
-    await rename(pending.partPath, pending.finalPath);
+
+    // Encrypt uploaded file at rest with AES-256-GCM before storing permanently.
+    const { iv, tag } = await encryptAttachmentFile(
+      pending.partPath,
+      pending.finalPath,
+      attachmentAad(pending.id, pending.uploaderId),
+    );
+    await unlink(pending.partPath).catch(() => undefined);
     pendingUploads.delete(id);
+
     const createdAt = nowIso();
     db.prepare(
       `INSERT INTO chat_attachments
-       (id, uploader_id, uploader_username, filename, mime_type, size_bytes, width, height, storage_path, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, uploader_id, uploader_username, filename, mime_type, size_bytes, width, height, storage_path, enc_iv, enc_tag, retention_until, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 months'), ?)`,
     ).run(
       pending.id,
       pending.uploaderId,
@@ -565,13 +1153,15 @@ async function handleChat(req, res, pathname, method, url) {
       pending.width,
       pending.height,
       pending.finalPath,
+      iv,
+      tag,
       createdAt,
     );
     logAccess({
       user,
       eventType: 'chat_attachment_upload',
       req,
-      metadata: { id: pending.id, size: pending.expectedSize, mimeType: pending.mimeType },
+      metadata: { id: pending.id, size: pending.expectedSize, mimeType: pending.mimeType, encrypted: true },
     });
     const row = db.prepare('SELECT * FROM chat_attachments WHERE id = ?').get(pending.id);
     sendJson(res, 201, { attachment: mapChatAttachment(row) });
@@ -595,9 +1185,13 @@ async function handleChat(req, res, pathname, method, url) {
     }
 
     if (method === 'GET') {
-      requireUser(req);
+      const user = requireUser(req);
       const row = db.prepare('SELECT * FROM chat_attachments WHERE id = ?').get(id);
       if (!row) throw httpError(404, 'Attachment not found.');
+      if (!canAccessAttachment(user, row)) {
+        throw httpError(403, 'You do not have permission to access this attachment.');
+      }
+
       const filePath = join(UPLOADS_DIR, id);
       let fileInfo;
       try {
@@ -605,6 +1199,7 @@ async function handleChat(req, res, pathname, method, url) {
       } catch {
         throw httpError(404, 'Attachment file is missing.');
       }
+
       const forceDownload = url.searchParams.get('download') === '1';
       const isSafeInlineImage = !forceDownload && SAFE_INLINE_IMAGE_MIMES.has(row.mime_type);
       const contentType = isSafeInlineImage ? row.mime_type : 'application/octet-stream';
@@ -612,13 +1207,38 @@ async function handleChat(req, res, pathname, method, url) {
       const fallbackName = asciiFallbackFilename(row.filename);
       const encodedName = encodeURIComponent(row.filename);
 
+      if (row.enc_iv && row.enc_tag) {
+        let plaintext;
+        try {
+          plaintext = await decryptAttachmentFile(
+            filePath,
+            row.enc_iv,
+            row.enc_tag,
+            attachmentAad(row.id, row.uploader_id),
+          );
+        } catch {
+          throw httpError(500, 'Attachment could not be decrypted.');
+        }
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': contentType,
+          'Content-Length': plaintext.length,
+          'Content-Disposition': `${dispositionType}; filename="${fallbackName}"; filename*=UTF-8''${encodedName}`,
+          'Content-Security-Policy': 'sandbox',
+          'Cache-Control': 'private, max-age=300',
+        });
+        res.end(plaintext);
+        return true;
+      }
+
+      // Transparent fallback for legacy unencrypted files uploaded before encryption was enabled.
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'Content-Type': contentType,
         'Content-Length': fileInfo.size,
         'Content-Disposition': `${dispositionType}; filename="${fallbackName}"; filename*=UTF-8''${encodedName}`,
-        'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': 'sandbox',
-        'Cache-Control': 'private, max-age=31536000, immutable',
+        'Cache-Control': 'private, max-age=300',
       });
       const stream = createReadStream(filePath);
       stream.on('error', () => {
@@ -662,9 +1282,9 @@ async function handleMultiplayer(req, res, pathname, method, url) {
          VALUES (?, ?, ?, ?, NULL, NULL, 'waiting', ?, ?, NULL, ?, ?)`,
       ).run(
         id,
-        String(body.gameId || ''),
+        String(body.gameId || '').slice(0, 64),
         user?.id ?? null,
-        user?.username ?? body.hostUsername ?? 'unknown',
+        user?.username ?? String(body.hostUsername || 'unknown').slice(0, 32),
         JSON.stringify(body.state ?? {}),
         user?.id ?? null,
         now,
@@ -691,7 +1311,7 @@ async function handleMultiplayer(req, res, pathname, method, url) {
     if (method === 'POST' && action === 'join') {
       const user = optionalUser(req);
       const body = await readJson(req).catch(() => ({}));
-      const guestUsername = user?.username ?? body.guestUsername ?? 'unknown';
+      const guestUsername = user?.username ?? String(body.guestUsername || 'unknown').slice(0, 32);
       db.prepare(
         `UPDATE matches SET guest_user_id = COALESCE(?, guest_user_id), guest_username = ?, status = 'playing', updated_at = ? WHERE id = ?`,
       ).run(user?.id ?? null, guestUsername, nowIso(), matchId);
@@ -749,9 +1369,9 @@ async function handleMultiplayer(req, res, pathname, method, url) {
          VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL)`,
       ).run(
         id,
-        String(body.gameId || ''),
+        String(body.gameId || '').slice(0, 64),
         user?.id ?? null,
-        user?.username ?? body.fromUsername ?? 'unknown',
+        user?.username ?? String(body.fromUsername || 'unknown').slice(0, 32),
         toUserId,
         toUsernameRaw,
         body.kind === 'link' ? 'link' : 'username',
@@ -765,8 +1385,6 @@ async function handleMultiplayer(req, res, pathname, method, url) {
     }
     if (method === 'GET') {
       const user = optionalUser(req);
-      const usernameParam = url.searchParams.get('username');
-      const username = usernameParam ? normalizeUsername(usernameParam) : null;
       let rows;
       if (user?.id) {
         rows = db
@@ -774,15 +1392,11 @@ async function handleMultiplayer(req, res, pathname, method, url) {
             `SELECT * FROM invites WHERE to_user_id = ? OR from_user_id = ? ORDER BY created_at DESC LIMIT 50`,
           )
           .all(user.id, user.id);
-      } else if (username) {
-        rows = db
-          .prepare(
-            `SELECT * FROM invites WHERE lower(to_username) = ? OR kind = 'link' ORDER BY created_at DESC LIMIT 50`,
-          )
-          .all(username);
       } else {
+        // Guests only receive public link-based invites; private username invites require sign-in.
         rows = db.prepare(`SELECT * FROM invites WHERE kind = 'link' ORDER BY created_at DESC LIMIT 50`).all();
       }
+      void url;
       sendJson(res, 200, { invites: rows.map(mapInvite) });
       return true;
     }
@@ -816,7 +1430,13 @@ async function handleAdmin(req, res, pathname, method, url) {
     const q = normalizeUsername(url.searchParams.get('q') || '');
     let rows;
     if (q) {
-      rows = db.prepare('SELECT * FROM users WHERE username_lower LIKE ? OR lower(coalesce(display_name, \'\')) LIKE ? ORDER BY created_at DESC LIMIT 300').all(`%${escapeLike(q)}%`, `%${escapeLike(q)}%`);
+      rows = db
+        .prepare(
+          `SELECT * FROM users
+           WHERE username_lower LIKE ? ESCAPE '\\' OR lower(coalesce(display_name, '')) LIKE ? ESCAPE '\\'
+           ORDER BY created_at DESC LIMIT 300`,
+        )
+        .all(`%${escapeLike(q)}%`, `%${escapeLike(q)}%`);
     } else {
       rows = db.prepare('SELECT * FROM users ORDER BY created_at DESC LIMIT 300').all();
     }
@@ -835,18 +1455,40 @@ async function handleAdmin(req, res, pathname, method, url) {
       const updates = [];
       const values = [];
       if (typeof body.isDisabled === 'boolean') {
+        if (targetId === admin.id && body.isDisabled) {
+          throw httpError(400, 'You cannot disable your own admin account.');
+        }
         updates.push('is_disabled = ?', 'disabled_at = ?', 'disabled_reason = ?');
-        values.push(body.isDisabled ? 1 : 0, body.isDisabled ? nowIso() : null, body.isDisabled ? (body.reason || null) : null);
+        values.push(
+          body.isDisabled ? 1 : 0,
+          body.isDisabled ? nowIso() : null,
+          body.isDisabled ? (typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : null) : null,
+        );
       }
       if (body.role === 'user' || body.role === 'admin') {
-        if (targetId === admin.id && body.role !== 'admin') throw httpError(400, 'You cannot demote your own admin account.');
+        if (targetId === admin.id && body.role !== 'admin') {
+          throw httpError(400, 'You cannot demote your own admin account.');
+        }
         updates.push('role = ?');
         values.push(body.role);
       }
       if (updates.length === 0) throw httpError(400, 'Nothing to update.');
       values.push(nowIso(), targetId);
       db.prepare(`UPDATE users SET ${updates.join(', ')}, updated_at = ? WHERE id = ?`).run(...values);
-      logAccess({ user: admin, eventType: body.isDisabled === true ? 'admin_disable_user' : body.isDisabled === false ? 'admin_enable_user' : 'admin_set_role', req, metadata: { targetUserId: targetId, targetUsername: target.username } });
+      if (body.isDisabled === true) {
+        revokeAllUserSessions(db, targetId);
+      }
+      logAccess({
+        user: admin,
+        eventType:
+          body.isDisabled === true
+            ? 'admin_disable_user'
+            : body.isDisabled === false
+              ? 'admin_enable_user'
+              : 'admin_set_role',
+        req,
+        metadata: { targetUserId: targetId, targetUsername: target.username },
+      });
       const fresh = findUserById(db, targetId);
       sendJson(res, 200, { user: profileRowToClient(fresh) });
       return true;
@@ -854,7 +1496,12 @@ async function handleAdmin(req, res, pathname, method, url) {
     if (method === 'DELETE') {
       if (targetId === admin.id) throw httpError(400, 'You cannot delete your own admin profile.');
       db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
-      logAccess({ user: admin, eventType: 'admin_delete_profile', req, metadata: { targetUserId: targetId, targetUsername: target.username } });
+      logAccess({
+        user: admin,
+        eventType: 'admin_delete_profile',
+        req,
+        metadata: { targetUserId: targetId, targetUsername: target.username },
+      });
       sendJson(res, 200, { ok: true });
       return true;
     }
@@ -864,21 +1511,33 @@ async function handleAdmin(req, res, pathname, method, url) {
   if (pathname === '/api/admin/messages') {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
     requireAdmin(req);
-    const q = (url.searchParams.get('q') || '').trim();
-    let rows;
+    const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+    const rows = db
+      .prepare('SELECT * FROM chat_messages ORDER BY created_at DESC LIMIT ?')
+      .all(q ? 1500 : 200);
+    let decrypted = rows.map((row) => {
+      const mapped = mapChatMessage(row);
+      return {
+        id: mapped.id,
+        senderId: mapped.fromUserId,
+        senderUsername: mapped.fromUsername,
+        recipientId: mapped.toUserId,
+        recipientUsername: mapped.toUsername,
+        body: mapped.body,
+        createdAt: mapped.createdAt,
+      };
+    });
     if (q) {
-      const like = `%${escapeLike(q)}%`;
-      rows = db
-        .prepare(
-          `SELECT * FROM chat_messages
-           WHERE sender_username LIKE ? ESCAPE '\\' OR recipient_username LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'
-           ORDER BY created_at DESC LIMIT 200`,
+      decrypted = decrypted
+        .filter(
+          (m) =>
+            m.senderUsername.toLowerCase().includes(q) ||
+            m.recipientUsername.toLowerCase().includes(q) ||
+            m.body.toLowerCase().includes(q),
         )
-        .all(like, like, like);
-    } else {
-      rows = db.prepare('SELECT * FROM chat_messages ORDER BY created_at DESC LIMIT 200').all();
+        .slice(0, 200);
     }
-    sendJson(res, 200, { messages: rows.map(mapChatMessage) });
+    sendJson(res, 200, { messages: decrypted });
     return true;
   }
 
@@ -889,11 +1548,122 @@ async function handleAdmin(req, res, pathname, method, url) {
     const id = decodeURIComponent(messageAction[1]);
     const row = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id);
     if (!row) throw httpError(404, 'Message not found.');
-    db.prepare('DELETE FROM chat_messages WHERE id = ?').run(id);
-    logAccess({ user: admin, eventType: 'admin_delete_message', req, metadata: { messageId: id, senderUsername: row.sender_username, recipientUsername: row.recipient_username } });
-    hub.publish(`dm:${row.recipient_id}`, 'dm-delete', { id });
-    hub.publish(`dm:${row.sender_id}`, 'dm-delete', { id });
+    await deleteMessageAndOrphanAttachment(row);
+    logAccess({
+      user: admin,
+      eventType: 'admin_delete_message',
+      req,
+      metadata: {
+        messageId: id,
+        senderUsername: row.sender_username,
+        recipientUsername: row.recipient_username,
+      },
+    });
     sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  if (pathname === '/api/admin/reports') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    requireAdmin(req);
+    const rows = db
+      .prepare(
+        `SELECT * FROM content_reports
+         ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, created_at DESC
+         LIMIT 200`,
+      )
+      .all();
+    sendJson(res, 200, { reports: rows.map(mapContentReport) });
+    return true;
+  }
+
+  const reportAction = pathname.match(/^\/api\/admin\/reports\/([^/]+)$/);
+  if (reportAction) {
+    const admin = requireAdmin(req);
+    if (method !== 'PATCH') throw httpError(405, 'Method not allowed.');
+    const id = decodeURIComponent(reportAction[1]);
+    const existing = db.prepare('SELECT * FROM content_reports WHERE id = ?').get(id);
+    if (!existing) throw httpError(404, 'Report not found.');
+    const body = await readJson(req);
+    const nextStatus = body.status === 'dismissed' ? 'dismissed' : 'resolved';
+    const note =
+      typeof body.resolutionNote === 'string' && body.resolutionNote.trim()
+        ? body.resolutionNote.trim().slice(0, 300)
+        : null;
+
+    if (body.deleteMessage === true && existing.message_id) {
+      const msgRow = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(existing.message_id);
+      if (msgRow) {
+        await deleteMessageAndOrphanAttachment(msgRow);
+      }
+    }
+
+    const now = nowIso();
+    db.prepare(
+      `UPDATE content_reports
+       SET status = ?, resolution_note = ?, resolved_by = ?, resolved_at = ?
+       WHERE id = ?`,
+    ).run(nextStatus, note, admin.username, now, id);
+
+    logAccess({
+      user: admin,
+      eventType: 'admin_resolve_report',
+      req,
+      metadata: {
+        reportId: id,
+        status: nextStatus,
+        deletedMessage: body.deleteMessage === true,
+      },
+    });
+
+    const fresh = db.prepare('SELECT * FROM content_reports WHERE id = ?').get(id);
+    sendJson(res, 200, { report: mapContentReport(fresh) });
+    return true;
+  }
+
+  if (pathname === '/api/admin/data-requests') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    requireAdmin(req);
+    const rows = db
+      .prepare(
+        `SELECT * FROM data_requests
+         ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC
+         LIMIT 200`,
+      )
+      .all();
+    sendJson(res, 200, { requests: rows.map(mapDataRequest) });
+    return true;
+  }
+
+  const dataReqAction = pathname.match(/^\/api\/admin\/data-requests\/([^/]+)$/);
+  if (dataReqAction) {
+    const admin = requireAdmin(req);
+    if (method !== 'PATCH') throw httpError(405, 'Method not allowed.');
+    const id = decodeURIComponent(dataReqAction[1]);
+    const existing = db.prepare('SELECT * FROM data_requests WHERE id = ?').get(id);
+    if (!existing) throw httpError(404, 'Data request not found.');
+    const body = await readJson(req);
+    const nextStatus = body.status === 'rejected' ? 'rejected' : 'completed';
+    const note =
+      typeof body.adminNote === 'string' && body.adminNote.trim()
+        ? body.adminNote.trim().slice(0, 300)
+        : null;
+    const now = nowIso();
+    db.prepare(
+      `UPDATE data_requests
+       SET status = ?, admin_note = ?, handled_by = ?, handled_at = ?
+       WHERE id = ?`,
+    ).run(nextStatus, note, admin.username, now, id);
+
+    logAccess({
+      user: admin,
+      eventType: 'admin_handle_data_request',
+      req,
+      metadata: { requestId: id, status: nextStatus, targetUsername: existing.username },
+    });
+
+    const fresh = db.prepare('SELECT * FROM data_requests WHERE id = ?').get(id);
+    sendJson(res, 200, { request: mapDataRequest(fresh) });
     return true;
   }
 
@@ -901,7 +1671,10 @@ async function handleAdmin(req, res, pathname, method, url) {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
     requireAdmin(req);
     const rows = db
-      .prepare('SELECT id, user_id, username, event_type, created_at FROM access_logs ORDER BY created_at DESC LIMIT 100')
+      .prepare(
+        `SELECT id, user_id, username, event_type, ip_address, retention_until, created_at
+         FROM access_logs ORDER BY created_at DESC LIMIT 150`,
+      )
       .all();
     sendJson(res, 200, {
       logs: rows.map((row) => ({
@@ -909,6 +1682,8 @@ async function handleAdmin(req, res, pathname, method, url) {
         userId: row.user_id ?? null,
         username: row.username ?? null,
         eventType: row.event_type,
+        ipAddress: row.ip_address ?? null,
+        retentionUntil: row.retention_until ? normalizeTimestamp(row.retention_until) : null,
         createdAt: normalizeTimestamp(row.created_at),
       })),
     });
@@ -921,16 +1696,21 @@ async function handleAdmin(req, res, pathname, method, url) {
 async function handlePresence(req, res, pathname, method) {
   if (pathname === '/api/presence/heartbeat') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const sessionUser = optionalUser(req);
     const body = await readJson(req);
-    const tabId = String(body.tabId || uid('tab'));
+    const tabId = String(body.tabId || uid('tab')).slice(0, 80);
+    // Authoritatively bind identity to the verified session cookie so guests cannot impersonate users.
     const entry = {
       tabId,
-      username: body.username && String(body.username).toLowerCase() !== 'unknown' ? String(body.username) : null,
-      displayName: typeof body.displayName === 'string' ? body.displayName : null,
-      userId: typeof body.userId === 'string' ? body.userId : null,
-      avatar: typeof body.avatar === 'string' && body.avatar.length <= 320 ? body.avatar : null,
-      route: typeof body.route === 'string' ? body.route : '/',
-      activity: typeof body.activity === 'string' ? body.activity : 'In Hub',
+      username: sessionUser ? sessionUser.username : null,
+      displayName: sessionUser ? (sessionUser.display_name ?? null) : null,
+      userId: sessionUser ? sessionUser.id : null,
+      avatar:
+        sessionUser && typeof sessionUser.avatar_url === 'string' && sessionUser.avatar_url.length <= 320
+          ? sessionUser.avatar_url
+          : null,
+      route: typeof body.route === 'string' ? body.route.slice(0, 120) : '/',
+      activity: typeof body.activity === 'string' ? body.activity.slice(0, 80) : 'In Hub',
       updatedAt: Date.now(),
     };
     presenceByTab.set(tabId, entry);
@@ -941,7 +1721,7 @@ async function handlePresence(req, res, pathname, method) {
   if (pathname === '/api/presence/leave') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
     const body = await readJson(req).catch(() => ({}));
-    if (body.tabId) presenceByTab.delete(String(body.tabId));
+    if (body.tabId) presenceByTab.delete(String(body.tabId).slice(0, 80));
     publishPresence();
     sendJson(res, 200, presenceSnapshot());
     return true;
@@ -958,12 +1738,21 @@ async function handleRealtimePublish(req, res, pathname, method) {
   if (pathname !== '/realtime/publish') return false;
   if (method !== 'POST') throw httpError(405, 'Method not allowed.');
   const user = optionalUser(req);
+  const ip = getClientIp(req) || 'unknown';
+  enforceRateLimit(
+    `rt-pub:${user?.id ?? ip}`,
+    240,
+    60 * 1000,
+    'Realtime relay rate limit exceeded.',
+  );
   const body = await readJson(req);
   const topic = String(body.topic || '');
-  const eventName = String(body.eventName || 'message');
-  if (!topic || topic.length > 200) throw httpError(400, 'Invalid realtime topic.');
+  const eventName = String(body.eventName || 'message').slice(0, 60);
+  const check = canPublishTopic(topic, user);
+  if (!check.allowed) {
+    throw httpError(check.status || 403, check.message || 'Forbidden realtime topic.');
+  }
   hub.publish(topic, eventName, body.payload ?? null);
-  void user;
   sendJson(res, 202, { ok: true });
   return true;
 }
@@ -975,10 +1764,26 @@ async function handleAccessLogs(req, res, pathname, method) {
   const body = await readJson(req);
   const eventType = String(body.eventType || '').slice(0, 80);
   if (!eventType) throw httpError(400, 'eventType is required.');
-  logAccess({ user, eventType, req, metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {} });
+  logAccess({
+    user,
+    eventType,
+    req,
+    metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+  });
   sendJson(res, 201, { ok: true });
   return true;
 }
+
+const maintenanceTimer = setInterval(() => {
+  try {
+    pruneExpiredSessions(db);
+    cleanupPendingUploads();
+    cleanupRateLimits();
+  } catch {
+    // Periodic maintenance errors must not crash the server.
+  }
+}, 15 * 60 * 1000);
+maintenanceTimer.unref?.();
 
 const server = createServer(async (req, res) => {
   try {
@@ -987,7 +1792,7 @@ const server = createServer(async (req, res) => {
     const method = req.method || 'GET';
 
     if (pathname === '/healthz' || pathname === '/api/health') {
-      sendJson(res, 200, { ok: true, service: 'orz-api' });
+      sendJson(res, 200, { ok: true, service: 'orz-api', crypto: getCryptoStatus().algorithm });
       return;
     }
 
@@ -1031,5 +1836,8 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`orz-api listening on ${HOST}:${PORT} (db=${DATABASE_PATH})`);
+  const cryptoInfo = getCryptoStatus();
+  console.log(
+    `orz-api listening on ${HOST}:${PORT} (db=${DATABASE_PATH}, encryption=${cryptoInfo.algorithm}:${cryptoInfo.keySource})`,
+  );
 });

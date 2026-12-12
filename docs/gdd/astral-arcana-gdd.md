@@ -32,7 +32,7 @@ Mỗi lần vào game, người chơi rút và xoay những lá bài Tarot ánh 
 
 ### 1.2. Bốn Trụ Cột Cốt Lõi (4 Design Pillars)
 1. **Tương Tác Tarot Giàu Xúc Giác (Tactile Tarot Alchemy):**
-   - Mỗi lá bài là một tác phẩm nghệ thuật tỉ lệ Tarot chuẩn (`2 : 3.4`), có hiệu ứng **nghiêng 3D theo con trỏ, ánh kim holographic foil** và cơ chế **Xoay Xuôi / Ngược (`Upright` ↔ `Reversed`)** thay đổi hoàn toàn chiến thuật ngay trên tay.
+   - Mỗi lá bài là một tác phẩm nghệ thuật tỉ lệ **`2 : 2.3`** (rộng hơn Tarot cổ điển `2 : 3.4` để chứa đủ mô tả hiệu ứng + dòng lore mà **không tràn ra ngoài layer**), có hiệu ứng **nghiêng 3D theo con trỏ, ánh kim holographic foil** và cơ chế **Xoay Xuôi / Ngược (`Upright` ↔ `Reversed`)** thay đổi hoàn toàn chiến thuật ngay trên tay. Kích thước theo `clamp(124px, min(13vw, 20vh), 168px)` để lá luôn to hơn bản cũ `148px`.
    - Kéo-thả mượt lên bàn tinh đồ với dây sao phát sáng (magnetic constellation threads) nối tự động đến các ô tương thích.
 2. **Hiệu Ứng 12 Cung Hoàng Đạo Làm Linh Hồn (Living 12-Zodiac Spectacle):**
    - 12 cung không phải lớp vỏ trang trí — mỗi cung sở hữu **1 bản sắc cơ chế riêng**, **1 hiệu ứng thuận chiều**, **1 hiệu ứng ngược chiều**, **1 công trình thiên văn riêng**, và **1 hoạt ảnh chòm sao Canvas 2D độc bản** vẽ đúng tọa độ các ngôi sao thật của cung đó.
@@ -113,14 +113,16 @@ Mỗi tầng trong phiên chơi mở ra một **Tinh Đồ** gồm các **Ô Tin
 
 ```text
 TẦNG I: HOÀNG HÔN (3 Ô — Tam Giác Định Mệnh)       TẦNG II: NỬA ĐÊM (5 Ô — Ngôi Sao Chiêm Tinh)
-                                                             [2: Thiên Đỉnh]
+                                                             [1: Thiên Đỉnh  ← so le trái]
             [1: Hiện Tại]                                       /       \
-             /         \                             [1: Đông]---[3: Tâm]---[4: Tây]
+             /         \                             [0: Đông]---[2: Tâm]---[3: Tây]
     [0: Quá Khứ]-----[2: Tương Lai]                             \       /
-                                                             [5: Vực Sâu]
+                                                             [4: Vực Sâu → so le phải]
 
 TẦNG III: THIÊN ĐỈNH (7 Ô — Vương Miện Tinh Tú) — Có 3 trục Đối Xung (Opposite Pairs) xuyên tâm!
 ```
+
+> **Lưu ý bố cục:** Ba ô dọc của Tầng II (Thiên Đỉnh / Tâm / Vực Sâu) cố tình **so le ngang** (`x = 0.36 / 0.50 / 0.64`) thay vì thẳng hàng, để **không bao giờ chồng nhau** khi bàn chơi bị rút ngắn trên màn hình hẹp. Kích thước ô được tính bằng container query theo kích thước bàn (`min(11cqw, 43cqh)`), và toạ độ `y` được nén vào dải `[0.27, 0.73]` để mọi ô luôn nằm trọn trong bàn.
 
 Mỗi ô trên Tinh Đồ có thể mang một **Thuộc Tính Nhà (House Modifier)**:
 - **Ô Khế Ước Nguyên Tố** (*Hỏa / Thổ / Khí / Thủy*): Đặt đúng nguyên tố cộng `+50%` Ánh Sao gốc.
@@ -345,25 +347,38 @@ Toàn bộ game chạy gọn đẹp bên trong `.game-shell-stage` (và bung h�
 
 ================================================================================
 [ MÀN HÌNH CHƠI CHÍNH: BÀN TRẢI BÀI TAROT (TAROT TABLE VIEW) ]
---------------------------------------------------------------------------------
-  Tầng II: Nửa Đêm  |  Đích: 680 / 1,100 ✨   |  Lượt: 1/2  |  Đảo bài: 2
-  Boss: "Sao Thủy Nghịch Hành" (1 lá khóa Ngược)          [ Bộ bài: 14 ]
---------------------------------------------------------------------------------
-                             [ Node 2: 🔥 Hỏa ]
-                              /              \
-         [ Node 1 ] -------- [ Node 3: ✦ Tâm ] -------- [ Node 4: 🌙 Thực ]
-                              \              /
-                             [ Node 5: 💨 Khí ]
-                 (Nền Canvas 2D vẽ chòm sao & hiệu ứng nổ combo!)
---------------------------------------------------------------------------------
-  [ ↻ Xoay (R) ]                                    [ ✨ KHAI MỞ TINH ĐỒ ]
-            /---------\  /---------\  /---------\  /---------\  /---------\
-           |   ARIES   ||    LEO    ||  AQUARIUS ||   LIBRA   ||  THE MOON |
-           |  ✦ Xuôi   ||  ✦ Xuôi   ||  ☾ Ngược  ||  ✦ Xuôi   ||  Ẩn Chính |
-            \---------/  \---------/  \---------/  \---------/  \---------/
-              (Xòe quạt 3D mượt · Hover nổi lên & ánh kim lấp lánh!)
+---------------------------------------------------------------------------------
+  ✦ Astral Arcana  ✨1,448  🔥17 🌿8 💨9 🌊12  🌙0   [VI][🔮 Quẻ Ngày][📖 Grimoire][⚔️ 1v1]
+---------------------------------------------------------------------------------
+  Dusk Triangle · Tier I · 3 nodes | Goal: 0/350 ✨ | Round: 1/2 | Deck: 17 | ☾ Void: 0/3 ✦
+  ◈ Objective: Activate a Modality Triad
+---------------------------------------------------------------------------------
+                             [ Present ]
+                              /      \
+         [ Past ] --------------------- [ Future · 🔥 +50% ]
+                 (Bàn Canvas 2D — nén theo chiều cao, không cuộn)
+---------------------------------------------------------------------------------
+  ─ ─ ─ ─ ─ ─ ─ khay bài trải FULL WIDTH bên ngoài khung bàn ─ ─ ─ ─ ─ ─ ─
+           /--------\ /--------\ /--------\ /--------\ /--------\ /--------\
+           | SAGITT.| | GEMINI | | PISCES | | ARIES   | | LIBRA  | |SCORPIUS|
+           | ✦ Xuôi | | ✦ Xuôi | | ☾ Ngược| | ✦ Xuôi  | | ✦ Xuôi | | ✦ Xuôi |
+            \--------/ \--------/ \--------/ \--------/ \--------/ \--------/
+              (7 lá ĐÈ LÊN NHAU — không cuộn ngang · dạng minimal)
+---------------------------------------------------------------------------------
+   [ ? Hướng dẫn ]   [ ↻ Cosmic Reroll (-40 ✨) ]        [ ✨ KHAI MỞ (2) ]
 ================================================================================
 ```
+
+> **Bố cục “không cuộn chuột” (đã triển khai):** `.aa-root` được thiết kế **vừa khít `.game-shell-stage`** với `overflow: hidden`, nên toàn bộ ván chơi nằm gọn trong một màn hình:
+> - **Khay bài nằm NGOÀI khung bàn** (kẻ đứt phân cách), trải full-width ở đáy — không phải cuộn xuống để thấy bài.
+> - **Khay bài xếp chồng (`.aa-hand-slot + .aa-hand-slot { margin-inline-start: -52px }`, `-92px` ở ≤900px, `-34px` ở ≤640px)** — 7 lá luôn nằm trọn trong khay, **không còn thanh cuộn ngang** trên desktop (`scrollWidth === clientWidth`). `.aa-hand` đổi sang `overflow: visible` để lá đang hover được nhấc ra khỏi dải.
+> - **Trạng thái mặc định = Minimal:** ẩn mô tả hiệu ứng + dòng lore (`.aa-tarot-effect`, `.aa-tarot-flavor { display: none }`), chỉ giữ medallion + glyph + chòm sao + tên + dải nguyên tố — gọn, đẹp và **không bao giờ tràn layer**.
+> - **Khi trỏ chuột vào:** lá được **`translateY(-34px) scale(1.22)`**, `z-index: 60` (cần `!important` vì z-index của fan đặt inline), viền vàng phát sáng, **hiện thêm mô tả hiệu ứng + lore**. Chiều cao lá giữ nguyên nhờ `aspect-ratio`, chòm sao tự thu về `18px` để nhường chỗ → **không dịch chuyển layout**. Chỉ áp dụng lift ở `min-width: 641px` (mobile có `overflow-y: hidden` riêng).
+> - **Khối `status`** (tiêu đề + Đích + Lượt + Bộ bài + Void + Mục tiêu) gộp thành 1–2 dòng.
+> - **Bàn (`flex: 1`)** absorbs hết không gian còn lại; trên mobile bị **cap chiều cao** (`clamp(104px, 13vh, 240px)`) để nút Resolve luôn trong tầm nhìn.
+> - **Draft “chọn 1 trong 3”** và **panel kết thúc ván** thay thế luôn khay bài theo **hàng ngang full-width** — không đẩy nội dung xuống dưới.
+> - Nút **`?`** mở modal **Hướng dẫn cách chơi** (`HowToPlayModal`, 9 mục).
+> - Nghiệm thu: `1280×800` → trang `scrollHeight === clientHeight` và `scrollWidth === clientWidth` của khay; `390×844` → nút Resolve trong viewport, 0 lá bị cắt, 0 node chồng.
 
 ### 8.2. Thiết Kế Lá Bài Tarot "Đẹp Không Tì Vết" Không Cần File Ảnh Nặng
 Để đạt chất lượng nghệ thuật chuẩn game indie cao cấp mà **tải tức thì dưới 1 giây** trên web (tuân thủ nguyên tắc ít dependency của `AGENTS.md`):
@@ -374,6 +389,8 @@ Toàn bộ game chạy gọn đẹp bên trong `.game-shell-stage` (và bung h�
 - **Tranh Chòm Sao Động Ở Giữa Lá:** Sử dụng trực tiếp dữ liệu tọa độ sao thật của 12 cung (đồng bộ với `src/components/ZodiacMarquee.tsx`!), vẽ bằng SVG/Canvas mini với các điểm sao lấp lánh xanh-trắng, nét nối mảnh ánh vàng, và quầng tinh vân dịu theo màu nguyên tố!
 - **Dải Nguyên Tố (`.aa-tarot-ribbon`):** Thay cho dải chip rời rạc — gộp Nguyên Tố + Tính Chất + `✨ base` + tag `Starfoil/Gilded` thành 1 ribbon bo tròn phía dưới.
 - **Dòng Lore (`.aa-tarot-flavor`):** Câu cổ tích italic màu tím nhạt dưới mô tả hiệu ứng — chỉ hiện khi entry đã mở khóa (mục 7).
+- **Chống tràn chữ:** mọi khối chữ trong lá có `overflow: hidden` + `overflow-wrap: anywhere` + `-webkit-line-clamp` (hiệu ứng 3 dòng, lore 2 dòng), tiêu đề dùng `text-overflow: ellipsis`; `.aa-tarot-frame` cắt theo bo góc nên **không có chữ nào lòi ra ngoài khung**.
+- **Lá mini trên ô (`aa-tarot-compact`):** ẩn chòm sao/hiệu ứng/lore, chỉ giữ medallion + glyph + tên + ribbon, và dùng container query (`cqh`) để chữ tự co theo kích thước ô — luôn nằm trọn trong ô kể cả khi bàn rút ngắn.
 - **Hiệu Ứng Ánh Kim 3D (`CSS 3D Tilt + Holographic Foil`):**
   - Khi di chuột/chạm lên lá bài, tính tọa độ tương đối `(nx, ny)` trong `[-1, 1]` để áp `perspective(900px) rotateX(...) rotateY(...)`.
   - Lớp phủ `::after` dùng `linear-gradient` ánh ngọc trai / vàng kim + `mix-blend-mode: color-dodge` di chuyển ngược góc nghiêng — lá **Ánh Sao (Tier 2)** ánh lấp lánh xanh lam, lá **Hoàng Kim (Tier 5)** ánh vàng cầu vồng cực sang!

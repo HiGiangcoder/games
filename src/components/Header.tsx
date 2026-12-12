@@ -3,10 +3,17 @@ import { Link, NavLink, useLocation } from 'react-router-dom';
 import { GAMES, getGameById } from '@/games/registry';
 import { getAuthUsername, getProfile, signOutUser, subscribeAuth, subscribeProfile } from '@/lib/auth';
 import { getPresenceSnapshot, subscribePresence } from '@/lib/presence';
+import { createGameStorage } from '@/lib/storage';
 import { AuthModal } from '@/components/AuthModal';
-import { NotificationBell } from '@/components/InboxModal';
 import { UserAvatar } from '@/components/UserAvatar';
 import './Header.css';
+
+const uiStorage = createGameStorage('ui');
+const CONTROLS_DEFAULT_HIDDEN_KEY = 'controlsDefaultHidden';
+
+function defaultControlsVisible(): boolean {
+  return !uiStorage.get<boolean>(CONTROLS_DEFAULT_HIDDEN_KEY, false);
+}
 
 function parseGameSlug(pathname: string): string | undefined {
   const raw = pathname.split('/')[2];
@@ -28,7 +35,7 @@ export function Header() {
   const [avatar, setAvatar] = useState<string | null>(() => getProfile().avatar);
   const [isAdmin, setIsAdmin] = useState<boolean>(() => getProfile().role === 'admin');
   const [authOpen, setAuthOpen] = useState(false);
-  const [controlsOpen, setControlsOpen] = useState(true);
+  const [controlsOpen, setControlsOpen] = useState<boolean>(() => defaultControlsVisible());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [onlineCount, setOnlineCount] = useState<number>(() => getPresenceSnapshot().totalOnline);
 
@@ -53,8 +60,19 @@ export function Header() {
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
 
+  // Re-sync default controls visibility whenever entering or switching a game.
+  useEffect(() => {
+    if (inGame) {
+      setControlsOpen(defaultControlsVisible());
+    }
+  }, [inGame, game?.id]);
+
   const handleToggleControls = () => {
     const next = !controlsOpen;
+    if (!next) {
+      // Once the user hides controls, default to hidden on all subsequent game launches.
+      uiStorage.set(CONTROLS_DEFAULT_HIDDEN_KEY, true);
+    }
     setControlsOpen(next);
     window.dispatchEvent(new CustomEvent<boolean>('orz:toggle-controls', { detail: next }));
   };
@@ -174,7 +192,6 @@ export function Header() {
               <span className="header-dot" aria-hidden="true" />
               {playableCount} {playableCount === 1 ? 'Game' : 'Games'} Ready
             </span>
-            <NotificationBell />
             {user ? (
               <>
                 <Link

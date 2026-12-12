@@ -1,11 +1,110 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  initCrypto,
+  encryptMessageText,
+  decryptMessageText,
+  decryptReportSnapshot,
+} from './crypto.mjs';
+
+export const ENCRYPTED_BODY_PLACEHOLDER = '[enc]';
+
+const ATTACHMENT_ID_RE = /^att_[a-z0-9]{6,40}$/i;
+const ATTACHMENT_ENVELOPE_PREFIX = '[[ORZ_ATT]]';
+const GROUP_ENVELOPE_PREFIX = '[[ORZ_GRP]]';
+
+export function messageAad(id, senderId, recipientId) {
+  return `msg:${id ?? ''}:${senderId ?? ''}:${recipientId ?? ''}`;
+}
+
+export function attachmentAad(id, uploaderId) {
+  return `att:${id ?? ''}:${uploaderId ?? ''}`;
+}
+
+export function reportAad(id, reporterId) {
+  return `report:${id ?? ''}:${reporterId ?? ''}`;
+}
+
+/**
+ * Extract an attachment ID from either a direct `[[ORZ_ATT]]` message
+ * or a group-wrapped `[[ORZ_GRP]]` message so attachment authorization
+ * works reliably even when message bodies are encrypted at rest.
+ */
+export function extractAttachmentId(bodyText) {
+  if (typeof bodyText !== 'string') return null;
+  let candidate = bodyText.trim();
+  if (candidate.startsWith(GROUP_ENVELOPE_PREFIX)) {
+    try {
+      const parsed = JSON.parse(candidate.slice(GROUP_ENVELOPE_PREFIX.length));
+      if (parsed && parsed.t === 'm' && typeof parsed.b === 'string') {
+        candidate = parsed.b.trim();
+      } else {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (!candidate.startsWith(ATTACHMENT_ENVELOPE_PREFIX)) return null;
+  try {
+    const parsed = JSON.parse(candidate.slice(ATTACHMENT_ENVELOPE_PREFIX.length));
+    const id = typeof parsed?.id === 'string' ? parsed.id.trim() : '';
+    return ATTACHMENT_ID_RE.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function ensureColumn(db, table, column, definition) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+function migrateLegacyPlaintextMessages(db) {
+  const legacyRows = db
+    .prepare(
+      `SELECT id, sender_id, recipient_id, body, created_at
+       FROM chat_messages
+       WHERE body_enc IS NULL AND body != ?`,
+    )
+    .all(ENCRYPTED_BODY_PLACEHOLDER);
+
+  if (legacyRows.length === 0) return;
+
+  const updateStmt = db.prepare(
+    `UPDATE chat_messages
+     SET body = ?,
+         body_enc = ?,
+         attachment_id = COALESCE(attachment_id, ?),
+         retention_until = COALESCE(retention_until, datetime(created_at, '+24 months'))
+     WHERE id = ?`,
+  );
+
+  db.exec('BEGIN');
+  try {
+    for (const row of legacyRows) {
+      const aad = messageAad(row.id, row.sender_id, row.recipient_id);
+      const encrypted = encryptMessageText(row.body, aad);
+      const attachmentId = extractAttachmentId(row.body);
+      updateStmt.run(ENCRYPTED_BODY_PLACEHOLDER, encrypted, attachmentId, row.id);
+    }
+    db.exec('COMMIT');
+    console.log(`[orz-api] Encrypted ${legacyRows.length} legacy chat message(s) at rest (AES-256-GCM).`);
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
 
 export function openDatabase(path) {
   if (path && path !== ':memory:') {
     mkdirSync(dirname(path), { recursive: true });
   }
+  initCrypto(path || ':memory:');
+
   const db = new DatabaseSync(path || ':memory:');
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -24,6 +123,7 @@ export function openDatabase(path) {
       is_disabled INTEGER NOT NULL DEFAULT 0,
       disabled_at TEXT,
       disabled_reason TEXT,
+      privacy_consent_at TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -44,6 +144,9 @@ export function openDatabase(path) {
       recipient_id TEXT,
       recipient_username TEXT NOT NULL,
       body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 1000),
+      body_enc TEXT,
+      attachment_id TEXT,
+      retention_until TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS chat_messages_sender_idx ON chat_messages(sender_id, created_at DESC);
@@ -59,9 +162,45 @@ export function openDatabase(path) {
       width INTEGER,
       height INTEGER,
       storage_path TEXT NOT NULL,
+      enc_iv TEXT,
+      enc_tag TEXT,
+      retention_until TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS chat_attachments_uploader_idx ON chat_attachments(uploader_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS content_reports (
+      id TEXT PRIMARY KEY,
+      reporter_id TEXT NOT NULL,
+      reporter_username TEXT NOT NULL,
+      message_id TEXT,
+      target_user_id TEXT,
+      target_username TEXT,
+      reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 80),
+      details TEXT,
+      message_snapshot_enc TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'dismissed')),
+      resolution_note TEXT,
+      resolved_by TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      resolved_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS content_reports_status_idx ON content_reports(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS data_requests (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      username TEXT NOT NULL,
+      request_type TEXT NOT NULL CHECK (request_type IN ('erasure', 'withdraw_consent')),
+      reason TEXT,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'rejected')),
+      anonymized_profile INTEGER NOT NULL DEFAULT 0,
+      admin_note TEXT,
+      handled_by TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      handled_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS data_requests_status_idx ON data_requests(status, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS matches (
       id TEXT PRIMARY KEY,
@@ -108,6 +247,24 @@ export function openDatabase(path) {
     CREATE INDEX IF NOT EXISTS access_logs_user_idx ON access_logs(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS access_logs_retention_idx ON access_logs(retention_until);
   `);
+
+  // Idempotent schema upgrades for pre-existing production SQLite databases.
+  ensureColumn(db, 'users', 'privacy_consent_at', 'TEXT');
+  ensureColumn(db, 'chat_messages', 'body_enc', 'TEXT');
+  ensureColumn(db, 'chat_messages', 'attachment_id', 'TEXT');
+  ensureColumn(db, 'chat_messages', 'retention_until', 'TEXT');
+  ensureColumn(db, 'chat_attachments', 'enc_iv', 'TEXT');
+  ensureColumn(db, 'chat_attachments', 'enc_tag', 'TEXT');
+  ensureColumn(db, 'chat_attachments', 'retention_until', 'TEXT');
+
+  db.exec('CREATE INDEX IF NOT EXISTS chat_messages_att_idx ON chat_messages(attachment_id)');
+
+  // Encrypt any legacy plaintext messages at rest automatically on boot.
+  migrateLegacyPlaintextMessages(db);
+
+  // Prune expired sessions on startup.
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso());
+
   return db;
 }
 
@@ -122,19 +279,22 @@ export function publicUser(row) {
     isDisabled: row.is_disabled === 1 || row.is_disabled === true,
     disabledAt: row.disabled_at ?? null,
     disabledReason: row.disabled_reason ?? null,
+    privacyConsentAt: row.privacy_consent_at ? normalizeTimestamp(row.privacy_consent_at) : null,
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
   };
 }
 
 export function mapChatMessage(row) {
+  const aad = messageAad(row.id, row.sender_id, row.recipient_id);
+  const body = row.body_enc ? decryptMessageText(row.body_enc, aad) : row.body;
   return {
     id: row.id,
     fromUserId: row.sender_id ?? null,
     fromUsername: row.sender_username,
     toUserId: row.recipient_id ?? null,
     toUsername: row.recipient_username,
-    body: row.body,
+    body,
     createdAt: normalizeTimestamp(row.created_at),
   };
 }
@@ -149,8 +309,47 @@ export function mapChatAttachment(row) {
     size: Number(row.size_bytes || 0),
     width: row.width != null ? Number(row.width) : undefined,
     height: row.height != null ? Number(row.height) : undefined,
+    encrypted: Boolean(row.enc_iv && row.enc_tag),
     url: `/api/chat/attachments/${encodeURIComponent(row.id)}`,
     createdAt: normalizeTimestamp(row.created_at),
+  };
+}
+
+export function mapContentReport(row) {
+  const snapshot = row.message_snapshot_enc
+    ? decryptReportSnapshot(row.message_snapshot_enc, reportAad(row.id, row.reporter_id))
+    : null;
+  return {
+    id: row.id,
+    reporterId: row.reporter_id,
+    reporterUsername: row.reporter_username,
+    messageId: row.message_id ?? null,
+    targetUserId: row.target_user_id ?? null,
+    targetUsername: row.target_username ?? null,
+    reason: row.reason,
+    details: row.details ?? null,
+    messageSnapshot: snapshot,
+    status: row.status,
+    resolutionNote: row.resolution_note ?? null,
+    resolvedBy: row.resolved_by ?? null,
+    createdAt: normalizeTimestamp(row.created_at),
+    resolvedAt: row.resolved_at ? normalizeTimestamp(row.resolved_at) : null,
+  };
+}
+
+export function mapDataRequest(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    username: row.username,
+    requestType: row.request_type,
+    reason: row.reason ?? null,
+    status: row.status,
+    anonymizedProfile: row.anonymized_profile === 1 || row.anonymized_profile === true,
+    adminNote: row.admin_note ?? null,
+    handledBy: row.handled_by ?? null,
+    createdAt: normalizeTimestamp(row.created_at),
+    handledAt: row.handled_at ? normalizeTimestamp(row.handled_at) : null,
   };
 }
 

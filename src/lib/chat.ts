@@ -70,7 +70,74 @@ export const GROUP_KEY_PREFIX = 'group:';
 export const GROUP_ENVELOPE_PREFIX = '[[ORZ_GRP]]';
 export const GROUP_MSG_MAX_LENGTH = 700;
 export const ATTACHMENT_ENVELOPE_PREFIX = '[[ORZ_ATT]]';
+export const INVITE_ENVELOPE_PREFIX = '[[ORZ_INV]]';
 export const CHAT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+
+export interface ChatGameInvite {
+  gameId: string;
+  matchId: string;
+  inviteId?: string;
+  gameTitle?: string;
+}
+
+export function encodeGameInviteMessage(invite: ChatGameInvite): string {
+  const payload: Record<string, string> = {
+    g: invite.gameId.trim().slice(0, 64),
+    m: invite.matchId.trim().slice(0, 80),
+  };
+  if (invite.inviteId) payload.i = invite.inviteId.trim().slice(0, 80);
+  if (invite.gameTitle) payload.t = invite.gameTitle.trim().slice(0, 60);
+  return `${INVITE_ENVELOPE_PREFIX}${JSON.stringify(payload)}`;
+}
+
+/**
+ * Parse either a structured `[[ORZ_INV]]` envelope OR a pasted same-app `/play/<gameId>?match=...`
+ * invite link so both direct invites and copied invite URLs render as click-to-play cards in chat.
+ */
+export function parseGameInviteMessage(body: string): ChatGameInvite | null {
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith(INVITE_ENVELOPE_PREFIX)) {
+    try {
+      const data = JSON.parse(trimmed.slice(INVITE_ENVELOPE_PREFIX.length)) as Record<
+        string,
+        unknown
+      >;
+      const gameId = typeof data?.g === 'string' ? data.g.trim() : '';
+      const matchId = typeof data?.m === 'string' ? data.m.trim() : '';
+      if (!gameId || !matchId) return null;
+      return {
+        gameId,
+        matchId,
+        inviteId: typeof data.i === 'string' && data.i.trim() ? data.i.trim() : undefined,
+        gameTitle: typeof data.t === 'string' && data.t.trim() ? data.t.trim() : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Also detect a pasted same-app invite URL like https://.../play/battleship?match=match_xxx&mode=online
+  if (/^(https?:\/\/[^\s]+|\/play\/[^\s]+)$/i.test(trimmed)) {
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+      const parsed = new URL(trimmed, origin);
+      if (typeof window !== 'undefined' && parsed.origin !== window.location.origin) {
+        return null;
+      }
+      const matchPath = parsed.pathname.match(/^\/play\/([a-z0-9-]+)\/?$/i);
+      const matchId = parsed.searchParams.get('match')?.trim() || '';
+      if (matchPath && matchId) {
+        return { gameId: matchPath[1], matchId };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
 
 export interface ChatAttachment {
   id: string;
@@ -177,6 +244,10 @@ export function parseChatContent(body: string): ParsedChatContent {
 }
 
 export function formatChatPreview(body: string): string {
+  const invite = parseGameInviteMessage(body);
+  if (invite) {
+    return `🎮 Invited to play ${invite.gameTitle ?? invite.gameId}`;
+  }
   const sticker = parseStickerMessage(body);
   if (sticker) {
     return `${sticker.emoji} ${sticker.label}`;
@@ -602,31 +673,91 @@ export interface PersonalDataExport {
   exportedAt: string;
   username: string;
   userId: string | null;
+  profile?: Record<string, unknown>;
+  storageSecurity?: string;
   directMessages: ChatMessage[];
   groupMessages: GroupMessage[];
+  attachments?: ChatAttachment[];
+  dataRequests?: Record<string, unknown>[];
+}
+
+export type ReportReason =
+  | 'prohibited_content'
+  | 'harassment'
+  | 'scam_spam'
+  | 'impersonation'
+  | 'other';
+
+export const REPORT_REASON_OPTIONS: readonly { value: ReportReason; label: string }[] = [
+  { value: 'prohibited_content', label: 'Prohibited content (VN Cybersecurity Law Art. 8)' },
+  { value: 'harassment', label: 'Harassment / Hate / Abuse' },
+  { value: 'scam_spam', label: 'Scam / Phishing / Spam' },
+  { value: 'impersonation', label: 'Impersonation / Fake account' },
+  { value: 'other', label: 'Other violation' },
+];
+
+/**
+ * Submit a violation report for a chat message or user (VN Cybersecurity Law Art. 8 & Decree 147/2024).
+ */
+export async function reportChatContent(input: {
+  messageId?: string;
+  targetUsername?: string;
+  reason: ReportReason;
+  details?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await backendFetch('/api/chat/reports', {
+      method: 'POST',
+      body: JSON.stringify({
+        messageId: input.messageId,
+        targetUsername: input.targetUsername,
+        reason: input.reason,
+        details: input.details?.trim() || undefined,
+      }),
+    });
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Could not submit report. Please try again.',
+    };
+  }
 }
 
 /**
- * Export the signed-in user's own retained chat history for the data-rights
- * flow in Settings. Subject-access is scoped to the caller by RLS online and
- * by participant filtering in the offline fallback.
+ * Export the signed-in user's own retained chat history, attachments metadata,
+ * profile info, and data requests for the data-rights flow in Settings.
  */
 export async function exportMyChatData(
   meUsername: string,
   meUserId: string | null,
 ): Promise<PersonalDataExport> {
-  const [directMessages, groupMessages] = await Promise.all([
-    listMyMessages(meUsername, meUserId),
-    Promise.resolve(readGroupMessages()),
-  ]);
+  const localGroupMessages = readGroupMessages().filter(
+    (message) => message.fromUsername.toLowerCase() === meUsername.trim().toLowerCase(),
+  );
+
+  if (meUserId && !meUserId.startsWith('local:')) {
+    try {
+      const serverExport = await backendFetch<PersonalDataExport>('/api/chat/export');
+      return {
+        ...serverExport,
+        groupMessages:
+          serverExport.groupMessages && serverExport.groupMessages.length > 0
+            ? serverExport.groupMessages
+            : localGroupMessages,
+      };
+    } catch {
+      // Fall back to local cache if server export fails offline.
+    }
+  }
+
+  const directMessages = await listMyMessages(meUsername, meUserId);
   return {
     exportedAt: new Date().toISOString(),
     username: meUsername,
     userId: meUserId,
     directMessages,
-    groupMessages: groupMessages.filter((message) =>
-      message.fromUsername.toLowerCase() === meUsername.trim().toLowerCase(),
-    ),
+    groupMessages: localGroupMessages,
   };
 }
 
