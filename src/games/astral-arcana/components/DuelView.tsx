@@ -26,8 +26,6 @@ interface DuelViewProps {
   onBack: () => void;
 }
 
-type DuelMode = 'local' | 'online';
-
 function readDuelFromMatch(match: MatchRow | null): DuelState | null {
   const raw = match?.state?.duelState as DuelState | undefined;
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.pool) || !Array.isArray(raw.placed)) {
@@ -37,10 +35,6 @@ function readDuelFromMatch(match: MatchRow | null): DuelState | null {
 }
 
 export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
-  const [mode, setMode] = useState<DuelMode>(() => {
-    const params = parseMatchParams();
-    return params.matchId || params.mode === 'online' ? 'online' : 'local';
-  });
   const [duel, setDuel] = useState<DuelState>(() => createDuel());
   const [matchId, setMatchId] = useState<string | null>(() => parseMatchParams().matchId);
   const [onlineMatch, setOnlineMatch] = useState<MatchRow | null>(null);
@@ -52,7 +46,7 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
   const initialOnlineDuel = useMemo(() => createDuel(), []);
 
   useEffect(() => {
-    if (!matchId || mode !== 'online') return;
+    if (!matchId) return;
     let cancelled = false;
     void (async () => {
       const entered = await enterMatchAsParticipant(matchId);
@@ -83,11 +77,10 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
       cancelled = true;
       unsub();
     };
-  }, [locale, matchId, mode]);
+  }, [locale, matchId]);
 
-  const turnPlayer = duel.turn;
-  const activeActor: 'host' | 'guest' = mode === 'online' && onlineRole ? onlineRole : turnPlayer;
-  const isMyOnlineTurn = mode !== 'online' || (onlineRole !== null && duel.turn === onlineRole);
+  const activeActor: 'host' | 'guest' = onlineRole ?? 'host';
+  const isMyOnlineTurn = Boolean(matchId && onlineRole !== null && duel.turn === onlineRole);
   const myHand = activeActor === 'host' ? duel.hostHand : duel.guestHand;
   const selectedCard = myHand.find((c) => c.uid === selectedUid) ?? null;
 
@@ -97,7 +90,7 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
 
   const commitDuelUpdate = (next: DuelState) => {
     setDuel(next);
-    if (mode === 'online' && matchId) {
+    if (matchId) {
       void updateMatchState(matchId, {
         state: {
           ...(onlineMatch?.state ?? {}),
@@ -160,30 +153,7 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
   return (
     <div className="aa-duel">
       <div className="aa-duel-head">
-        <h3>⚔️ Duel of Fate</h3>
-        <div className="aa-mode-tabs" role="tablist" aria-label="Duel mode">
-          <button
-            type="button"
-            className={`pill-btn ${mode === 'local' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('local');
-              setMatchId(null);
-              setOnlineMatch(null);
-              setOnlineRole(null);
-              setNotice(null);
-              setDuel(createDuel());
-            }}
-          >
-            {locale === 'vi' ? 'Local chuyền tay' : 'Local pass-and-play'}
-          </button>
-          <button
-            type="button"
-            className={`pill-btn ${mode === 'online' ? 'active' : ''}`}
-            onClick={() => setMode('online')}
-          >
-            Online 1v1
-          </button>
-        </div>
+        <h3>⚔️ Duel of Fate · Online 1v1</h3>
         <button type="button" className="btn" onClick={onBack}>
           ← {locale === 'vi' ? 'Vòm Trời' : 'Dome'}
         </button>
@@ -191,13 +161,13 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
 
       <p className="aa-muted">
         {locale === 'vi'
-          ? '5 vòng draft: mỗi vòng bàn mở 4 lá chung, hai người lần lượt chọn 1 lá rồi đặt Xuôi/Ngược lên Vòng Tròn Định Mệnh 6 ô. Ai tổng Ánh Sao cao hơn thắng.'
-          : '5 draft rounds: each round reveals 4 shared cards, both players pick one in turn and place it upright or reversed on the shared 6-node Circle of Fate. Higher total Starlight wins.'}
+          ? '5 vòng draft online: mỗi vòng bàn mở 4 lá chung, hai người lần lượt chọn 1 lá rồi đặt Xuôi/Ngược lên Vòng Tròn Định Mệnh 6 ô. Ai tổng Ánh Sao cao hơn thắng.'
+          : '5 online draft rounds: each round reveals 4 shared cards, both players pick one in turn and place it upright or reversed on the shared 6-node Circle of Fate. Higher total Starlight wins.'}
       </p>
 
       {notice && <p className="aa-warn-line">{notice}</p>}
 
-      {mode === 'online' && !matchId && (
+      {onlineRole !== 'guest' && !onlineMatch?.guestUsername && (
         <InvitePanel
           gameId="astral-arcana"
           initialState={{ duel: true, host: username, duelState: initialOnlineDuel }}
@@ -222,21 +192,17 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
           <span>
             {locale === 'vi' ? 'Lượt' : 'Turn'}:{' '}
             <strong>
-              {mode === 'online'
-                ? duel.turn === onlineRole
+              {!matchId
+                ? locale === 'vi'
+                  ? 'Tạo phòng để bắt đầu'
+                  : 'Create a room to start'
+                : duel.turn === onlineRole
                   ? locale === 'vi'
                     ? `Bạn (${onlineRole === 'host' ? 'Host' : 'Guest'})`
                     : `You (${onlineRole === 'host' ? 'Host' : 'Guest'})`
                   : duel.turn === 'host'
                     ? `@${hostName}`
-                    : `@${guestName}`
-                : turnPlayer === 'host'
-                  ? locale === 'vi'
-                    ? 'Người chơi 1'
-                    : 'Player 1'
-                  : locale === 'vi'
-                    ? 'Người chơi 2'
-                    : 'Player 2'}
+                    : `@${guestName}`}
             </strong>
           </span>
         )}
@@ -299,17 +265,9 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
           </div>
 
           <h4>
-            {mode === 'online'
-              ? locale === 'vi'
-                ? `Tay của bạn (${onlineRole === 'guest' ? 'Guest' : 'Host'})`
-                : `Your hand (${onlineRole === 'guest' ? 'Guest' : 'Host'})`
-              : turnPlayer === 'host'
-                ? locale === 'vi'
-                  ? 'Tay Người chơi 1'
-                  : 'Player 1 hand'
-                : locale === 'vi'
-                  ? 'Tay Người chơi 2'
-                  : 'Player 2 hand'}
+            {locale === 'vi'
+              ? `Tay của bạn (${onlineRole === 'guest' ? 'Guest' : 'Host'})`
+              : `Your hand (${onlineRole === 'guest' ? 'Guest' : 'Host'})`}
           </h4>
           <div className="aa-duel-controls">
             <label className="aa-face-toggle">
@@ -365,16 +323,8 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
                 ? 'Hòa đỉnh cao!'
                 : 'Perfect draw!'
               : duel.winner === 'host'
-                ? mode === 'online'
-                  ? `@${hostName} ${locale === 'vi' ? 'thắng ✨' : 'wins ✨'}`
-                  : locale === 'vi'
-                    ? 'Người chơi 1 thắng ✨'
-                    : 'Player 1 wins ✨'
-                : mode === 'online'
-                  ? `@${guestName} ${locale === 'vi' ? 'thắng ✨' : 'wins ✨'}`
-                  : locale === 'vi'
-                    ? 'Người chơi 2 thắng ✨'
-                    : 'Player 2 wins ✨'}
+                ? `@${hostName} ${locale === 'vi' ? 'thắng ✨' : 'wins ✨'}`
+                : `@${guestName} ${locale === 'vi' ? 'thắng ✨' : 'wins ✨'}`}
           </strong>
           <p className="aa-muted">
             {duel.hostScore.toLocaleString()} — {duel.guestScore.toLocaleString()} ✨

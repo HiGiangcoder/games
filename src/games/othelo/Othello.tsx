@@ -11,6 +11,7 @@ import {
   updateMatchState,
   type MatchRow,
 } from '@/lib/multiplayer';
+import { createMatchFastLink, type MatchFastLink } from '@/lib/matchTransport';
 import { InvitePanel } from '@/components/InvitePanel';
 import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './Othello.css';
@@ -24,7 +25,6 @@ type Handicap = 0 | 2 | 4;
 type HintsMode = 'off' | 'dots' | 'preview';
 type ClockMode = 'off' | 'blitz-3m' | 'rapid-5m' | 'turn-20s';
 type UiMode = 'solo' | '1v1';
-type VersusKind = 'online' | 'local';
 type Role = 'host' | 'guest';
 
 interface Point {
@@ -1201,7 +1201,7 @@ function ModeButtons({
         disabled={disabled}
         onClick={() => onModeChange('1v1')}
       >
-        1v1
+        1v1 Online
       </button>
     </div>
   );
@@ -1330,9 +1330,7 @@ function settleClock(state: GameState, rules: OthelloRules, at = Date.now()): Ga
 
 interface SoloProps {
   mode: UiMode;
-  versusKind: VersusKind;
   onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
   onScoreChange?: (score: number) => void;
   onHighScoreChange?: (best: number) => void;
   onExtraStatsChange?: (stats: GameExtraStat[]) => void;
@@ -1344,9 +1342,7 @@ function bestKey(level: AiLevel): string {
 
 function SoloGame({
   mode,
-  versusKind,
   onModeChange,
-  onVersusKindChange,
   onScoreChange,
   onHighScoreChange,
   onExtraStatsChange,
@@ -1529,22 +1525,6 @@ function SoloGame({
     <div className="othelo-root">
       <aside className="othelo-left">
         <ModeButtons mode={mode} onModeChange={onModeChange} />
-        <div className="othelo-mode-group">
-          <button
-            type="button"
-            className={`btn ${versusKind === 'online' ? 'btn-primary' : ''}`}
-            onClick={() => onVersusKindChange('online')}
-          >
-            1v1 Online
-          </button>
-          <button
-            type="button"
-            className={`btn ${versusKind === 'local' ? 'btn-primary' : ''}`}
-            onClick={() => onVersusKindChange('local')}
-          >
-            1v1 Local
-          </button>
-        </div>
         <div className="othelo-panel">
           <span className="othelo-stat-label">AI level</span>
           <div className="othelo-pills">
@@ -1635,162 +1615,13 @@ function SoloGame({
 }
 
 // ---------------------------------------------------------------------------
-// Local pass-and-play
-// ---------------------------------------------------------------------------
-
-interface LocalProps {
-  mode: UiMode;
-  versusKind: VersusKind;
-  onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
-  onScoreChange?: (score: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
-}
-
-function LocalGame({ mode, versusKind, onModeChange, onVersusKindChange, onScoreChange, onExtraStatsChange }: LocalProps) {
-  const [rules, setRules] = useState<OthelloRules>(defaultRules);
-  const [game, setGame] = useState<GameState>(() => createGameState(defaultRules(), 1, null));
-  const [flipAnim, setFlipAnim] = useState<FlipAnim | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [timedOut, setTimedOut] = useState<Disc | null>(null);
-  const winner = timedOut ? otherDisc(timedOut) : winnerOf(game.board);
-  const over = winner !== null;
-  const now = useClockTick(rules, game.turn, game.turnStartedAt, !over && game.moves > 0);
-  const displayClock = elapsedFor(game, rules, now);
-
-  useEffect(() => {
-    onScoreChange?.(countDisc(game.board, 'B'));
-  }, [game.board, onScoreChange]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Black', value: String(countDisc(game.board, 'B')) },
-      { label: 'White', value: String(countDisc(game.board, 'W')) },
-      { label: 'Turn', value: over ? 'Over' : discName(game.turn) },
-    ]);
-  }, [game.board, game.turn, over, onExtraStatsChange]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
-
-  useEffect(() => {
-    if (rules.clockMode === 'off' || over) return;
-    if (displayClock[game.turn] <= 0 && game.moves > 0) {
-      setTimedOut(game.turn);
-      playSfx('gameover');
-    }
-  }, [displayClock.B, displayClock.W, game.moves, game.turn, over, rules.clockMode]);
-
-  const restart = (nextRules: OthelloRules) => {
-    const seed = Math.floor(Math.random() * 2_000_000_000) + 1;
-    setGame(createGameState(nextRules, seed, nextRules.handicap > 0 ? 'W' : null));
-    setRules(nextRules);
-    setFlipAnim(null);
-    setNotice(null);
-    setTimedOut(null);
-  };
-
-  const handleCell = (x: number, y: number) => {
-    if (over) return;
-    const disc = game.turn;
-    if (!getFlips(game.board, x, y, disc)) {
-      playSfx('error');
-      return;
-    }
-    const played = playDisc(settleClock(game, rules), x, y, disc);
-    if (!played) return;
-    setGame(played.state);
-    setFlipAnim(makeFlipAnim({ x, y }, played.flips, disc));
-    if (played.outcome.lastPass) {
-      setNotice(`${discName(played.outcome.lastPass.color)} has no legal moves — passes!`);
-      playSfx('switch');
-    } else {
-      setNotice(null);
-      playSfx(played.flips.length >= 4 ? 'collect' : 'impactWood');
-    }
-  };
-
-  const statusTitle = over
-    ? winner === 'draw'
-      ? 'Draw'
-      : `${discName(winner as Disc)} wins`
-    : `${discName(game.turn)} to move`;
-
-  return (
-    <div className="othelo-root">
-      <aside className="othelo-left">
-        <ModeButtons mode={mode} onModeChange={onModeChange} />
-        <div className="othelo-mode-group">
-          <button type="button" className={`btn ${versusKind === 'online' ? 'btn-primary' : ''}`} onClick={() => onVersusKindChange('online')}>
-            1v1 Online
-          </button>
-          <button type="button" className={`btn ${versusKind === 'local' ? 'btn-primary' : ''}`} onClick={() => onVersusKindChange('local')}>
-            1v1 Local
-          </button>
-        </div>
-        <div className="othelo-panel">
-          <span className="othelo-stat-label">Local pass-and-play</span>
-          <RulesPills rules={rules} disabled={false} onChange={restart} />
-        </div>
-        <div className="othelo-panel">
-          <span className="othelo-stat-label">Status</span>
-          <span className="othelo-stat-value">{statusTitle}</span>
-          <p className="othelo-detail">
-            Black {countDisc(game.board, 'B')} — {countDisc(game.board, 'W')} White
-            {over ? '.' : ` · ${legalMoves(game.board, game.turn).length} legal moves.`}
-          </p>
-          {rules.clockMode !== 'off' && (
-            <p className="othelo-detail">⏱ Black {formatClock(displayClock.B)} · White {formatClock(displayClock.W)}</p>
-          )}
-          {notice && (
-            <p className="othelo-notice" role="alert">{notice}</p>
-          )}
-          <div className="othelo-actions">
-            <button type="button" className="btn btn-primary" onClick={() => restart(rules)}>
-              New game
-            </button>
-          </div>
-        </div>
-      </aside>
-      <div className="othelo-play">
-        <BalanceBar board={game.board} />
-        <div className="othelo-board-wrap">
-          <OthelloBoardCanvas
-            board={game.board}
-            turn={game.turn}
-            interactiveDisc={over ? null : game.turn}
-            hints={rules.hints}
-            lastMove={game.lastMove}
-            flipAnim={flipAnim}
-            disabled={over}
-            onCell={handleCell}
-          />
-        </div>
-        {over && (
-          <div className="othelo-result">
-            <strong>{statusTitle}</strong>
-            <MomentumSparkline diffHistory={game.diffHistory} />
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // 1v1 online (shared board through matches.state)
 // ---------------------------------------------------------------------------
 
 interface OnlineProps {
   claimFirstPlayer: Disc;
   mode: UiMode;
-  versusKind: VersusKind;
   onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
   onScoreChange?: (score: number) => void;
   onHighScoreChange?: (best: number) => void;
   onExtraStatsChange?: (stats: GameExtraStat[]) => void;
@@ -1799,9 +1630,7 @@ interface OnlineProps {
 function OnlineGame({
   claimFirstPlayer,
   mode,
-  versusKind,
   onModeChange,
-  onVersusKindChange,
   onScoreChange,
   onHighScoreChange,
   onExtraStatsChange,
@@ -1818,6 +1647,8 @@ function OnlineGame({
 
   const matchIdRef = useRef<string | null>(null);
   const roleRef = useRef<Role | null>(null);
+  const matchRowRef = useRef<MatchRow | null>(null);
+  const fastLinkRef = useRef<MatchFastLink<{ type: 'move'; game: GameState; lobby: LobbyState }> | null>(null);
   const lobbyRef = useRef<LobbyState | null>(null);
   const gameRef = useRef<GameState>(game);
   const prevPhaseRef = useRef<LobbyState['phase'] | null>(null);
@@ -1841,8 +1672,18 @@ function OnlineGame({
 
   const applyMatch = useCallback(
     (m: MatchRow) => {
+      matchRowRef.current = m;
       setMatchRow(m);
       const parsed = readOnlineState(m, claimFirstPlayer);
+      if (
+        lobbyRef.current &&
+        parsed.lobby.round === lobbyRef.current.round &&
+        parsed.lobby.phase === 'running' &&
+        lobbyRef.current.phase === 'running' &&
+        parsed.game.moves < gameRef.current.moves
+      ) {
+        return;
+      }
       lobbyRef.current = parsed.lobby;
       gameRef.current = parsed.game;
       setLobby(parsed.lobby);
@@ -1889,6 +1730,35 @@ function OnlineGame({
     });
     return () => unsub();
   }, [matchId, applyMatch]);
+
+  // WebRTC P2P DataChannel for ~25ms instant Othello disc sync between players.
+  useEffect(() => {
+    if (!matchId || !role) return;
+    const link = createMatchFastLink<{ type: 'move'; game: GameState; lobby: LobbyState }>(
+      matchId,
+      role,
+      (msg) => {
+        if (msg.type !== 'move') return;
+        if (
+          lobbyRef.current &&
+          msg.lobby.round === lobbyRef.current.round &&
+          msg.game.moves < gameRef.current.moves
+        ) {
+          return;
+        }
+        lobbyRef.current = msg.lobby;
+        gameRef.current = msg.game;
+        setLobby(msg.lobby);
+        setGame(msg.game);
+        if (msg.lobby.phase !== 'running') setFlipAnim(null);
+      },
+    );
+    fastLinkRef.current = link;
+    return () => {
+      fastLinkRef.current = null;
+      link.close();
+    };
+  }, [matchId, role]);
 
   useEffect(() => {
     const phase = lobby?.phase ?? null;
@@ -2081,7 +1951,6 @@ function OnlineGame({
     const played = playDisc(settleClock(currentGame, currentLobby.rules), x, y, myDisc);
     if (!played) return;
 
-    const baseMoves = currentGame.moves;
     const nextWinner = winnerOf(played.state.board);
     const black = countDisc(played.state.board, 'B');
     const white = countDisc(played.state.board, 'W');
@@ -2113,39 +1982,32 @@ function OnlineGame({
       if (!nextWinner) playSfx(played.flips.length >= 4 ? 'collect' : 'impactWood');
     }
 
+    // 1. Send immediately over WebRTC P2P DataChannel (~25ms!)
+    fastLinkRef.current?.send({ type: 'move', game: played.state, lobby: nextLobby });
+
+    // 2. Persist atomically in ONE single PATCH (eliminating redundant GET roundtrip!)
+    const row = matchRowRef.current;
+    const hostColor = currentLobby.hostColor;
+    const winnerUserId =
+      nextWinner && nextWinner !== 'draw'
+        ? nextWinner === hostColor
+          ? row?.hostUserId ?? null
+          : row?.guestUserId ?? null
+        : nextWinner === 'draw'
+          ? null
+          : undefined;
     submittingRef.current = true;
     void (async () => {
       try {
-        const fresh = await getMatch(id);
-        if (!fresh) return;
-        const parsed = readOnlineState(fresh, claimFirstPlayer);
-        const stale =
-          parsed.lobby.phase !== 'running' ||
-          parsed.game.turn !== myDisc ||
-          parsed.game.moves !== baseMoves ||
-          parsed.game.board[y][x] !== null;
-        if (stale) {
-          applyMatch(fresh);
-          setNotice('The board changed — please try again.');
-          return;
-        }
-        const winnerUserId =
-          nextWinner && nextWinner !== 'draw'
-            ? nextWinner === parsed.lobby.hostColor
-              ? fresh.hostUserId
-              : fresh.guestUserId
-            : nextWinner === 'draw'
-              ? null
-              : undefined;
         await updateMatchState(id, {
-          state: { ...fresh.state, lobby: nextLobby, game: played.state },
+          statePatch: { lobby: nextLobby, game: played.state },
           status: nextWinner ? 'finished' : 'playing',
           winnerUserId,
           turnUserId: nextWinner
             ? null
-            : played.state.turn === parsed.lobby.hostColor
-              ? fresh.hostUserId
-              : fresh.guestUserId,
+            : played.state.turn === hostColor
+              ? row?.hostUserId ?? null
+              : row?.guestUserId ?? null,
         });
       } finally {
         submittingRef.current = false;
@@ -2208,24 +2070,6 @@ function OnlineGame({
     <div className="othelo-root">
       <aside className="othelo-left">
         <ModeButtons mode={mode} onModeChange={onModeChange} disabled={Boolean(running)} />
-        <div className="othelo-mode-group">
-          <button
-            type="button"
-            className={`btn ${versusKind === 'online' ? 'btn-primary' : ''}`}
-            disabled={Boolean(running)}
-            onClick={() => onVersusKindChange('online')}
-          >
-            1v1 Online
-          </button>
-          <button
-            type="button"
-            className={`btn ${versusKind === 'local' ? 'btn-primary' : ''}`}
-            disabled={Boolean(running)}
-            onClick={() => onVersusKindChange('local')}
-          >
-            1v1 Local
-          </button>
-        </div>
 
         {role !== 'guest' && (
           <InvitePanel
@@ -2350,7 +2194,6 @@ export default function Othello({ onScoreChange, onHighScoreChange, onExtraStats
     const { matchId, mode: urlMode } = parseMatchParams();
     return matchId && urlMode === 'online' ? '1v1' : 'solo';
   });
-  const [versusKind, setVersusKind] = useState<VersusKind>('online');
   const [firstPlayer, setFirstPlayer] = useState<Disc>(() => nextOnlineFirstPlayer);
   const starterSettledRef = useRef(false);
 
@@ -2369,34 +2212,13 @@ export default function Othello({ onScoreChange, onHighScoreChange, onExtraStats
     playSfx('switch');
   };
 
-  const handleVersusKindChange = (kind: VersusKind) => {
-    setVersusKind(kind);
-    setMode('1v1');
-    playSfx('switch');
-  };
-
   if (mode === 'solo') {
     return (
       <SoloGame
         mode={mode}
-        versusKind={versusKind}
         onModeChange={handleModeChange}
-        onVersusKindChange={handleVersusKindChange}
         onScoreChange={onScoreChange}
         onHighScoreChange={onHighScoreChange}
-        onExtraStatsChange={onExtraStatsChange}
-      />
-    );
-  }
-
-  if (versusKind === 'local') {
-    return (
-      <LocalGame
-        mode={mode}
-        versusKind={versusKind}
-        onModeChange={handleModeChange}
-        onVersusKindChange={handleVersusKindChange}
-        onScoreChange={onScoreChange}
         onExtraStatsChange={onExtraStatsChange}
       />
     );
@@ -2407,9 +2229,7 @@ export default function Othello({ onScoreChange, onHighScoreChange, onExtraStats
       key={`online-${firstPlayer}`}
       claimFirstPlayer={firstPlayer}
       mode={mode}
-      versusKind={versusKind}
       onModeChange={handleModeChange}
-      onVersusKindChange={handleVersusKindChange}
       onScoreChange={onScoreChange}
       onHighScoreChange={onHighScoreChange}
       onExtraStatsChange={onExtraStatsChange}

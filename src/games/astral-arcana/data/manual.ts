@@ -138,7 +138,7 @@ export const MANUAL_PAGES: ManualPage[] = [
       li('This manual: gameplay, objectives, features and story in one place.', 'Sổ tay này: lối chơi, mục tiêu, chức năng và cốt truyện — tất cả ở một nơi.'),
       h('Daily & social', 'Hằng ngày & xã hội'),
       li('Daily Prophecy — one card a day, seeded by the date, with a blessing.', 'Quẻ Bài Hằng Ngày — một lá mỗi ngày, seed theo ngày, kèm phước lành.'),
-      li('Duel of Fate: 5-round local pass-and-play, or online via an invite link.', 'Duel of Fate: 5 vòng chuyền tay local, hoặc online qua link mời.'),
+      li('Duel of Fate: 5-round online 1v1 duel via an invite link.', 'Duel of Fate: đấu 1v1 online 5 vòng qua link mời.'),
       li('Runs persist locally in your browser — no account required.', 'Tiến trình lưu ngay trong trình duyệt — không cần tài khoản.'),
       li('Language toggle: English / Vietnamese, default English.', 'Chuyển ngôn ngữ: Tiếng Anh / Tiếng Việt, mặc định Tiếng Anh.'),
     ],

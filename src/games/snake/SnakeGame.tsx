@@ -4,6 +4,7 @@ import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
+  coalescedUpdateMatchState,
   enterMatchAsParticipant,
   getMatch,
   parseMatchParams,
@@ -11,6 +12,7 @@ import {
   updateMatchState,
   type MatchRow,
 } from '@/lib/multiplayer';
+import { createMatchFastLink, type MatchFastLink } from '@/lib/matchTransport';
 import { InvitePanel } from '@/components/InvitePanel';
 import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './SnakeGame.css';
@@ -20,7 +22,6 @@ type Difficulty = 'easy' | 'normal' | 'hard' | 'insane';
 type WallsMode = 'solid' | 'wrap';
 type MazeMode = 'open' | 'corners' | 'cross' | 'corridors';
 type UiMode = 'solo' | '1v1';
-type VersusKind = 'online' | 'local';
 type SoloVariant = 'classic' | 'vs-ai';
 type OnlineVariant = 'mirror-race' | 'shared-arena';
 type WinCondition = 'time-90' | 'last-standing' | 'first-25' | 'bo3' | 'bo5';
@@ -157,7 +158,14 @@ const GOLDEN_LIFETIME_MS = 6000;
 const GLITCH_TELEGRAPH_MS = 1500;
 const GLITCH_LIFETIME_MS = 8000;
 const RESPAWN_MS = 1500;
-const SYNC_MS = 180;
+const SYNC_MS = 55;
+const MIRROR_SYNC_MS = 95;
+const CHECKPOINT_MS = 1500;
+
+type SnakeFastMessage =
+  | { type: 'guest-input'; dir: Direction; seq: number }
+  | { type: 'shared'; snap: SharedSnapshot }
+  | { type: 'mirror'; snap: PlayerSnapshot };
 
 const storage = createGameStorage('snake');
 
@@ -208,7 +216,8 @@ function defaultConfig(): SnakeConfig {
 function defaultRules(): LobbyRules {
   return {
     ...defaultConfig(),
-    variant: 'mirror-race',
+    gridSize: 22,
+    variant: 'shared-arena',
     sabotage: true,
     winCondition: 'time-90',
   };
@@ -1370,20 +1379,22 @@ function useCountdown() {
 function ModeSwitcher({
   mode,
   soloVariant,
-  versusKind,
+  onlineVariant,
   disabled = false,
+  onlineVariantDisabled = false,
   onModeChange,
   onSoloVariantChange,
-  onVersusKindChange,
+  onOnlineVariantChange,
   hint,
 }: {
   mode: UiMode;
   soloVariant?: SoloVariant;
-  versusKind?: VersusKind;
+  onlineVariant?: OnlineVariant;
   disabled?: boolean;
+  onlineVariantDisabled?: boolean;
   onModeChange: (mode: UiMode) => void;
   onSoloVariantChange?: (variant: SoloVariant) => void;
-  onVersusKindChange?: (kind: VersusKind) => void;
+  onOnlineVariantChange?: (variant: OnlineVariant) => void;
   hint: string;
 }) {
   return (
@@ -1407,7 +1418,7 @@ function ModeSwitcher({
           disabled={disabled}
           onClick={() => onModeChange('1v1')}
         >
-          1v1
+          1v1 Online
         </button>
       </div>
       {mode === 'solo' && soloVariant && onSoloVariantChange && (
@@ -1434,27 +1445,27 @@ function ModeSwitcher({
           </button>
         </div>
       )}
-      {mode === '1v1' && versusKind && onVersusKindChange && (
-        <div className="snake-subseg" role="tablist" aria-label="1v1 sub-mode">
+      {mode === '1v1' && onlineVariant && onOnlineVariantChange && (
+        <div className="snake-subseg" role="tablist" aria-label="Online 1v1 arena format">
           <button
             type="button"
             role="tab"
-            aria-selected={versusKind === 'local'}
-            className={`snake-subseg-btn ${versusKind === 'local' ? 'snake-subseg-active' : ''}`}
-            disabled={disabled}
-            onClick={() => onVersusKindChange('local')}
+            aria-selected={onlineVariant === 'shared-arena'}
+            className={`snake-subseg-btn ${onlineVariant === 'shared-arena' ? 'snake-subseg-active' : ''}`}
+            disabled={disabled || onlineVariantDisabled}
+            onClick={() => onOnlineVariantChange('shared-arena')}
           >
-            Local
+            Shared Arena
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={versusKind === 'online'}
-            className={`snake-subseg-btn ${versusKind === 'online' ? 'snake-subseg-active' : ''}`}
-            disabled={disabled}
-            onClick={() => onVersusKindChange('online')}
+            aria-selected={onlineVariant === 'mirror-race'}
+            className={`snake-subseg-btn ${onlineVariant === 'mirror-race' ? 'snake-subseg-active' : ''}`}
+            disabled={disabled || onlineVariantDisabled}
+            onClick={() => onOnlineVariantChange('mirror-race')}
           >
-            Online
+            Mirror Race
           </button>
         </div>
       )}
@@ -2226,410 +2237,13 @@ function SoloGame({
 }
 
 // ---------------------------------------------------------------------------
-// Local 1v1 shared arena (WASD vs Arrows, same keyboard)
-// ---------------------------------------------------------------------------
-
-interface LocalProps {
-  mode: UiMode;
-  versusKind: VersusKind;
-  onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
-  onScoreChange?: (score: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
-}
-
-function LocalGame({
-  mode,
-  versusKind,
-  onModeChange,
-  onVersusKindChange,
-  onScoreChange,
-  onExtraStatsChange,
-}: LocalProps) {
-  const [config, setConfig] = useState<SnakeConfig>({ ...defaultConfig(), gridSize: 22 });
-  const [formatWins, setFormatWins] = useState<'bo3' | 'bo5'>('bo3');
-  const [phase, setPhase] = useState<EnginePhase>('ready');
-  const [scoreUi, setScoreUi] = useState<[number, number]>([0, 0]);
-  const [wins, setWins] = useState<[number, number]>([0, 0]);
-  const [roundResult, setRoundResult] = useState<string | null>(null);
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const boardWrapRef = useRef<HTMLDivElement | null>(null);
-  const stateRef = useRef<EngineState | null>(null);
-  const prevRef = useRef<Point[][]>([]);
-  const phaseRef = useRef<EnginePhase>('ready');
-  const configRef = useRef(config);
-  const winsRef = useRef<[number, number]>([0, 0]);
-  const formatRef = useRef(formatWins);
-  const randRef = useRef<() => number>(mulberry32(Math.floor(Math.random() * 2_000_000_000) + 1));
-  const lastTickRef = useRef(0);
-
-  const countdown = useCountdown();
-  const needWins = formatWins === 'bo5' ? 3 : 2;
-  const matchOver = wins[0] >= needWins || wins[1] >= needWins;
-
-  useEffect(() => {
-    configRef.current = config;
-    formatRef.current = formatWins;
-  }, [config, formatWins]);
-
-  const syncPhase = useCallback((next: EnginePhase) => {
-    phaseRef.current = next;
-    setPhase(next);
-  }, []);
-
-  const resetRound = useCallback(
-    (nextConfig: SnakeConfig, startCountdown = true) => {
-      countdown.cancel();
-      const state = createEngine(nextConfig, 2);
-      randRef.current = mulberry32(Math.floor(Math.random() * 2_000_000_000) + 1);
-      spawnInitialFoods(state, randRef.current);
-      stateRef.current = state;
-      prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
-      lastTickRef.current = performance.now();
-      setScoreUi([0, 0]);
-      onScoreChange?.(0);
-      setRoundResult(null);
-      if (startCountdown) {
-        syncPhase('countdown');
-        countdown.start(() => {
-          syncPhase('playing');
-          lastTickRef.current = performance.now();
-        });
-      } else {
-        syncPhase('ready');
-      }
-    },
-    [countdown, onScoreChange, syncPhase],
-  );
-
-  useEffect(() => {
-    resetRound(config, false);
-    // Mount only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const applyConfig = (nextConfig: SnakeConfig) => {
-    setConfig(nextConfig);
-    resetRound(nextConfig, false);
-    playSfx('switch');
-  };
-
-  const startNextOrRematch = useCallback(() => {
-    const need = formatRef.current === 'bo5' ? 3 : 2;
-    if (winsRef.current[0] >= need || winsRef.current[1] >= need) {
-      winsRef.current = [0, 0];
-      setWins([0, 0]);
-    }
-    resetRound(configRef.current, true);
-  }, [resetRound]);
-
-  const enqueue = useCallback(
-    (snakeIndex: number, dir: Direction) => {
-      const state = stateRef.current;
-      if (!state) return;
-      if (phaseRef.current === 'ready') {
-        resetRound(configRef.current, true);
-        return;
-      }
-      if (phaseRef.current !== 'playing') return;
-      enqueueDirection(state, snakeIndex, dir);
-    },
-    [resetRound],
-  );
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableFocused()) return;
-      const arrow = KEY_DIRECTION[e.code];
-      if (arrow && e.code.startsWith('Arrow')) {
-        e.preventDefault();
-        enqueue(1, arrow);
-        return;
-      }
-      if (arrow && (e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD')) {
-        e.preventDefault();
-        enqueue(0, arrow);
-        return;
-      }
-      if (e.code === 'Space' || e.code === 'KeyP') {
-        e.preventDefault();
-        if (phaseRef.current === 'playing') syncPhase('paused');
-        else if (phaseRef.current === 'paused') {
-          syncPhase('playing');
-          lastTickRef.current = performance.now();
-        }
-        return;
-      }
-      if (e.code === 'Enter') {
-        if (phaseRef.current === 'ready') {
-          e.preventDefault();
-          resetRound(configRef.current, true);
-        } else if (phaseRef.current === 'over') {
-          e.preventDefault();
-          startNextOrRematch();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enqueue, resetRound, startNextOrRematch, syncPhase]);
-
-  useSwipe(boardWrapRef, (dir) => enqueue(0, dir));
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'P1', value: String(scoreUi[0]) },
-      { label: 'P2', value: String(scoreUi[1]) },
-      { label: formatWins.toUpperCase(), value: `${wins[0]} — ${wins[1]}` },
-    ]);
-  }, [formatWins, onExtraStatsChange, scoreUi, wins]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
-
-  useEffect(() => {
-    let raf = 0;
-    let cancelled = false;
-    const finishRound = (winnerIndex: number | null, reason: string) => {
-      const nextWins = [...winsRef.current] as [number, number];
-      if (winnerIndex !== null) nextWins[winnerIndex]++;
-      winsRef.current = nextWins;
-      setWins(nextWins);
-      setRoundResult(reason);
-      syncPhase('over');
-      playSfx(winnerIndex === null ? 'bong' : 'win');
-    };
-    const loop = () => {
-      if (cancelled) return;
-      const canvas = canvasRef.current;
-      const state = stateRef.current;
-      const cfg = configRef.current;
-      if (canvas && state) {
-        const dpr = window.devicePixelRatio || 1;
-        const width = canvas.clientWidth || 320;
-        const height = canvas.clientHeight || 320;
-        const targetW = Math.round(width * dpr);
-        const targetH = Math.round(height * dpr);
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
-        }
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          const tickMs = tickMsFor(cfg, Math.max(state.scores[0], state.scores[1]));
-          const nowPerf = performance.now();
-          if (phaseRef.current === 'playing' && nowPerf - lastTickRef.current >= tickMs) {
-            lastTickRef.current = nowPerf;
-            const outcome = stepArenaTick(state, cfg, randRef.current, Date.now());
-            prevRef.current = outcome.prevSnakes;
-
-            if (outcome.ateGolden.some(Boolean)) playSfx('bong');
-            else if (outcome.ateFood.some(Boolean)) playSfx('collect');
-
-            if (outcome.ateFood.some(Boolean) || outcome.ateGolden.some(Boolean)) {
-              setScoreUi([state.scores[0], state.scores[1]]);
-              onScoreChange?.(Math.max(state.scores[0], state.scores[1]));
-            }
-
-            if (!state.alive[0] && !state.alive[1]) finishRound(null, 'Draw round — both crashed.');
-            else if (!state.alive[0]) finishRound(1, `Player 1 crashed (${outcome.deadReasons[0]}).`);
-            else if (!state.alive[1]) finishRound(0, `Player 2 crashed (${outcome.deadReasons[1]}).`);
-          }
-          const tickMsNow = tickMsFor(cfg, Math.max(state.scores[0], state.scores[1]));
-          const elapsed = Math.min(tickMsNow, Math.max(0, nowPerf - lastTickRef.current));
-          drawBoardScene(
-            ctx,
-            width,
-            height,
-            state,
-            prevRef.current,
-            phaseRef.current === 'playing' ? elapsed / tickMsNow : 0,
-            cfg,
-            SNAKE_COLORS,
-            countdown.labelRef.current,
-            Date.now(),
-          );
-        }
-      }
-      raf = window.requestAnimationFrame(loop);
-    };
-    raf = window.requestAnimationFrame(loop);
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(raf);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onScoreChange]);
-
-  return (
-    <div className="snake-root">
-      <aside className="snake-left">
-        <ModeSwitcher
-          mode={mode}
-          versusKind={versusKind}
-          disabled={phase === 'playing' || phase === 'countdown'}
-          onModeChange={onModeChange}
-          onVersusKindChange={onVersusKindChange}
-          hint="2 snakes on 1 keyboard · P1 WASD vs P2 Arrows."
-        />
-
-        <div className="snake-panel">
-          <div className="snake-rules snake-mode-extras">
-            <div className="snake-pill-row">
-              <span className="snake-pill-label">Match</span>
-              <span className="snake-pills">
-                {(['bo3', 'bo5'] as const).map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    className={`btn snake-pill ${formatWins === fmt ? 'btn-primary' : ''}`}
-                    disabled={phase === 'playing' || phase === 'countdown'}
-                    onClick={() => {
-                      setFormatWins(fmt);
-                      formatRef.current = fmt;
-                      winsRef.current = [0, 0];
-                      setWins([0, 0]);
-                      resetRound(config, false);
-                      playSfx('switch');
-                    }}
-                  >
-                    {fmt.toUpperCase()}
-                  </button>
-                ))}
-              </span>
-            </div>
-          </div>
-
-          <ClassicPills
-            config={config}
-            disabled={phase === 'playing' || phase === 'countdown'}
-            onChange={applyConfig}
-            showGridOptions={[22, 26]}
-          />
-        </div>
-
-        <div className="snake-panel">
-          <span className="snake-stat-label">Status</span>
-          <span className="snake-stat-value">
-            {phase === 'ready'
-              ? 'Ready — press Start'
-              : phase === 'countdown'
-                ? 'Get ready…'
-                : phase === 'paused'
-                  ? 'Paused'
-                  : phase === 'over'
-                    ? matchOver
-                      ? `${wins[0] > wins[1] ? 'Player 1' : 'Player 2'} wins ${wins[0]}–${wins[1]}!`
-                      : (roundResult ?? 'Round over')
-                    : `P1 ${wins[0]} — ${wins[1]} P2`}
-          </span>
-          <p className="snake-detail">Head-on collision: longer snake wins · equal length draws.</p>
-          <div className="snake-actions">
-            {phase === 'ready' && (
-              <button type="button" className="btn btn-primary" onClick={() => resetRound(config, true)}>
-                Start Duel
-              </button>
-            )}
-            {phase === 'over' && (
-              <button type="button" className="btn btn-primary" onClick={startNextOrRematch}>
-                {matchOver ? 'New Match' : 'Next Round'}
-              </button>
-            )}
-            {phase === 'playing' && (
-              <button type="button" className="btn" onClick={() => syncPhase('paused')}>
-                Pause
-              </button>
-            )}
-            {phase === 'paused' && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  syncPhase('playing');
-                  lastTickRef.current = performance.now();
-                }}
-              >
-                Resume
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                winsRef.current = [0, 0];
-                setWins([0, 0]);
-                resetRound(config, false);
-              }}
-            >
-              Reset
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      <div className="snake-play">
-        <ArenaHud
-          leftLabel="P1 · WASD"
-          leftScore={scoreUi[0]}
-          rightLabel="P2 · Arrows"
-          rightScore={scoreUi[1]}
-          centerText={`${formatWins.toUpperCase()} · ${wins[0]} – ${wins[1]}`}
-        />
-        <div className="snake-board-wrap" ref={boardWrapRef}>
-          <canvas ref={canvasRef} className="snake-canvas" aria-label="Local 1v1 Snake arena" />
-          {phase === 'paused' && (
-            <div className="snake-overlay">
-              <h2 className="snake-overlay-title">Paused</h2>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  syncPhase('playing');
-                  lastTickRef.current = performance.now();
-                }}
-              >
-                Resume
-              </button>
-            </div>
-          )}
-          {phase === 'over' && (
-            <div className="snake-overlay">
-              <h2 className="snake-overlay-title">
-                {matchOver
-                  ? `${wins[0] > wins[1] ? 'Player 1' : 'Player 2'} wins!`
-                  : 'Round Over'}
-              </h2>
-              <p className="snake-overlay-sub">
-                {roundResult} · P1 {wins[0]} – {wins[1]} P2
-              </p>
-              <button type="button" className="btn btn-primary" onClick={startNextOrRematch}>
-                {matchOver ? 'New Match' : 'Next Round'}
-              </button>
-            </div>
-          )}
-        </div>
-        <DPad onDirection={(dir) => enqueue(0, dir)} />
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Online (mirror race + shared arena via matches.state snapshots)
+// Online 1v1 (Shared Arena 2-snakes-on-1-board + Mirror Race)
 // ---------------------------------------------------------------------------
 
 interface OnlineProps {
   claimFirstPlayer: Role;
   mode: UiMode;
-  versusKind: VersusKind;
   onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
   onScoreChange?: (score: number) => void;
   onHighScoreChange?: (best: number) => void;
   onExtraStatsChange?: (stats: GameExtraStat[]) => void;
@@ -2638,9 +2252,7 @@ interface OnlineProps {
 function OnlineGame({
   claimFirstPlayer,
   mode,
-  versusKind,
   onModeChange,
-  onVersusKindChange,
   onScoreChange,
   onHighScoreChange,
   onExtraStatsChange,
@@ -2651,7 +2263,6 @@ function OnlineGame({
   const [lobby, setLobby] = useState<LobbyState | null>(null);
   const [rulesPick, setRulesPick] = useState<LobbyRules>(defaultRules);
   const [opponentSnap, setOpponentSnap] = useState<PlayerSnapshot | null>(null);
-  const [sharedSnap, setSharedSnap] = useState<SharedSnapshot | null>(null);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [localScore, setLocalScore] = useState(0);
@@ -2697,31 +2308,79 @@ function OnlineGame({
   }, [role]);
 
   const latestOnlineRef = useRef<OnlineState | null>(null);
+  const fastLinkRef = useRef<MatchFastLink<SnakeFastMessage> | null>(null);
+  const opponentSnapRef = useRef<PlayerSnapshot | null>(null);
+  const sharedSnapRef = useRef<SharedSnapshot | null>(null);
+  const lastSharedSeqRef = useRef(0);
+  const lastOpponentSeqRef = useRef(0);
+  const lastMirrorCheckpointRef = useRef(0);
+  const lastSharedCheckpointRef = useRef(0);
+  const localScoreRef = useRef(0);
+
+  const applySharedSnap = useCallback((snap: SharedSnapshot) => {
+    if (snap.seq < lastSharedSeqRef.current) return;
+    lastSharedSeqRef.current = snap.seq;
+    sharedSnapRef.current = snap;
+    const s0 = snap.scores[0] ?? 0;
+    const s1 = snap.scores[1] ?? 0;
+    setSharedScoresUi((prev) => (prev[0] === s0 && prev[1] === s1 ? prev : [s0, s1]));
+    if (roleRef.current === 'guest') {
+      localScoreRef.current = s1;
+      setLocalScore((prev) => (prev === s1 ? prev : s1));
+    }
+  }, []);
+
+  const applyOpponentSnap = useCallback((snap: PlayerSnapshot) => {
+    if (snap.seq < lastOpponentSeqRef.current) return;
+    lastOpponentSeqRef.current = snap.seq;
+    opponentSnapRef.current = snap;
+    setOpponentSnap(snap);
+  }, []);
 
   const applyMatch = useCallback(
     (m: MatchRow) => {
       setMatchRow(m);
       const parsed = readOnlineState(m, claimFirstPlayer);
       latestOnlineRef.current = parsed;
+      const prevRound = lobbyRef.current?.round;
+      if (prevRound !== undefined && parsed.lobby.round !== prevRound) {
+        lastSharedSeqRef.current = 0;
+        lastOpponentSeqRef.current = 0;
+      }
       lobbyRef.current = parsed.lobby;
       setLobby(parsed.lobby);
       setRulesPick(parsed.lobby.rules);
       const myRole = roleRef.current;
       if (myRole) {
         const opponent = otherRole(myRole);
-        setOpponentSnap(parsed.players[opponent] ?? null);
-      }
-      if (parsed.shared) {
-        setSharedSnap(parsed.shared);
-        const s0 = parsed.shared.scores[0] ?? 0;
-        const s1 = parsed.shared.scores[1] ?? 0;
-        setSharedScoresUi([s0, s1]);
-        if (myRole === 'guest') {
-          setLocalScore(s1);
+        const opp = parsed.players[opponent];
+        if (opp) applyOpponentSnap(opp);
+        else if (parsed.lobby.phase === 'lobby') {
+          lastOpponentSeqRef.current = 0;
+          opponentSnapRef.current = null;
+          setOpponentSnap(null);
         }
       }
+      if (parsed.shared) {
+        applySharedSnap(parsed.shared);
+      } else if (parsed.lobby.phase === 'lobby') {
+        lastSharedSeqRef.current = 0;
+        sharedSnapRef.current = null;
+      }
+      // Consume guest input directly from SSE match snapshot too (no extra GET needed).
+      if (
+        myRole === 'host' &&
+        parsed.lobby.phase === 'running' &&
+        parsed.lobby.rules.variant === 'shared-arena' &&
+        parsed.guestInput &&
+        parsed.guestInput.seq > handledGuestSeqRef.current
+      ) {
+        handledGuestSeqRef.current = parsed.guestInput.seq;
+        const state = sharedStateRef.current;
+        if (state) enqueueDirection(state, 1, parsed.guestInput.dir);
+      }
     },
-    [claimFirstPlayer],
+    [applyOpponentSnap, applySharedSnap, claimFirstPlayer],
   );
 
   useEffect(() => {
@@ -2759,6 +2418,34 @@ function OnlineGame({
     return () => unsub();
   }, [matchId, applyMatch]);
 
+  // Open zero-permission WebRTC P2P DataChannel (+ memory SSE relay fallback) for ~25ms live gameplay.
+  useEffect(() => {
+    if (!matchId || !role) return;
+    const link = createMatchFastLink<SnakeFastMessage>(matchId, role, (msg) => {
+      if (msg.type === 'guest-input') {
+        if (roleRef.current !== 'host') return;
+        if (msg.seq <= handledGuestSeqRef.current) return;
+        handledGuestSeqRef.current = msg.seq;
+        const state = sharedStateRef.current;
+        if (state) enqueueDirection(state, 1, msg.dir);
+        return;
+      }
+      if (msg.type === 'shared') {
+        if (roleRef.current !== 'guest') return;
+        applySharedSnap(msg.snap);
+        return;
+      }
+      if (msg.type === 'mirror') {
+        applyOpponentSnap(msg.snap);
+      }
+    });
+    fastLinkRef.current = link;
+    return () => {
+      fastLinkRef.current = null;
+      link.close();
+    };
+  }, [applyOpponentSnap, applySharedSnap, matchId, role]);
+
   const startLocalRun = useCallback(
     (nextRules: LobbyRules, seed: number) => {
       countdown.cancel();
@@ -2773,6 +2460,10 @@ function OnlineGame({
       handledGuestSeqRef.current = 0;
       guestSeqRef.current = 0;
       hostTickRef.current = 0;
+      lastSharedSeqRef.current = 0;
+      lastOpponentSeqRef.current = 0;
+      lastMirrorCheckpointRef.current = 0;
+      lastSharedCheckpointRef.current = 0;
 
       const existingOnline = latestOnlineRef.current;
       const myRole = roleRef.current;
@@ -2947,7 +2638,7 @@ function OnlineGame({
     [claimFirstPlayer],
   );
 
-  const publishMirror = useCallback(async (state: EngineState) => {
+  const publishMirror = useCallback((state: EngineState, forceCheckpoint = false) => {
     const id = matchIdRef.current;
     const r = roleRef.current;
     if (!id || !r) return;
@@ -2961,10 +2652,15 @@ function OnlineGame({
       goldenFood: state.golden ? encodePoint(state.golden.point, state.size) : null,
       sabotageSentCount: sabotageSentRef.current,
     };
-    await mergeMatchState(id, (rawState) => {
-      const players = isRecord(rawState.players) ? rawState.players : {};
-      return { ...rawState, players: { ...players, [r]: snap } };
-    });
+    localScoreRef.current = snap.score;
+    // Instant P2P / fast relay delivery to opponent (~25ms)
+    fastLinkRef.current?.sendCoalesced('mirror', { type: 'mirror', snap });
+    // Durable SQLite checkpoint every 1.5s (single atomic PATCH, zero GET)
+    const now = performance.now();
+    if (forceCheckpoint || now - lastMirrorCheckpointRef.current >= CHECKPOINT_MS) {
+      lastMirrorCheckpointRef.current = now;
+      coalescedUpdateMatchState(id, 'mirror', { playerRole: r, playerState: snap });
+    }
   }, []);
 
   const publishResult = useCallback(
@@ -2981,25 +2677,20 @@ function OnlineGame({
         hostScore = sharedStateRef.current.scores[0] ?? 0;
         guestScore = sharedStateRef.current.scores[1] ?? 0;
       } else {
-        const myScore = engineRef.current?.scores[0] ?? localScore;
-        const opponentScore = opponentSnap?.score ?? 0;
+        const myScore = engineRef.current?.scores[0] ?? localScoreRef.current;
+        const opponentScore = opponentSnapRef.current?.score ?? 0;
         hostScore = roleRef.current === 'host' ? myScore : opponentScore;
         guestScore = roleRef.current === 'host' ? opponentScore : myScore;
       }
-      await mergeMatchState(id, (state) => {
-        const lb = parseLobby(state.lobby, claimFirstPlayer);
-        if (lb.phase !== 'running') return state;
-        return {
-          ...state,
-          lobby: {
-            ...lb,
-            phase: 'done',
-            result: { winner, reason, hostScore, guestScore },
-          },
-        };
+      await updateMatchState(id, {
+        lobbyPatch: {
+          phase: 'done',
+          result: { winner, reason, hostScore, guestScore },
+        },
+        status: 'finished',
       });
     },
-    [claimFirstPlayer, localScore, opponentSnap],
+    [],
   );
 
   const finishMirrorLocal = useCallback(
@@ -3021,14 +2712,18 @@ function OnlineGame({
       enqueueDirection(state, 0, dir);
       return;
     }
-    // Shared arena: host applies both inputs locally; guest sends input.
+    // Shared arena: host applies locally; guest fires direct P2P (~25ms) input to host!
     if (r === 'host') {
       enqueueDirection(state, 0, dir);
     } else {
       guestSeqRef.current++;
-      const id = matchIdRef.current;
-      if (!id) return;
-      void mergeMatchState(id, (rawState) => ({ ...rawState, guestInput: { dir, seq: guestSeqRef.current } }));
+      const seq = guestSeqRef.current;
+      if (fastLinkRef.current) {
+        fastLinkRef.current.send({ type: 'guest-input', dir, seq });
+      } else {
+        const id = matchIdRef.current;
+        if (id) coalescedUpdateMatchState(id, 'guestInput', { statePatch: { guestInput: { dir, seq } } });
+      }
     }
   }, []);
 
@@ -3069,7 +2764,14 @@ function OnlineGame({
         phase: phaseValue,
         winner,
       };
-      void mergeMatchState(id, (rawState) => ({ ...rawState, shared: snap }));
+      // Instant P2P / fast relay delivery at ~18 Hz with zero SQLite stall!
+      fastLinkRef.current?.sendCoalesced('shared', { type: 'shared', snap });
+      // Periodic durable checkpoint to SQLite so rejoin always recovers the live arena.
+      const now = performance.now();
+      if (phaseValue === 'over' || now - lastSharedCheckpointRef.current >= CHECKPOINT_MS) {
+        lastSharedCheckpointRef.current = now;
+        coalescedUpdateMatchState(id, 'shared', { statePatch: { shared: snap } });
+      }
     };
 
     const stepMirror = (state: EngineState, nowMs: number) => {
@@ -3174,7 +2876,7 @@ function OnlineGame({
       }
       if (willTimeout || willLastStandingTimeout) {
         const myScore = state.scores[0];
-        const oppScore = opponentSnap?.score ?? 0;
+        const oppScore = opponentSnapRef.current?.score ?? 0;
         const myRole = roleRef.current as Role;
         const winner: Role | 'draw' = myScore > oppScore ? myRole : myScore < oppScore ? otherRole(myRole) : 'draw';
         finishMirrorLocal(winner, 'score');
@@ -3234,9 +2936,9 @@ function OnlineGame({
               if (phaseRef.current === 'playing' && nowPerf - lastTickRef.current >= tickMs) {
                 stepMirror(state, nowMs);
                 lastTickRef.current = nowPerf;
-                if (nowPerf - lastPublish >= SYNC_MS) {
+                if (nowPerf - lastPublish >= MIRROR_SYNC_MS) {
                   lastPublish = nowPerf;
-                  void publishMirror(state);
+                  publishMirror(state);
                 }
               }
               const elapsed = Math.min(tickMs, Math.max(0, nowPerf - lastTickRef.current));
@@ -3280,8 +2982,8 @@ function OnlineGame({
               );
             }
           } else {
-            // Guest shared arena: render latest authoritative snapshot.
-            const snap = sharedSnap;
+            // Guest shared arena: render latest authoritative snapshot via ref (no RAF teardown!).
+            const snap = sharedSnapRef.current;
             if (snap && snap.snakes.length > 0) {
               const size = currentRules.gridSize;
               const decodedSnakes = snap.snakes.map((snake) => snake.map((code) => decodePoint(code, size)));
@@ -3337,7 +3039,8 @@ function OnlineGame({
 
       // Mini opponent radar (mirror race).
       const mini = miniCanvasRef.current;
-      if (mini && opponentSnap && !isShared) {
+      const latestOpp = opponentSnapRef.current;
+      if (mini && latestOpp && !isShared) {
         const dpr = window.devicePixelRatio || 1;
         const width = mini.clientWidth || 160;
         const height = mini.clientHeight || 160;
@@ -3355,15 +3058,15 @@ function OnlineGame({
             size,
             walls: currentRules.walls,
             obstacles: buildObstacles(size, currentRules.maze),
-            snakes: [opponentSnap.snake.map((code) => decodePoint(code, size))],
+            snakes: [latestOpp.snake.map((code) => decodePoint(code, size))],
             directions: ['RIGHT'],
             queues: [[]],
-            foods: opponentSnap.food !== undefined ? [decodePoint(opponentSnap.food, size)] : [],
-            golden: opponentSnap.goldenFood !== null && opponentSnap.goldenFood !== undefined ? { point: decodePoint(opponentSnap.goldenFood, size), spawnedAt: Date.now() } : null,
+            foods: latestOpp.food !== undefined ? [decodePoint(latestOpp.food, size)] : [],
+            golden: latestOpp.goldenFood !== null && latestOpp.goldenFood !== undefined ? { point: decodePoint(latestOpp.goldenFood, size), spawnedAt: Date.now() } : null,
             nextGoldenAt: 5,
             glitches: [],
-            scores: [opponentSnap.score],
-            alive: [opponentSnap.alive],
+            scores: [latestOpp.score],
+            alive: [latestOpp.alive],
             orbsEaten: [0],
             streakCount: [0],
             streakExpiresAt: [0],
@@ -3380,9 +3083,7 @@ function OnlineGame({
       cancelled = true;
       window.cancelAnimationFrame(raf);
     };
-    // opponentSnap/sharedSnap are read through closure capture; re-subscribing keeps views fresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opponentSnap, sharedSnap, onScoreChange, publishMirror, finishMirrorLocal]);
+  }, [onScoreChange, publishMirror, finishMirrorLocal]);
 
   // Incoming sabotage: opponent snapshot count rises -> spawn telegraphed glitches locally.
   const lastOpponentSabotageRef = useRef(0);
@@ -3399,20 +3100,6 @@ function OnlineGame({
       }
     }
   }, [opponentSnap, rules.sabotage, rules.variant]);
-
-  // Host consumes guest inputs for shared arena.
-  useEffect(() => {
-    if (!lobby || rules.variant !== 'shared-arena' || role !== 'host' || !running) return;
-    void getMatch(matchId ?? '').then((m) => {
-      if (!m) return;
-      const parsed = readOnlineState(m, claimFirstPlayer);
-      const input = parsed.guestInput;
-      if (!input || input.seq <= handledGuestSeqRef.current) return;
-      handledGuestSeqRef.current = input.seq;
-      const state = sharedStateRef.current;
-      if (state) enqueueDirection(state, 1, input.dir);
-    });
-  }, [claimFirstPlayer, lobby, matchId, role, running, rules.variant, sharedSnap]);
 
   const myReady = lobby ? (role === 'host' ? lobby.ready.host : lobby.ready.guest) : false;
   const opponentReady = lobby ? (role === 'host' ? lobby.ready.guest : lobby.ready.host) : false;
@@ -3523,7 +3210,8 @@ function OnlineGame({
     finishedLocalRef.current = false;
     lastOpponentSabotageRef.current = 0;
     setOpponentSnap(null);
-    setSharedSnap(null);
+    sharedSnapRef.current = null;
+    lastSharedSeqRef.current = 0;
     setLocalScore(0);
     setSharedScoresUi([0, 0]);
     setNotice(null);
@@ -3543,14 +3231,18 @@ function OnlineGame({
       <aside className="snake-left">
         <ModeSwitcher
           mode={mode}
-          versusKind={versusKind}
+          onlineVariant={rulesPick.variant}
           disabled={Boolean(running)}
+          onlineVariantDisabled={Boolean(matchId && (role !== 'host' || lobby?.phase !== 'lobby'))}
           onModeChange={onModeChange}
-          onVersusKindChange={onVersusKindChange}
+          onOnlineVariantChange={(variant) => {
+            setRulesOnline({ ...rulesPick, variant });
+            playSfx('switch');
+          }}
           hint={
             rules.variant === 'shared-arena'
-              ? 'Online duel · 2 snakes on 1 shared arena.'
-              : 'Online race · synced boards with same seed.'
+              ? 'Online duel · 2 players on 1 shared arena.'
+              : 'Online race · parallel boards with same seed.'
           }
         />
 
@@ -3559,7 +3251,7 @@ function OnlineGame({
             gameId="snake"
             initialState={
               {
-                lobby: createLobby(claimFirstPlayer, getAuthUsername() ?? 'unknown'),
+                lobby: createLobby(claimFirstPlayer, getAuthUsername() ?? 'unknown', rulesPick),
                 players: {},
               } as unknown as Record<string, unknown>
             }
@@ -3589,28 +3281,6 @@ function OnlineGame({
             </div>
 
             <div className="snake-rules snake-mode-extras">
-              <div className="snake-pill-row">
-                <span className="snake-pill-label">Arena Format</span>
-                <span className="snake-pills">
-                  <button
-                    type="button"
-                    className={`btn snake-pill ${rulesPick.variant === 'mirror-race' ? 'btn-primary' : ''}`}
-                    disabled={role !== 'host' || lobby.phase !== 'lobby'}
-                    onClick={() => setRulesOnline({ ...rulesPick, variant: 'mirror-race' })}
-                  >
-                    Mirror Race
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn snake-pill ${rulesPick.variant === 'shared-arena' ? 'btn-primary' : ''}`}
-                    disabled={role !== 'host' || lobby.phase !== 'lobby'}
-                    onClick={() => setRulesOnline({ ...rulesPick, variant: 'shared-arena' })}
-                  >
-                    Shared Arena
-                  </button>
-                </span>
-              </div>
-
               {rulesPick.variant === 'mirror-race' ? (
                 <>
                   <div className="snake-pill-row">
@@ -3763,10 +3433,6 @@ export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraSta
     return matchId && urlMode === 'online' ? '1v1' : 'solo';
   });
   const [soloVariant, setSoloVariant] = useState<SoloVariant>('classic');
-  const [versusKind, setVersusKind] = useState<VersusKind>(() => {
-    const { matchId, mode: urlMode } = parseMatchParams();
-    return matchId && urlMode === 'online' ? 'online' : 'local';
-  });
   const [firstPlayer, setFirstPlayer] = useState<Role>(() => nextSnakeFirstPlayer);
   const starterSettledRef = useRef(false);
 
@@ -3792,13 +3458,6 @@ export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraSta
     playSfx('switch');
   };
 
-  const handleVersusKindChange = (kind: VersusKind) => {
-    if (kind === versusKind && mode === '1v1') return;
-    setVersusKind(kind);
-    setMode('1v1');
-    playSfx('switch');
-  };
-
   if (mode === 'solo') {
     return (
       <SoloGame
@@ -3813,27 +3472,12 @@ export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraSta
     );
   }
 
-  if (versusKind === 'local') {
-    return (
-      <LocalGame
-        mode={mode}
-        versusKind={versusKind}
-        onModeChange={handleModeChange}
-        onVersusKindChange={handleVersusKindChange}
-        onScoreChange={onScoreChange}
-        onExtraStatsChange={onExtraStatsChange}
-      />
-    );
-  }
-
   return (
     <OnlineGame
       key={`online-${firstPlayer}`}
       claimFirstPlayer={firstPlayer}
       mode={mode}
-      versusKind={versusKind}
       onModeChange={handleModeChange}
-      onVersusKindChange={handleVersusKindChange}
       onScoreChange={onScoreChange}
       onHighScoreChange={onHighScoreChange}
       onExtraStatsChange={onExtraStatsChange}

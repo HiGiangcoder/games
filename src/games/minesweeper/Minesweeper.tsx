@@ -4,6 +4,7 @@ import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
+  coalescedUpdateMatchState,
   enterMatchAsParticipant,
   getMatch,
   parseMatchParams,
@@ -11,6 +12,7 @@ import {
   updateMatchState,
   type MatchRow,
 } from '@/lib/multiplayer';
+import { createMatchFastLink, type MatchFastLink } from '@/lib/matchTransport';
 import { InvitePanel } from '@/components/InvitePanel';
 import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './Minesweeper.css';
@@ -68,7 +70,7 @@ interface Point {
 }
 
 const storage = createGameStorage('minesweeper');
-const SYNC_MS = 350;
+const SYNC_MS = 1200;
 
 function keyOf(x: number, y: number): string {
   return `${x},${y}`;
@@ -516,46 +518,52 @@ export default function Minesweeper({ onScoreChange, onHighScoreChange, onExtraS
   const versusWon = versusDone && lobby?.result?.winner === role;
   const paused = uiMode === '1v1' && lobby?.phase !== 'running';
 
+  const fastLinkRef = useRef<MatchFastLink<{ type: 'board'; sync: MsSync }> | null>(null);
+  const lastSentSigRef = useRef('');
+
   const handleState = useCallback((s: MsSync) => {
     mySyncRef.current = s;
     setMySync(s);
+    if (lobbyRef.current?.phase === 'running') {
+      fastLinkRef.current?.sendCoalesced('board', { type: 'board', sync: s });
+    }
   }, []);
 
   /**
-   * One combined read-merge-write: publish my board snapshot and, when a
-   * local result is pending, flip the lobby to done in the SAME write so the
-   * two patches can never clobber each other.
+   * Single atomic PATCH (zero GET roundtrips!) for periodic SQLite checkpointing
+   * and final race result.
    */
-  const flushState = useCallback(async (): Promise<void> => {
+  const flushState = useCallback(async (force = false): Promise<void> => {
     const id = matchIdRef.current;
     const r = roleRef.current;
     if (!id || !r) return;
-    const fresh = await getMatch(id);
-    if (!fresh) return;
-    let st = { ...(fresh.state ?? {}) };
     const payload = mySyncRef.current;
-    if (payload) {
-      const players = { ...((st.players as Record<string, MsSync> | undefined) ?? {}), [r]: payload };
-      st = { ...st, players };
-    }
     const pending =
       localResultRef.current && !resultWrittenRef.current && lobbyRef.current?.phase === 'running'
         ? localResultRef.current
         : null;
+
     if (pending) {
-      const lb = st.lobby as LobbyState | undefined;
-      if (lb && lb.phase === 'running') {
-        st = { ...st, lobby: { ...lb, phase: 'done', result: pending } };
-      }
+      const ok = await updateMatchState(id, {
+        ...(payload ? { playerRole: r, playerState: payload } : {}),
+        lobbyPatch: { phase: 'done', result: pending },
+        status: 'finished',
+      });
+      if (ok) resultWrittenRef.current = true;
+      return;
     }
-    const ok = await updateMatchState(id, { state: st });
-    if (ok && pending) resultWrittenRef.current = true;
+
+    if (!payload) return;
+    const sig = `${payload.status}:${payload.revealedCount}:${payload.board}`;
+    if (!force && sig === lastSentSigRef.current) return;
+    lastSentSigRef.current = sig;
+    coalescedUpdateMatchState(id, 'player', { playerRole: r, playerState: payload });
   }, []);
 
   const publishEnd = useCallback(
     (result: NonNullable<LobbyState['result']>) => {
       localResultRef.current = result;
-      void flushState();
+      void flushState(true);
     },
     [flushState],
   );
@@ -672,6 +680,21 @@ export default function Minesweeper({ onScoreChange, onHighScoreChange, onExtraS
     });
     return () => unsub();
   }, [matchId, applyMatch]);
+
+  // WebRTC P2P DataChannel for instant opponent board updates (~25ms).
+  useEffect(() => {
+    if (!matchId || !role) return;
+    const link = createMatchFastLink<{ type: 'board'; sync: MsSync }>(matchId, role, (msg) => {
+      if (msg.type !== 'board') return;
+      opponentRef.current = msg.sync;
+      setOpponent(msg.sync);
+    });
+    fastLinkRef.current = link;
+    return () => {
+      fastLinkRef.current = null;
+      link.close();
+    };
+  }, [matchId, role]);
 
   // Lobby phase transitions: simultaneous (re)start, end sound, return to lobby.
   useEffect(() => {

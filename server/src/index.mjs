@@ -367,8 +367,8 @@ function canSubscribeTopic(topic, user) {
 
   if (topic === 'presence') return true;
 
-  if (topic.startsWith('match:')) {
-    const matchId = topic.slice('match:'.length);
+  if (topic.startsWith('match:') || topic.startsWith('match-p2p:') || topic.startsWith('match-live:')) {
+    const matchId = topic.slice(topic.indexOf(':') + 1);
     return SAFE_ROOM_ID_RE.test(matchId);
   }
 
@@ -430,12 +430,34 @@ function canPublishTopic(topic, user) {
     return { allowed: false, status: 400, message: 'Invalid realtime topic.' };
   }
 
-  // Guest-friendly Echo Voyager voice rooms (still validated room id).
-  if (topic.startsWith('echo-coop:') || topic.startsWith('echo-duel:')) {
+  // Guest-friendly Echo Voyager voice rooms and live match P2P/fast-relay channels.
+  if (
+    topic.startsWith('echo-coop:') ||
+    topic.startsWith('echo-duel:') ||
+    topic.startsWith('match-p2p:') ||
+    topic.startsWith('match-live:')
+  ) {
     const roomId = topic.slice(topic.indexOf(':') + 1);
-    return SAFE_ROOM_ID_RE.test(roomId)
-      ? { allowed: true }
-      : { allowed: false, status: 400, message: 'Invalid room id.' };
+    if (!SAFE_ROOM_ID_RE.test(roomId)) {
+      return { allowed: false, status: 400, message: 'Invalid room id.' };
+    }
+    if (topic.startsWith('match-p2p:') || topic.startsWith('match-live:')) {
+      const row = db
+        .prepare('SELECT host_user_id, guest_user_id FROM matches WHERE id = ?')
+        .get(roomId);
+      if (
+        row &&
+        user &&
+        row.host_user_id &&
+        row.guest_user_id &&
+        user.id !== row.host_user_id &&
+        user.id !== row.guest_user_id &&
+        user.role !== 'admin'
+      ) {
+        return { allowed: false, status: 403, message: 'Only participants of this match may relay.' };
+      }
+    }
+    return { allowed: true };
   }
 
   // Server-authoritative topics are never writable directly by clients.
@@ -1257,11 +1279,14 @@ async function handleChat(req, res, pathname, method, url) {
   return false;
 }
 
-function publishMatch(matchId) {
-  const row = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
-  if (!row) return;
-  const mapped = mapMatch(row);
+function publishMatch(matchId, preMapped = null, notifyInvites = true) {
+  const mapped = preMapped ?? (() => {
+    const row = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
+    return row ? mapMatch(row) : null;
+  })();
+  if (!mapped) return;
   hub.publish(`match:${matchId}`, 'match', mapped);
+  if (!notifyInvites) return;
   if (mapped.hostUserId) hub.publish(`invites:${mapped.hostUserId}`, 'invites', mapped);
   if (mapped.guestUserId) hub.publish(`invites:${mapped.guestUserId}`, 'invites', mapped);
   if (mapped.hostUsername) hub.publish(`invites:${mapped.hostUsername}`, 'invites', mapped);
@@ -1385,27 +1410,96 @@ async function handleMultiplayer(req, res, pathname, method, url) {
       ) {
         throw httpError(403, 'Only participants of this match can update its state.');
       }
-      const nextState = body.state && typeof body.state === 'object' ? JSON.stringify(body.state) : row.state_json;
+      const currentState = (() => {
+        try {
+          const parsed = JSON.parse(row.state_json || '{}');
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch {
+          return {};
+        }
+      })();
+
+      let mergedState =
+        body.state && typeof body.state === 'object' && !Array.isArray(body.state)
+          ? { ...body.state }
+          : { ...currentState };
+
+      // Atomic server-side patches eliminate client GET -> PATCH double roundtrips & race clobbers.
+      if (body.statePatch && typeof body.statePatch === 'object' && !Array.isArray(body.statePatch)) {
+        mergedState = { ...mergedState, ...body.statePatch };
+      }
+      if (
+        (body.playerRole === 'host' || body.playerRole === 'guest') &&
+        body.playerState !== undefined
+      ) {
+        const prevPlayers =
+          mergedState.players && typeof mergedState.players === 'object' && !Array.isArray(mergedState.players)
+            ? mergedState.players
+            : {};
+        mergedState = {
+          ...mergedState,
+          players: { ...prevPlayers, [body.playerRole]: body.playerState },
+        };
+      }
+      if (body.lobbyPatch && typeof body.lobbyPatch === 'object' && !Array.isArray(body.lobbyPatch)) {
+        const prevLobby =
+          mergedState.lobby && typeof mergedState.lobby === 'object' && !Array.isArray(mergedState.lobby)
+            ? mergedState.lobby
+            : {};
+        const nextLobby = { ...prevLobby, ...body.lobbyPatch };
+        if (body.lobbyPatch.ready && typeof body.lobbyPatch.ready === 'object') {
+          nextLobby.ready = {
+            ...(prevLobby.ready && typeof prevLobby.ready === 'object' ? prevLobby.ready : {}),
+            ...body.lobbyPatch.ready,
+          };
+        }
+        if (body.lobbyPatch.setupLocked && typeof body.lobbyPatch.setupLocked === 'object') {
+          nextLobby.setupLocked = {
+            ...(prevLobby.setupLocked && typeof prevLobby.setupLocked === 'object' ? prevLobby.setupLocked : {}),
+            ...body.lobbyPatch.setupLocked,
+          };
+        }
+        mergedState = { ...mergedState, lobby: nextLobby };
+      }
+      if (body.commitsPatch && typeof body.commitsPatch === 'object' && !Array.isArray(body.commitsPatch)) {
+        const prevCommits =
+          mergedState.commits && typeof mergedState.commits === 'object' && !Array.isArray(mergedState.commits)
+            ? mergedState.commits
+            : {};
+        mergedState = { ...mergedState, commits: { ...prevCommits, ...body.commitsPatch } };
+      }
+
+      const nextStateJson = JSON.stringify(mergedState);
+      const nextStatus = body.status ?? row.status;
+      const nextTurnUserId = body.turnUserId !== undefined ? (body.turnUserId ?? null) : row.turn_user_id;
+      const nextWinnerUserId = body.winnerUserId !== undefined ? (body.winnerUserId ?? null) : row.winner_user_id;
+      const updatedAt = nowIso();
+
       db.prepare(
         `UPDATE matches SET
            state_json = ?,
-           turn_user_id = CASE WHEN ? THEN ? ELSE turn_user_id END,
-           status = COALESCE(?, status),
-           winner_user_id = CASE WHEN ? THEN ? ELSE winner_user_id END,
+           turn_user_id = ?,
+           status = ?,
+           winner_user_id = ?,
            updated_at = ?
          WHERE id = ?`,
-      ).run(
-        nextState,
-        body.turnUserId !== undefined ? 1 : 0,
-        body.turnUserId ?? null,
-        body.status ?? null,
-        body.winnerUserId !== undefined ? 1 : 0,
-        body.winnerUserId ?? null,
-        nowIso(),
-        matchId,
-      );
-      const fresh = mapMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId));
-      publishMatch(matchId);
+      ).run(nextStateJson, nextTurnUserId, nextStatus, nextWinnerUserId, updatedAt, matchId);
+
+      const fresh = {
+        id: row.id,
+        gameId: row.game_id,
+        hostUserId: row.host_user_id ?? null,
+        hostUsername: row.host_username ?? 'unknown',
+        guestUserId: row.guest_user_id ?? null,
+        guestUsername: row.guest_username ?? null,
+        status: nextStatus,
+        state: mergedState,
+        turnUserId: nextTurnUserId,
+        winnerUserId: nextWinnerUserId,
+        createdAt: normalizeTimestamp(row.created_at),
+        updatedAt,
+      };
+      publishMatch(matchId, fresh, nextStatus !== row.status);
       sendJson(res, 200, { match: fresh });
       return true;
     }
@@ -1886,7 +1980,7 @@ async function handleRealtimePublish(req, res, pathname, method) {
   const ip = getClientIp(req) || 'unknown';
   enforceRateLimit(
     `rt-pub:${user?.id ?? ip}`,
-    user ? 400 : 120,
+    user ? 1200 : 600,
     60 * 1000,
     'Realtime relay rate limit exceeded.',
   );

@@ -209,9 +209,76 @@ async function backendJoinMatch(matchId: string, guestUsername: string): Promise
   }
 }
 
+export interface MatchStateUpdatePatch {
+  /** Full state replacement (legacy). Prefer atomic patch fields below to avoid GET+PATCH roundtrips. */
+  state?: Record<string, unknown>;
+  /** Atomic shallow merge into top-level `state` keys on the server (1 single PATCH, zero GET). */
+  statePatch?: Record<string, unknown>;
+  /** Atomic merge into `state.players[playerRole]` without clobbering the opponent's snapshot. */
+  playerRole?: MatchParticipantRole;
+  playerState?: unknown;
+  /** Atomic merge into `state.lobby` (including nested `ready` / `setupLocked`). */
+  lobbyPatch?: Record<string, unknown>;
+  /** Atomic merge into `state.commits`. */
+  commitsPatch?: Record<string, unknown>;
+  turnUserId?: string | null;
+  status?: MatchStatus;
+  winnerUserId?: string | null;
+}
+
+function applyLocalMatchPatch(
+  base: Record<string, unknown>,
+  patch: MatchStateUpdatePatch,
+): Record<string, unknown> {
+  let merged: Record<string, unknown> = patch.state ? { ...patch.state } : { ...base };
+  if (patch.statePatch) {
+    merged = { ...merged, ...patch.statePatch };
+  }
+  if (patch.playerRole && patch.playerState !== undefined) {
+    const prevPlayers =
+      merged.players && typeof merged.players === 'object' && !Array.isArray(merged.players)
+        ? (merged.players as Record<string, unknown>)
+        : {};
+    merged = {
+      ...merged,
+      players: { ...prevPlayers, [patch.playerRole]: patch.playerState },
+    };
+  }
+  if (patch.lobbyPatch) {
+    const prevLobby =
+      merged.lobby && typeof merged.lobby === 'object' && !Array.isArray(merged.lobby)
+        ? (merged.lobby as Record<string, unknown>)
+        : {};
+    const nextLobby: Record<string, unknown> = { ...prevLobby, ...patch.lobbyPatch };
+    if (patch.lobbyPatch.ready && typeof patch.lobbyPatch.ready === 'object') {
+      nextLobby.ready = {
+        ...(prevLobby.ready && typeof prevLobby.ready === 'object' ? (prevLobby.ready as Record<string, unknown>) : {}),
+        ...(patch.lobbyPatch.ready as Record<string, unknown>),
+      };
+    }
+    if (patch.lobbyPatch.setupLocked && typeof patch.lobbyPatch.setupLocked === 'object') {
+      nextLobby.setupLocked = {
+        ...(prevLobby.setupLocked && typeof prevLobby.setupLocked === 'object'
+          ? (prevLobby.setupLocked as Record<string, unknown>)
+          : {}),
+        ...(patch.lobbyPatch.setupLocked as Record<string, unknown>),
+      };
+    }
+    merged = { ...merged, lobby: nextLobby };
+  }
+  if (patch.commitsPatch) {
+    const prevCommits =
+      merged.commits && typeof merged.commits === 'object' && !Array.isArray(merged.commits)
+        ? (merged.commits as Record<string, unknown>)
+        : {};
+    merged = { ...merged, commits: { ...prevCommits, ...patch.commitsPatch } };
+  }
+  return merged;
+}
+
 async function backendUpdateMatchState(
   matchId: string,
-  patch: { state?: Record<string, unknown>; turnUserId?: string | null; status?: MatchStatus; winnerUserId?: string | null },
+  patch: MatchStateUpdatePatch,
 ): Promise<MatchRow | null> {
   try {
     const data = await backendFetch<{ match: MatchRow }>(`/api/matches/${encodeURIComponent(matchId)}/state`, {
@@ -219,11 +286,14 @@ async function backendUpdateMatchState(
       body: JSON.stringify(patch),
     });
     return data.match;
-  } catch {
+  } catch (err) {
+    if (err instanceof BackendRequestError && (err.status === 403 || err.status === 404)) {
+      return null;
+    }
     const matches = readLocalMatches();
     const match = matches.find((m) => m.id === matchId);
     if (!match) return null;
-    if (patch.state) match.state = patch.state;
+    match.state = applyLocalMatchPatch(match.state ?? {}, patch);
     if (patch.turnUserId !== undefined) match.turnUserId = patch.turnUserId;
     if (patch.status) match.status = patch.status;
     if (patch.winnerUserId !== undefined) match.winnerUserId = patch.winnerUserId;
@@ -232,6 +302,35 @@ async function backendUpdateMatchState(
     notifyLocalStorageChanged();
     return match;
   }
+}
+
+const coalescedPatchInFlight = new Set<string>();
+const coalescedPatchQueue = new Map<string, { matchId: string; patch: MatchStateUpdatePatch }>();
+
+/**
+ * Latest-only coalesced `PATCH /api/matches/:id/state` so periodic checkpoints NEVER stack
+ * multiple concurrent HTTP requests or clog the browser's connection pool.
+ */
+export function coalescedUpdateMatchState(
+  matchId: string,
+  channelKey: string,
+  patch: MatchStateUpdatePatch,
+): void {
+  const bucket = `${matchId}:${channelKey}`;
+  coalescedPatchQueue.set(bucket, { matchId, patch });
+  if (coalescedPatchInFlight.has(bucket)) return;
+
+  const drain = () => {
+    const item = coalescedPatchQueue.get(bucket);
+    if (!item) return;
+    coalescedPatchQueue.delete(bucket);
+    coalescedPatchInFlight.add(bucket);
+    void backendUpdateMatchState(item.matchId, item.patch).finally(() => {
+      coalescedPatchInFlight.delete(bucket);
+      if (coalescedPatchQueue.has(bucket)) drain();
+    });
+  };
+  drain();
 }
 
 async function backendCreateInvite(input: CreateInviteInput): Promise<Invite> {

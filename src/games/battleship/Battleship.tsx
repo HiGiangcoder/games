@@ -11,6 +11,7 @@ import {
   updateMatchState,
   type MatchRow,
 } from '@/lib/multiplayer';
+import { createMatchFastLink, type MatchFastLink } from '@/lib/matchTransport';
 import { InvitePanel } from '@/components/InvitePanel';
 import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './Battleship.css';
@@ -18,7 +19,6 @@ import './Battleship.css';
 type ShipId = 'CAR' | 'BAT' | 'CRU' | 'SUB' | 'DES';
 type Role = 'host' | 'guest';
 type UiMode = 'solo' | '1v1';
-type VersusKind = 'online' | 'local';
 type GridSize = 8 | 10;
 type FleetMode = 'classic' | 'custom-8way';
 type FiringMode = 'classic' | 'hit-streak' | 'salvo';
@@ -1221,28 +1221,7 @@ function ModeButtons({
         Solo
       </button>
       <button type="button" className={`btn ${mode === '1v1' ? 'btn-primary' : ''}`} disabled={disabled} onClick={() => onModeChange('1v1')}>
-        1v1
-      </button>
-    </div>
-  );
-}
-
-function VersusButtons({
-  kind,
-  onChange,
-  disabled = false,
-}: {
-  kind: VersusKind;
-  onChange: (kind: VersusKind) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="battleship-mode-group">
-      <button type="button" className={`btn ${kind === 'online' ? 'btn-primary' : ''}`} disabled={disabled} onClick={() => onChange('online')}>
-        Online
-      </button>
-      <button type="button" className={`btn ${kind === 'local' ? 'btn-primary' : ''}`} disabled={disabled} onClick={() => onChange('local')}>
-        Local 2P
+        1v1 Online
       </button>
     </div>
   );
@@ -1401,9 +1380,7 @@ function accuracyOf(shots: ShotRecord[], by?: Role): number {
 
 interface SoloProps {
   mode: UiMode;
-  versusKind: VersusKind;
   onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
   onScoreChange?: (score: number) => void;
   onHighScoreChange?: (best: number) => void;
   onExtraStatsChange?: (stats: GameExtraStat[]) => void;
@@ -1411,9 +1388,7 @@ interface SoloProps {
 
 function SoloGame({
   mode,
-  versusKind,
   onModeChange,
-  onVersusKindChange,
   onScoreChange,
   onHighScoreChange,
   onExtraStatsChange,
@@ -1786,7 +1761,6 @@ function SoloGame({
     <div className="battleship-root">
       <aside className="battleship-left">
         <ModeButtons mode={mode} onModeChange={onModeChange} />
-        <VersusButtons kind={versusKind} onChange={onVersusKindChange} />
         <div className="battleship-panel">
           <span className="battleship-stat-label">Solo vs AI</span>
           <div className="battleship-pills">
@@ -1971,466 +1945,13 @@ function SoloGame({
 }
 
 // ---------------------------------------------------------------------------
-// Local 2P pass-and-play with privacy shields
-// ---------------------------------------------------------------------------
-
-interface LocalProps {
-  mode: UiMode;
-  versusKind: VersusKind;
-  onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
-  onScoreChange?: (score: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
-}
-
-function LocalGame({
-  mode,
-  versusKind,
-  onModeChange,
-  onVersusKindChange,
-  onScoreChange,
-  onExtraStatsChange,
-}: LocalProps) {
-  const [rules, setRules] = useState<BattleshipRules>(defaultRules);
-  const [stage, setStage] = useState<'p1-setup' | 'shield-setup' | 'p2-setup' | 'shield-battle' | 'battle' | 'done'>(
-    'p1-setup',
-  );
-  const [fleets, setFleets] = useState<Record<Role, PlacedShip[]>>({ host: [], guest: [] });
-  const [activeSetup, setActiveSetup] = useState<Role>('host');
-  const [selectedShip, setSelectedShip] = useState<ShipId>('CAR');
-  const [horizontal, setHorizontal] = useState(true);
-  const [customDraft, setCustomDraft] = useState<Point[]>([]);
-  const [hover, setHover] = useState<Point | null>(null);
-  const [shots, setShots] = useState<ShotRecord[]>([]);
-  const [turn, setTurn] = useState<Role>('host');
-  const [salvoPins, setSalvoPins] = useState<Point[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [lastShotText, setLastShotText] = useState<string | null>(null);
-
-  const shotsRef = useRef(shots);
-  const fleetsRef = useRef(fleets);
-  useEffect(() => {
-    shotsRef.current = shots;
-  }, [shots]);
-  useEffect(() => {
-    fleetsRef.current = fleets;
-  }, [fleets]);
-
-  const activeFleet = fleets[activeSetup];
-  const validation = validateFleet(activeFleet, rules, true);
-  const complete = validation.complete;
-  const hostShots = shots.filter((shot) => shot.by === 'host');
-  const guestShots = shots.filter((shot) => shot.by === 'guest');
-  const sunkByHost = sunkShipsFrom(hostShots);
-  const sunkByGuest = sunkShipsFrom(guestShots);
-  const done = stage === 'done';
-  const hostWon = done && sunkByHost.length === SHIP_DEFS.length;
-  const salvoAllowance = turn === 'host' ? Math.max(1, SHIP_DEFS.length - sunkByGuest.length) : Math.max(1, SHIP_DEFS.length - sunkByHost.length);
-  const hostScore = hostShots.filter((shot) => shot.result !== 'miss').length * 10 + (hostWon ? 500 : 0);
-  const activeEnemyShips = SHIP_DEFS.length - (turn === 'host' ? sunkByHost.length : sunkByGuest.length);
-  const activeAccuracy = accuracyOf(turn === 'host' ? hostShots : guestShots, turn);
-  const localTurnLabel = done ? 'Over' : turn === 'host' ? 'P1' : 'P2';
-
-  useEffect(() => {
-    onScoreChange?.(hostScore);
-  }, [hostScore, onScoreChange]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Enemy Ships', value: `${activeEnemyShips}/${SHIP_DEFS.length}` },
-      { label: 'Accuracy', value: `${activeAccuracy}%` },
-      { label: 'Turn', value: localTurnLabel },
-    ]);
-  }, [activeEnemyShips, activeAccuracy, localTurnLabel, onExtraStatsChange]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
-
-  const restart = (nextRules: BattleshipRules) => {
-    setRules(nextRules);
-    setFleets({ host: [], guest: [] });
-    setActiveSetup('host');
-    setStage('p1-setup');
-    setSelectedShip('CAR');
-    setCustomDraft([]);
-    setShots([]);
-    setTurn('host');
-    setSalvoPins([]);
-    setNotice(null);
-    setLastShotText(null);
-  };
-
-  const ghost = (() => {
-    if (!hover || rules.fleetMode !== 'classic') return { cells: [] as Point[], valid: false };
-    const def = SHIP_BY_ID[selectedShip];
-    const cells: Point[] = [];
-    for (let i = 0; i < def.length; i++) {
-      cells.push({ x: horizontal ? hover.x + i : hover.x, y: horizontal ? hover.y : hover.y + i });
-    }
-    const candidate: PlacedShip = { id: selectedShip, length: def.length, cells };
-    const others = activeFleet.filter((ship) => ship.id !== selectedShip);
-    const result = validateFleet([...others, candidate], rules, true);
-    return { cells, valid: result.valid || result.complete };
-  })();
-
-  const setActiveFleet = (nextFleet: PlacedShip[]) => {
-    setFleets((prev) => ({ ...prev, [activeSetup]: nextFleet }));
-  };
-
-  const pickShip = (id: ShipId) => {
-    setSelectedShip(id);
-    const existing = activeFleet.find((ship) => ship.id === id);
-    setCustomDraft(rules.fleetMode === 'custom-8way' ? (existing?.cells ?? []) : []);
-  };
-
-  const handleSetupCell = (point: Point) => {
-    if (stage !== 'p1-setup' && stage !== 'p2-setup') return;
-    if (rules.fleetMode === 'classic') {
-      const def = SHIP_BY_ID[selectedShip];
-      const existing = activeFleet.find((ship) => ship.id === selectedShip);
-      if (existing?.cells.some((cell) => keyOf(cell.x, cell.y) === keyOf(point.x, point.y))) {
-        setActiveFleet(activeFleet.filter((ship) => ship.id !== selectedShip));
-        playSfx('back');
-        return;
-      }
-      const cells: Point[] = [];
-      for (let i = 0; i < def.length; i++) {
-        cells.push({ x: horizontal ? point.x + i : point.x, y: horizontal ? point.y : point.y + i });
-      }
-      const candidate: PlacedShip = { id: selectedShip, length: def.length, cells };
-      const nextFleet = [...activeFleet.filter((ship) => ship.id !== selectedShip), candidate];
-      const result = validateFleet(nextFleet, rules, true);
-      if (!result.valid && !result.complete) {
-        setNotice(result.reason ?? 'Cannot place there.');
-        playSfx('error');
-        return;
-      }
-      setActiveFleet(nextFleet);
-      setNotice(null);
-      playSfx('drop');
-      const nextDef = SHIP_DEFS.find((candidateDef) => !nextFleet.some((ship) => ship.id === candidateDef.id));
-      if (nextDef) setSelectedShip(nextDef.id);
-      return;
-    }
-
-    const def = SHIP_BY_ID[selectedShip];
-    const key = keyOf(point.x, point.y);
-    const exists = customDraft.some((cell) => keyOf(cell.x, cell.y) === key);
-    let nextDraft: Point[];
-    if (exists) nextDraft = customDraft.filter((cell) => keyOf(cell.x, cell.y) !== key);
-    else {
-      if (customDraft.length >= def.length) {
-        setNotice(`${def.name} already has ${def.length} cells.`);
-        playSfx('error');
-        return;
-      }
-      nextDraft = [...customDraft, point];
-    }
-    setCustomDraft(nextDraft);
-    const others = activeFleet.filter((ship) => ship.id !== selectedShip);
-    setActiveFleet(nextDraft.length > 0 ? [...others, { id: selectedShip, length: def.length, cells: nextDraft }] : others);
-    setNotice(nextDraft.length > 0 && !isConnected8Way(nextDraft) ? '⚠ Ship cells must stay connected (8-way).' : null);
-    playSfx(exists ? 'back' : 'select');
-  };
-
-  const handleRightClick = useCallback(() => {
-    if (rules.fleetMode === 'classic') {
-      setHorizontal((prev) => !prev);
-      playSfx('rotate');
-    }
-  }, [rules.fleetMode]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableFocused()) return;
-      if (e.code === 'KeyR') {
-        e.preventDefault();
-        handleRightClick();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleRightClick]);
-
-  const lockSetup = () => {
-    const result = validateFleet(activeFleet, rules);
-    if (!result.complete) {
-      setNotice(result.reason ?? 'Fleet is incomplete.');
-      playSfx('error');
-      return;
-    }
-    playSfx('confirmation');
-    if (activeSetup === 'host') {
-      setStage('shield-setup');
-    } else {
-      setStage('shield-battle');
-    }
-  };
-
-  const beginP2Setup = () => {
-    setActiveSetup('guest');
-    setSelectedShip('CAR');
-    setCustomDraft([]);
-    setStage('p2-setup');
-    playSfx('switch');
-  };
-
-  const beginBattle = () => {
-    setTurn('host');
-    setStage('battle');
-    playSfx('start');
-  };
-
-  const applyShot = (point: Point, by: Role) => {
-    const targetFleet = fleetsRef.current[otherRole(by)];
-    const prior = shotsRef.current.filter((shot) => shot.by === by);
-    if (prior.some((shot) => keyOf(shot.x, shot.y) === keyOf(point.x, point.y))) return;
-    const evaluated = evaluateShot(targetFleet, point.x, point.y, prior);
-    const record: ShotRecord = { ...evaluated, by, turnIndex: shotsRef.current.length };
-    let nextShots = [...shotsRef.current, record];
-    if (rules.noTouchBuffer && record.result === 'sunk' && record.sunkShip) {
-      const already = new Set(nextShots.map((shot) => keyOf(shot.x, shot.y)));
-      for (const mark of noTouchAutoMarks(record.sunkShip, rules.gridSize, already)) {
-        nextShots.push({ x: mark.x, y: mark.y, by, result: 'miss', turnIndex: nextShots.length });
-      }
-    }
-    setShots(nextShots);
-    shotsRef.current = nextShots;
-    setLastShotText(
-      `${by === 'host' ? 'P1' : 'P2'} fired ${notationOf(point.x, point.y)} — ${record.result === 'sunk' ? 'sunk a ship!' : record.result === 'hit' ? 'hit!' : 'miss.'}`,
-    );
-    playSfx(record.result === 'sunk' ? 'explosion' : record.result === 'hit' ? 'impactMetal' : 'miss');
-
-    const hostSunk = sunkShipsFrom(nextShots.filter((shot) => shot.by === 'host')).length;
-    const guestSunk = sunkShipsFrom(nextShots.filter((shot) => shot.by === 'guest')).length;
-    if (hostSunk >= SHIP_DEFS.length || guestSunk >= SHIP_DEFS.length) {
-      setStage('done');
-      playSfx(hostSunk >= SHIP_DEFS.length ? 'win' : 'gameover');
-      return;
-    }
-    const keepTurn = rules.firingMode === 'hit-streak' && record.result !== 'miss';
-    if (!keepTurn) {
-      setTurn(otherRole(by));
-      setStage('shield-battle');
-      setSalvoPins([]);
-    }
-  };
-
-  const handleBattleCell = (point: Point) => {
-    if (stage !== 'battle') return;
-    if (rules.firingMode === 'salvo') {
-      const key = keyOf(point.x, point.y);
-      const shotKeys = new Set(shots.filter((shot) => shot.by === turn).map((shot) => keyOf(shot.x, shot.y)));
-      if (shotKeys.has(key)) return;
-      setSalvoPins((prev) => {
-        if (prev.some((pin) => keyOf(pin.x, pin.y) === key)) return prev.filter((pin) => keyOf(pin.x, pin.y) !== key);
-        if (prev.length >= salvoAllowance) {
-          setNotice(`Salvo is limited to ${salvoAllowance} shots.`);
-          playSfx('error');
-          return prev;
-        }
-        return [...prev, point];
-      });
-      playSfx('select');
-      return;
-    }
-    applyShot(point, turn);
-  };
-
-  const fireSalvo = () => {
-    if (salvoPins.length !== salvoAllowance) return;
-    const pins = [...salvoPins];
-    setSalvoPins([]);
-    pins.forEach((pin, index) => {
-      window.setTimeout(() => applyShot(pin, turn), index * 160);
-    });
-  };
-
-  const setupActive = stage === 'p1-setup' || stage === 'p2-setup';
-  const shield = stage === 'shield-setup' || stage === 'shield-battle';
-
-  return (
-    <div className="battleship-root">
-      <aside className="battleship-left">
-        <ModeButtons mode={mode} onModeChange={onModeChange} />
-        <VersusButtons kind={versusKind} onChange={onVersusKindChange} />
-        <div className="battleship-panel">
-          <span className="battleship-stat-label">Local 2P · Pass-and-Play</span>
-          <RulesPills rules={rules} disabled={stage === 'battle'} onChange={restart} showTimers={false} />
-        </div>
-        {setupActive && (
-          <div className="battleship-panel">
-            <span className="battleship-stat-label">
-              {activeSetup === 'host' ? 'Player 1' : 'Player 2'} fleet ({activeFleet.filter((ship) => ship.cells.length === SHIP_BY_ID[ship.id].length).length}/5)
-            </span>
-            <FleetRoster fleet={activeFleet} selectedShip={selectedShip} onPick={pickShip} />
-            <div className="battleship-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  setActiveFleet(generateFleet(rules));
-                  setCustomDraft([]);
-                }}
-              >
-                {rules.fleetMode === 'custom-8way' ? '⚡ Random Shapes' : '⚡ Auto-Place'}
-              </button>
-              {rules.fleetMode === 'classic' ? (
-                <button type="button" className="btn" onClick={() => setHorizontal((prev) => !prev)}>
-                  ↻ Rotate
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setCustomDraft([]);
-                    setActiveFleet(activeFleet.filter((ship) => ship.id !== selectedShip));
-                  }}
-                >
-                  ↺ Clear Ship
-                </button>
-              )}
-            </div>
-            <button type="button" className="btn btn-primary" disabled={!complete} onClick={lockSetup}>
-              OK · Lock Fleet
-            </button>
-          </div>
-        )}
-        <div className="battleship-panel">
-          <span className="battleship-stat-label">Status</span>
-          <span className="battleship-stat-value">
-            {done ? (hostWon ? 'Player 1 wins!' : 'Player 2 wins!') : setupActive ? `Deploy — ${activeSetup === 'host' ? 'Player 1' : 'Player 2'}` : shield ? 'Pass the device' : `${turn === 'host' ? 'Player 1' : 'Player 2'} to fire`}
-          </span>
-          <p className="battleship-detail">
-            {done
-              ? `Accuracy P1 ${accuracyOf(hostShots, 'host')}% · P2 ${accuracyOf(guestShots, 'guest')}%`
-              : lastShotText ?? 'Ships stay hidden until sunk.'}
-          </p>
-          {notice && (
-            <p className="battleship-notice" role="alert">{notice}</p>
-          )}
-          {stage === 'battle' && rules.firingMode === 'salvo' && (
-            <>
-              <p className="battleship-detail">Salvo pins {salvoPins.length}/{salvoAllowance}</p>
-              <button type="button" className="btn btn-primary" disabled={salvoPins.length !== salvoAllowance} onClick={fireSalvo}>
-                🚀 Fire Salvo
-              </button>
-            </>
-          )}
-          {done && (
-            <button type="button" className="btn btn-primary" onClick={() => restart(rules)}>
-              Play Again
-            </button>
-          )}
-        </div>
-      </aside>
-
-      <div className="battleship-play">
-        {shield ? (
-          <div className="battleship-shield">
-            <h2>🛡 Pass the device</h2>
-            <p>
-              {stage === 'shield-setup'
-                ? 'Player 1 fleet is locked. Hand the device to Player 2 — tap when ready to place ships in secret.'
-                : `Hand the device to ${turn === 'host' ? 'Player 1' : 'Player 2'} for their shot. Previous targets stay hidden.`}
-            </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => (stage === 'shield-setup' ? beginP2Setup() : beginBattle())}
-            >
-              {stage === 'shield-setup' ? 'I am Player 2 — start placing' : `I am ${turn === 'host' ? 'Player 1' : 'Player 2'} — show my radar`}
-            </button>
-          </div>
-        ) : setupActive ? (
-          <div className="battleship-board-wrap battleship-board-wrap-single">
-            <BattleshipCanvas
-              size={rules.gridSize}
-              fleet={activeFleet}
-              shotsByKey={new Map()}
-              sunkShips={[]}
-              view="setup"
-              interactive
-              selectedShip={selectedShip}
-              ghostCells={ghost.cells}
-              ghostValid={ghost.valid}
-              revealedFleet={null}
-              customDraft={rules.fleetMode === 'custom-8way' ? customDraft : []}
-              hover={hover}
-              onCell={handleSetupCell}
-              onHover={setHover}
-              onRightClick={handleRightClick}
-              onDragCell={(point) => {
-                if (rules.fleetMode === 'custom-8way') handleSetupCell(point);
-              }}
-            />
-          </div>
-        ) : (
-          <div className="battleship-battle">
-            <div className="battleship-board-pane">
-              <span className="battleship-pane-label">🎯 {turn === 'host' ? 'Player 1' : 'Player 2'} firing</span>
-              <div className="battleship-board-wrap">
-                <BattleshipCanvas
-                  size={rules.gridSize}
-                  fleet={[]}
-                  shotsByKey={shotsMapFrom(turn === 'host' ? hostShots : guestShots)}
-                  sunkShips={turn === 'host' ? sunkByHost : sunkByGuest}
-                  view="target"
-                  interactive={stage === 'battle'}
-                  selectedShip={null}
-                  ghostCells={[]}
-                  ghostValid
-                  revealedFleet={done ? fleets[otherRole(turn)] : null}
-                  customDraft={[]}
-                  hover={hover}
-                  onCell={handleBattleCell}
-                  onHover={setHover}
-                />
-              </div>
-            </div>
-            <div className="battleship-board-pane battleship-board-pane-own">
-              <span className="battleship-pane-label">🛡 {turn === 'host' ? 'Player 1' : 'Player 2'} fleet</span>
-              <div className="battleship-board-wrap">
-                <BattleshipCanvas
-                  size={rules.gridSize}
-                  fleet={fleets[turn]}
-                  shotsByKey={shotsMapFrom(turn === 'host' ? guestShots : hostShots)}
-                  sunkShips={turn === 'host' ? sunkByGuest : sunkByHost}
-                  view="own"
-                  interactive={false}
-                  selectedShip={null}
-                  ghostCells={[]}
-                  ghostValid
-                  revealedFleet={null}
-                  customDraft={[]}
-                  hover={null}
-                  onCell={() => undefined}
-                  onHover={() => undefined}
-                />
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // 1v1 online (commit-reveal fog of war through matches.state)
 // ---------------------------------------------------------------------------
 
 interface OnlineProps {
   claimFirstPlayer: Role;
   mode: UiMode;
-  versusKind: VersusKind;
   onModeChange: (mode: UiMode) => void;
-  onVersusKindChange: (kind: VersusKind) => void;
   onScoreChange?: (score: number) => void;
   onHighScoreChange?: (best: number) => void;
   onExtraStatsChange?: (stats: GameExtraStat[]) => void;
@@ -2439,9 +1960,7 @@ interface OnlineProps {
 function OnlineGame({
   claimFirstPlayer,
   mode,
-  versusKind,
   onModeChange,
-  onVersusKindChange,
   onScoreChange,
   onHighScoreChange,
   onExtraStatsChange,
@@ -2472,10 +1991,27 @@ function OnlineGame({
   const [lastShotText, setLastShotText] = useState<string | null>(null);
   const [enemyShotFlash, setEnemyShotFlash] = useState(false);
 
+type BattleshipFastMessage =
+  | {
+      type: 'shot';
+      pendingShot: OnlineState['pendingShot'];
+      pendingSalvo: OnlineState['pendingSalvo'];
+      turnStartedAt: number;
+    }
+  | {
+      type: 'resolved';
+      battle: BattleState;
+      lobby: LobbyState;
+      commits: CommitState;
+    };
+
   const matchIdRef = useRef<string | null>(null);
   const roleRef = useRef<Role | null>(null);
+  const matchRowRef = useRef<MatchRow | null>(null);
+  const fastLinkRef = useRef<MatchFastLink<BattleshipFastMessage> | null>(null);
   const lobbyRef = useRef<LobbyState | null>(null);
   const battleRef = useRef<BattleState>(battle);
+  const commitsRef = useRef<CommitState>(commits);
   const fleetRef = useRef(myFleet);
   const saltRef = useRef<string | null>(null);
   const handledPendingRef = useRef<string>('');
@@ -2580,10 +2116,22 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
 
   const applyMatch = useCallback(
     (m: MatchRow) => {
+      matchRowRef.current = m;
       setMatchRow(m);
       const parsed = readOnlineState(m, claimFirstPlayer);
+      const currentRound = lobbyRef.current?.round;
+      const isSameBattleRound =
+        currentRound !== undefined &&
+        parsed.lobby.round === currentRound &&
+        parsed.lobby.phase === 'battle' &&
+        lobbyRef.current?.phase === 'battle';
+      // Never let a stale SSE echo regress a newer P2P-resolved battle turn!
+      if (isSameBattleRound && parsed.battle.turnIndex < battleRef.current.turnIndex) {
+        return;
+      }
       lobbyRef.current = parsed.lobby;
       battleRef.current = parsed.battle;
+      commitsRef.current = parsed.commits;
       setLobby(parsed.lobby);
       setBattle(parsed.battle);
       setCommits(parsed.commits);
@@ -2672,6 +2220,41 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
     return () => unsub();
   }, [matchId, applyMatch]);
 
+  // Open WebRTC P2P DataChannel for ~40ms Battleship shots & hit/miss resolution!
+  useEffect(() => {
+    if (!matchId || !role) return;
+    const link = createMatchFastLink<BattleshipFastMessage>(matchId, role, (msg) => {
+      if (msg.type === 'shot') {
+        if (lobbyRef.current?.phase !== 'battle') return;
+        setPendingShot(msg.pendingShot);
+        setPendingSalvo(msg.pendingSalvo);
+        return;
+      }
+      if (msg.type === 'resolved') {
+        if (
+          lobbyRef.current &&
+          msg.lobby.round === lobbyRef.current.round &&
+          msg.battle.turnIndex < battleRef.current.turnIndex
+        ) {
+          return;
+        }
+        lobbyRef.current = msg.lobby;
+        battleRef.current = msg.battle;
+        commitsRef.current = msg.commits;
+        setLobby(msg.lobby);
+        setBattle(msg.battle);
+        setCommits(msg.commits);
+        setPendingShot(null);
+        setPendingSalvo(null);
+      }
+    });
+    fastLinkRef.current = link;
+    return () => {
+      fastLinkRef.current = null;
+      link.close();
+    };
+  }, [matchId, role]);
+
   useEffect(() => {
     const phaseNow = lobby?.phase ?? null;
     const prev = prevPhaseRef.current;
@@ -2724,7 +2307,7 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lobby?.phase, lobby?.setupStartedAt, rules.setupTimerSec, rules.gridSize, rules.fleetMode, rules.noTouchBuffer, role]);
 
-  // Defender resolves a pending shot against the local fleet.
+  // Defender resolves a pending shot IMMEDIATELY against the local fleet (0 GETs, instant P2P reply!).
   useEffect(() => {
     if (!role || lobby?.phase !== 'battle') return;
     const activePending =
@@ -2738,95 +2321,108 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
     if (!activePending || activePending.by === role) return;
     const pendingKey = `${activePending.turnIndex}:${activePending.by}:${activePending.cells.map((c) => keyOf(c.x, c.y)).join(';')}`;
     if (handledPendingRef.current === pendingKey) return;
+    const defenderFleet = fleetRef.current;
+    if (defenderFleet.length === 0) return;
     handledPendingRef.current = pendingKey;
 
     const id = matchIdRef.current;
-    if (!id) return;
-    void (async () => {
-      const fresh = await getMatch(id);
-      if (!fresh) return;
-      const parsed = readOnlineState(fresh, claimFirstPlayer);
-      if (parsed.lobby.phase !== 'battle') return;
-      const currentBattle = parsed.battle;
-      const defenderFleet = fleetRef.current;
-      if (defenderFleet.length === 0) return;
+    const currentLobby = lobbyRef.current;
+    const currentBattle = battleRef.current;
+    if (!id || !currentLobby || currentLobby.phase !== 'battle') return;
 
-      const cellsToFire: Point[] = parsed.lobby.rules.firingMode === 'salvo' && parsed.pendingSalvo ? parsed.pendingSalvo.cells : parsed.pendingShot ? [{ x: parsed.pendingShot.x, y: parsed.pendingShot.y }] : activePending.cells;
-      const newRecords: ShotRecord[] = [];
-      let workingShots = [...currentBattle.shots];
-      for (const cell of cellsToFire) {
-        const prior = workingShots.filter((shot) => shot.by === activePending.by);
-        const evaluated = evaluateShot(defenderFleet, cell.x, cell.y, prior);
-        const record: ShotRecord = { ...evaluated, by: activePending.by, turnIndex: workingShots.length };
-        newRecords.push(record);
-        workingShots.push(record);
-        if (rules.noTouchBuffer && record.result === 'sunk' && record.sunkShip) {
-          const already = new Set(workingShots.map((shot) => keyOf(shot.x, shot.y)));
-          for (const mark of noTouchAutoMarks(record.sunkShip, rules.gridSize, already)) {
-            workingShots.push({ x: mark.x, y: mark.y, by: activePending.by, result: 'miss', turnIndex: workingShots.length });
-          }
+    const cellsToFire: Point[] = activePending.cells;
+    const newRecords: ShotRecord[] = [];
+    const workingShots = [...currentBattle.shots];
+    for (const cell of cellsToFire) {
+      const prior = workingShots.filter((shot) => shot.by === activePending.by);
+      const evaluated = evaluateShot(defenderFleet, cell.x, cell.y, prior);
+      const record: ShotRecord = { ...evaluated, by: activePending.by, turnIndex: workingShots.length };
+      newRecords.push(record);
+      workingShots.push(record);
+      if (rules.noTouchBuffer && record.result === 'sunk' && record.sunkShip) {
+        const already = new Set(workingShots.map((shot) => keyOf(shot.x, shot.y)));
+        for (const mark of noTouchAutoMarks(record.sunkShip, rules.gridSize, already)) {
+          workingShots.push({ x: mark.x, y: mark.y, by: activePending.by, result: 'miss', turnIndex: workingShots.length });
         }
       }
+    }
 
-      const sunkByShooter = sunkShipsFrom(workingShots.filter((shot) => shot.by === activePending.by)).length;
-      const sunkByDefender = sunkShipsFrom(workingShots.filter((shot) => shot.by === role)).length;
-      const allSunk = sunkByShooter >= SHIP_DEFS.length;
-      const keepTurn =
-        !allSunk &&
-        rules.firingMode === 'hit-streak' &&
-        newRecords.length === 1 &&
-        newRecords[0].result !== 'miss';
-      const nextTurn: Role = allSunk || !keepTurn ? otherRole(activePending.by) : activePending.by;
-      const sunkCounts = { ...currentBattle.sunkCounts };
-      sunkCounts[activePending.by] = sunkByShooter;
-      sunkCounts[role] = sunkByDefender;
+    const sunkByShooter = sunkShipsFrom(workingShots.filter((shot) => shot.by === activePending.by)).length;
+    const sunkByDefender = sunkShipsFrom(workingShots.filter((shot) => shot.by === role)).length;
+    const allSunk = sunkByShooter >= SHIP_DEFS.length;
+    const keepTurn =
+      !allSunk &&
+      rules.firingMode === 'hit-streak' &&
+      newRecords.length === 1 &&
+      newRecords[0].result !== 'miss';
+    const nextTurn: Role = allSunk || !keepTurn ? otherRole(activePending.by) : activePending.by;
+    const sunkCounts = { ...currentBattle.sunkCounts };
+    sunkCounts[activePending.by] = sunkByShooter;
+    sunkCounts[role] = sunkByDefender;
 
-      let nextLobby = parsed.lobby;
-      let nextCommits = parsed.commits;
-      if (allSunk) {
-        const revealSalt = saltRef.current ?? '';
-        nextLobby = {
-          ...parsed.lobby,
-          phase: 'done',
-          result: { winner: activePending.by, reason: 'sunk-all' },
-        };
-        nextCommits = {
-          ...parsed.commits,
-          ...(role === 'host'
-            ? { hostFleetReveal: defenderFleet, hostSalt: revealSalt }
-            : { guestFleetReveal: defenderFleet, guestSalt: revealSalt }),
-        };
-      }
+    let nextLobby = currentLobby;
+    let nextCommits = commitsRef.current;
+    if (allSunk) {
+      const revealSalt = saltRef.current ?? '';
+      nextLobby = {
+        ...currentLobby,
+        phase: 'done',
+        result: { winner: activePending.by, reason: 'sunk-all' },
+      };
+      nextCommits = {
+        ...nextCommits,
+        ...(role === 'host'
+          ? { hostFleetReveal: defenderFleet, hostSalt: revealSalt }
+          : { guestFleetReveal: defenderFleet, guestSalt: revealSalt }),
+      };
+    }
 
-      await updateMatchState(id, {
-        state: {
-          ...fresh.state,
-          lobby: nextLobby,
-          commits: nextCommits,
-          battle: {
-            turn: nextTurn,
-            shots: workingShots,
-            sunkCounts,
-            turnIndex: workingShots.length,
-          },
-          pendingShot: null,
-          pendingSalvo: null,
-        },
-        status: allSunk ? 'finished' : 'playing',
-        winnerUserId: allSunk
-          ? activePending.by === 'host'
-            ? fresh.hostUserId
-            : fresh.guestUserId
-          : undefined,
-        turnUserId: allSunk
-          ? null
-          : nextTurn === 'host'
-            ? fresh.hostUserId
-            : fresh.guestUserId,
-      });
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingShot, pendingSalvo, lobby?.phase, rules.firingMode, rules.gridSize, rules.noTouchBuffer, role, claimFirstPlayer]);
+    const nextBattle: BattleState = {
+      turn: nextTurn,
+      shots: workingShots,
+      sunkCounts,
+      turnIndex: workingShots.length,
+    };
+
+    // 1. Apply locally + send instant P2P result back to shooter (~25ms!)
+    lobbyRef.current = nextLobby;
+    battleRef.current = nextBattle;
+    commitsRef.current = nextCommits;
+    setLobby(nextLobby);
+    setBattle(nextBattle);
+    setCommits(nextCommits);
+    setPendingShot(null);
+    setPendingSalvo(null);
+    fastLinkRef.current?.send({
+      type: 'resolved',
+      battle: nextBattle,
+      lobby: nextLobby,
+      commits: nextCommits,
+    });
+
+    // 2. Persist atomically in ONE single PATCH (zero GET!)
+    const row = matchRowRef.current;
+    void updateMatchState(id, {
+      statePatch: {
+        lobby: nextLobby,
+        commits: nextCommits,
+        battle: nextBattle,
+        pendingShot: null,
+        pendingSalvo: null,
+      },
+      status: allSunk ? 'finished' : 'playing',
+      winnerUserId: allSunk
+        ? activePending.by === 'host'
+          ? row?.hostUserId ?? null
+          : row?.guestUserId ?? null
+        : undefined,
+      turnUserId: allSunk
+        ? null
+        : nextTurn === 'host'
+          ? row?.hostUserId ?? null
+          : row?.guestUserId ?? null,
+    });
+  }, [pendingShot, pendingSalvo, lobby?.phase, rules.firingMode, rules.gridSize, rules.noTouchBuffer, role]);
 
   const setReady = useCallback(async () => {
     const id = matchIdRef.current;
@@ -3012,28 +2608,36 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
       const currentBattle = battleRef.current;
       if (!id || !r || !currentLobby || currentLobby.phase !== 'battle' || currentBattle.turn !== r) return;
       const turnIndex = currentBattle.turnIndex;
-      await mergeMatchState(id, (state) => {
-        const lb = parseLobby(state.lobby, claimFirstPlayer);
-        if (lb.phase !== 'battle') return state;
-        const bt = parseBattle(state.battle, lb.firstPlayer);
-        if (bt.turn !== r || bt.turnIndex !== turnIndex) return state;
-        if (currentLobby.rules.firingMode === 'salvo') {
-          return {
-            ...state,
-            pendingSalvo: { cells, by: r, turnIndex },
-            pendingShot: null,
-            lobby: { ...lb, turnStartedAt: Date.now() },
-          };
-        }
-        return {
-          ...state,
-          pendingShot: { x: cells[0].x, y: cells[0].y, by: r, turnIndex },
-          pendingSalvo: null,
-          lobby: { ...lb, turnStartedAt: Date.now() },
-        };
+      const now = Date.now();
+      const nextPendingShot: OnlineState['pendingShot'] =
+        currentLobby.rules.firingMode === 'salvo'
+          ? null
+          : { x: cells[0].x, y: cells[0].y, by: r, turnIndex };
+      const nextPendingSalvo: OnlineState['pendingSalvo'] =
+        currentLobby.rules.firingMode === 'salvo'
+          ? { cells, by: r, turnIndex }
+          : null;
+
+      // 1. Optimistic local pending + instant P2P delivery to defender (~25ms!)
+      setPendingShot(nextPendingShot);
+      setPendingSalvo(nextPendingSalvo);
+      fastLinkRef.current?.send({
+        type: 'shot',
+        pendingShot: nextPendingShot,
+        pendingSalvo: nextPendingSalvo,
+        turnStartedAt: now,
+      });
+
+      // 2. Single atomic PATCH (no GET roundtrip!)
+      await updateMatchState(id, {
+        statePatch: {
+          pendingShot: nextPendingShot,
+          pendingSalvo: nextPendingSalvo,
+        },
+        lobbyPatch: { turnStartedAt: now },
       });
     },
-    [claimFirstPlayer],
+    [],
   );
 
   const handleBattleCell = (point: Point) => {
@@ -3190,7 +2794,6 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
     <div className="battleship-root">
       <aside className="battleship-left">
         <ModeButtons mode={mode} onModeChange={onModeChange} disabled={phase === 'battle'} />
-        <VersusButtons kind={versusKind} onChange={onVersusKindChange} disabled={phase === 'battle'} />
 
         {role !== 'guest' && (
           <InvitePanel
@@ -3464,7 +3067,6 @@ export default function Battleship({ onScoreChange, onHighScoreChange, onExtraSt
     const { matchId, mode: urlMode } = parseMatchParams();
     return matchId && urlMode === 'online' ? '1v1' : 'solo';
   });
-  const [versusKind, setVersusKind] = useState<VersusKind>('online');
   const [firstPlayer, setFirstPlayer] = useState<Role>(() => nextBattleshipFirstPlayer);
   const starterSettledRef = useRef(false);
 
@@ -3483,34 +3085,13 @@ export default function Battleship({ onScoreChange, onHighScoreChange, onExtraSt
     playSfx('switch');
   };
 
-  const handleVersusKindChange = (kind: VersusKind) => {
-    setVersusKind(kind);
-    setMode('1v1');
-    playSfx('switch');
-  };
-
   if (mode === 'solo') {
     return (
       <SoloGame
         mode={mode}
-        versusKind={versusKind}
         onModeChange={handleModeChange}
-        onVersusKindChange={handleVersusKindChange}
         onScoreChange={onScoreChange}
         onHighScoreChange={onHighScoreChange}
-        onExtraStatsChange={onExtraStatsChange}
-      />
-    );
-  }
-
-  if (versusKind === 'local') {
-    return (
-      <LocalGame
-        mode={mode}
-        versusKind={versusKind}
-        onModeChange={handleModeChange}
-        onVersusKindChange={handleVersusKindChange}
-        onScoreChange={onScoreChange}
         onExtraStatsChange={onExtraStatsChange}
       />
     );
@@ -3521,9 +3102,7 @@ export default function Battleship({ onScoreChange, onHighScoreChange, onExtraSt
       key={`online-${firstPlayer}`}
       claimFirstPlayer={firstPlayer}
       mode={mode}
-      versusKind={versusKind}
       onModeChange={handleModeChange}
-      onVersusKindChange={handleVersusKindChange}
       onScoreChange={onScoreChange}
       onHighScoreChange={onHighScoreChange}
       onExtraStatsChange={onExtraStatsChange}

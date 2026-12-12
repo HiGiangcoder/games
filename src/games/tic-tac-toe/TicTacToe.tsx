@@ -11,6 +11,7 @@ import {
   updateMatchState,
   type MatchRow,
 } from '@/lib/multiplayer';
+import { createMatchFastLink, type MatchFastLink } from '@/lib/matchTransport';
 import { InvitePanel } from '@/components/InvitePanel';
 import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './TicTacToe.css';
@@ -903,6 +904,8 @@ function OnlineGame({
 
   const matchIdRef = useRef<string | null>(null);
   const roleRef = useRef<Role | null>(null);
+  const matchRowRef = useRef<MatchRow | null>(null);
+  const fastLinkRef = useRef<MatchFastLink<{ type: 'move'; board: SerializedBoard; lobby: LobbyState }> | null>(null);
   const lobbyRef = useRef<LobbyState | null>(null);
   const boardRef = useRef<BoardState>(board);
   const prevPhaseRef = useRef<LobbyState['phase'] | null>(null);
@@ -911,8 +914,18 @@ function OnlineGame({
 
   const applyMatch = useCallback(
     (m: MatchRow) => {
+      matchRowRef.current = m;
       setMatchRow(m);
       const parsed = readOnlineState(m, claimFirstPlayer);
+      if (
+        lobbyRef.current &&
+        parsed.lobby.round === lobbyRef.current.round &&
+        parsed.lobby.phase === 'running' &&
+        lobbyRef.current.phase === 'running' &&
+        parsed.board.marks.size < boardRef.current.marks.size
+      ) {
+        return;
+      }
       lobbyRef.current = parsed.lobby;
       boardRef.current = parsed.board;
       setLobby(parsed.lobby);
@@ -957,6 +970,35 @@ function OnlineGame({
     });
     return () => unsub();
   }, [matchId, applyMatch]);
+
+  // WebRTC P2P DataChannel for ~25ms instant move delivery.
+  useEffect(() => {
+    if (!matchId || !role) return;
+    const link = createMatchFastLink<{ type: 'move'; board: SerializedBoard; lobby: LobbyState }>(
+      matchId,
+      role,
+      (msg) => {
+        if (msg.type !== 'move') return;
+        const parsedBoard = parseBoard(msg.board, msg.lobby.firstPlayer);
+        if (
+          lobbyRef.current &&
+          msg.lobby.round === lobbyRef.current.round &&
+          parsedBoard.marks.size < boardRef.current.marks.size
+        ) {
+          return;
+        }
+        lobbyRef.current = msg.lobby;
+        boardRef.current = parsedBoard;
+        setLobby(msg.lobby);
+        setBoard(parsedBoard);
+      },
+    );
+    fastLinkRef.current = link;
+    return () => {
+      fastLinkRef.current = null;
+      link.close();
+    };
+  }, [matchId, role]);
 
   // End-of-round sound when the lobby flips to done.
   useEffect(() => {
@@ -1077,7 +1119,7 @@ function OnlineGame({
     const next = applyMove(currentBoard, x, y);
     if (!next) return;
 
-    const baseMoves = currentBoard.marks.size;
+    const serialized = serializeBoard(next);
     let nextLobby = currentLobby;
     if (next.winner) {
       const winnerRole: Role = next.winner === 'X' ? 'host' : 'guest';
@@ -1094,36 +1136,26 @@ function OnlineGame({
     setNotice(null);
     if (!next.winner) playSfx('click');
 
-    void (async () => {
-      const fresh = await getMatch(id);
-      if (!fresh) return;
-      const parsed = readOnlineState(fresh, claimFirstPlayer);
-      const stale =
-        parsed.lobby.phase !== 'running' ||
-        parsed.board.turn !== myMark ||
-        parsed.board.marks.size !== baseMoves ||
-        parsed.board.marks.has(keyOf(x, y));
-      if (stale) {
-        applyMatch(fresh);
-        setNotice('The board changed — please try again.');
-        return;
-      }
-      const winnerRole: Role | null = next.winner ? (next.winner === 'X' ? 'host' : 'guest') : null;
-      await updateMatchState(id, {
-        state: { ...fresh.state, lobby: nextLobby, board: serializeBoard(next) },
-        status: next.winner ? 'finished' : 'playing',
-        winnerUserId: next.winner
-          ? winnerRole === 'host'
-            ? fresh.hostUserId
-            : fresh.guestUserId
-          : undefined,
-        turnUserId: next.winner
-          ? null
-          : next.turn === 'X'
-            ? fresh.hostUserId
-            : fresh.guestUserId,
-      });
-    })();
+    // 1. Instant P2P delivery (~25ms!)
+    fastLinkRef.current?.send({ type: 'move', board: serialized, lobby: nextLobby });
+
+    // 2. Persist atomically in ONE single PATCH (no GET roundtrip!)
+    const row = matchRowRef.current;
+    const winnerRole: Role | null = next.winner ? (next.winner === 'X' ? 'host' : 'guest') : null;
+    void updateMatchState(id, {
+      statePatch: { lobby: nextLobby, board: serialized },
+      status: next.winner ? 'finished' : 'playing',
+      winnerUserId: next.winner
+        ? winnerRole === 'host'
+          ? row?.hostUserId ?? null
+          : row?.guestUserId ?? null
+        : undefined,
+      turnUserId: next.winner
+        ? null
+        : next.turn === 'X'
+          ? row?.hostUserId ?? null
+          : row?.guestUserId ?? null,
+    });
   };
 
   const myReady = lobby ? (role === 'host' ? lobby.ready.host : lobby.ready.guest) : false;

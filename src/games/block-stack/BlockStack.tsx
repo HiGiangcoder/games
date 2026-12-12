@@ -4,6 +4,7 @@ import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
+  coalescedUpdateMatchState,
   enterMatchAsParticipant,
   getMatch,
   parseMatchParams,
@@ -11,6 +12,7 @@ import {
   updateMatchState,
   type MatchRow,
 } from '@/lib/multiplayer';
+import { createMatchFastLink, type MatchFastLink } from '@/lib/matchTransport';
 import { InvitePanel } from '@/components/InvitePanel';
 import { ChatTrigger } from '@/components/chat/ChatTrigger';
 import './BlockStack.css';
@@ -66,7 +68,8 @@ const ROWS = 20;
 const NEXT_COUNT = 5;
 const SPRINT_LINES = 40;
 const SPRINT_TICK_MS = 800;
-const SYNC_MS = 350;
+const SYNC_MS = 120;
+const CHECKPOINT_MS = 1200;
 const SPRINT_BEST_KEY = 'sprint40Best';
 
 // The 7 standard tetrominoes (4 cells each), in their classic spawn orientations.
@@ -402,15 +405,12 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
     if (ok) resultWrittenRef.current = true;
   }, []);
 
-  /** Publish my board snapshot (read-merge-write on match.state.players[role]). */
-  const sendState = useCallback(async (): Promise<void> => {
-    const id = matchIdRef.current;
-    const r = roleRef.current;
-    if (!id || !r) return;
-    const fresh = await getMatch(id);
-    if (!fresh) return;
-    const st = { ...(fresh.state ?? {}) };
-    const payload: PlayerSync = {
+  const fastLinkRef = useRef<MatchFastLink<{ type: 'board'; sync: PlayerSync }> | null>(null);
+  const lastBoardSigRef = useRef('');
+  const lastCheckpointAtRef = useRef(0);
+
+  const buildPlayerSync = useCallback((): PlayerSync => {
+    return {
       board: encodeBoard(boardRef.current, pieceRef.current),
       score: scoreRef.current,
       lines: linesRef.current,
@@ -418,24 +418,56 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
       done: finishedRef.current,
       timeMs: elapsedRef.current,
     };
-    const players = { ...((st.players as Record<string, PlayerSync> | undefined) ?? {}), [r]: payload };
-    await updateMatchState(id, { state: { ...st, players } });
   }, []);
 
+  /** Publish my board snapshot via instant P2P (~25ms) + coalesced single-PATCH checkpoint (zero GET!). */
+  const sendState = useCallback(
+    async (forceCheckpoint = false): Promise<void> => {
+      const id = matchIdRef.current;
+      const r = roleRef.current;
+      if (!id || !r) return;
+      const payload = buildPlayerSync();
+      const sig = `${payload.score}:${payload.lines}:${payload.toppedOut}:${payload.done}:${payload.board}`;
+      if (!forceCheckpoint && sig === lastBoardSigRef.current) return;
+      lastBoardSigRef.current = sig;
+
+      fastLinkRef.current?.sendCoalesced('board', { type: 'board', sync: payload });
+
+      const now = performance.now();
+      if (forceCheckpoint || now - lastCheckpointAtRef.current >= CHECKPOINT_MS) {
+        lastCheckpointAtRef.current = now;
+        coalescedUpdateMatchState(id, 'player', { playerRole: r, playerState: payload });
+      }
+    },
+    [buildPlayerSync],
+  );
+
   /**
-   * Final publish on game end: the board snapshot (with toppedOut/done flags)
-   * must land BEFORE the lobby flips to done, otherwise the sync interval stops
-   * and the opponent never sees the final state. Serialized to avoid the two
-   * read-merge-writes clobbering each other.
+   * Atomic final publish on game end: updates BOTH final board snapshot AND flips lobby to done
+   * in a single server PATCH (no GET, no race).
    */
   const publishEnd = useCallback(
     (result: NonNullable<LobbyState['result']>) => {
+      const id = matchIdRef.current;
+      const r = roleRef.current;
+      if (!id || !r) return;
+      const payload = buildPlayerSync();
+      fastLinkRef.current?.send({ type: 'board', sync: payload });
       void (async () => {
-        await sendState();
-        await writeDone(result);
+        if (resultWrittenRef.current || lobbyRef.current?.phase !== 'running') {
+          await updateMatchState(id, { playerRole: r, playerState: payload });
+          return;
+        }
+        const ok = await updateMatchState(id, {
+          playerRole: r,
+          playerState: payload,
+          lobbyPatch: { phase: 'done', result },
+          status: 'finished',
+        });
+        if (ok) resultWrittenRef.current = true;
       })();
     },
-    [sendState, writeDone],
+    [buildPlayerSync],
   );
 
   const finishSprint = useCallback(() => {
@@ -854,6 +886,21 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
     });
     return () => unsub();
   }, [matchId, applyMatch]);
+
+  // WebRTC P2P DataChannel for instant opponent board sync (~25ms).
+  useEffect(() => {
+    if (!matchId || !role) return;
+    const link = createMatchFastLink<{ type: 'board'; sync: PlayerSync }>(matchId, role, (msg) => {
+      if (msg.type !== 'board') return;
+      opponentRef.current = msg.sync;
+      setOpponent(msg.sync);
+    });
+    fastLinkRef.current = link;
+    return () => {
+      fastLinkRef.current = null;
+      link.close();
+    };
+  }, [matchId, role]);
 
   // React to lobby phase transitions: simultaneous start, game end, and
   // returning to the lobby (whoever clicks "Return to lobby" resets both sides).
