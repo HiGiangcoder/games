@@ -1,5 +1,19 @@
 import { createServer } from 'node:http';
-import { openDatabase, publicUser, mapChatMessage, mapMatch, mapInvite, normalizeTimestamp, safeJson, nowIso, uid } from './db.mjs';
+import { createReadStream, mkdirSync } from 'node:fs';
+import { appendFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import {
+  openDatabase,
+  publicUser,
+  mapChatMessage,
+  mapChatAttachment,
+  mapMatch,
+  mapInvite,
+  normalizeTimestamp,
+  safeJson,
+  nowIso,
+  uid,
+} from './db.mjs';
 import {
   normalizeUsername,
   validateUsername,
@@ -22,11 +36,28 @@ import { RealtimeHub } from './realtime.mjs';
 const PORT = Number(process.env.PORT || 4000);
 const HOST = process.env.HOST || '0.0.0.0';
 const DATABASE_PATH = process.env.DATABASE_PATH || '/data/orz-games.sqlite';
+const UPLOADS_DIR =
+  DATABASE_PATH === ':memory:' ? '/tmp/orz-games-uploads' : join(dirname(DATABASE_PATH), 'uploads');
 const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB per attachment
+const UPLOAD_CHUNK_BYTES = 512 * 1024; // 512 KB chunks stay well under stock Nginx 1m limit
+const MAX_UPLOAD_CHUNK_BYTES = 700 * 1024;
+const PENDING_UPLOAD_TTL_MS = 10 * 60 * 1000;
+const ATTACHMENT_ID_RE = /^att_[a-z0-9]{6,40}$/i;
+const SAFE_INLINE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const db = openDatabase(DATABASE_PATH);
 const hub = new RealtimeHub();
 const presenceByTab = new Map();
+const pendingUploads = new Map();
 
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
@@ -59,6 +90,54 @@ async function readJson(req) {
     return JSON.parse(text);
   } catch {
     throw httpError(400, 'Request body must be valid JSON.');
+  }
+}
+
+async function readBinary(req, maxBytes) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) throw httpError(413, 'Upload chunk is too large.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function sanitizeAttachmentFilename(raw) {
+  const cleaned = String(raw || '')
+    .replace(/[\r\n\t\0]/g, ' ')
+    .replace(/[\\/:"*?<>|]/g, '_')
+    .trim()
+    .slice(0, 120);
+  return cleaned || 'file';
+}
+
+function normalizeMimeType(raw) {
+  const base = String(raw || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (base === 'image/jpg') return 'image/jpeg';
+  if (/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(base) && base.length <= 100) return base;
+  return 'application/octet-stream';
+}
+
+function asciiFallbackFilename(name) {
+  const ascii = String(name || 'file')
+    .replace(/[^\x20-\x7e]/g, '_')
+    .replace(/["\\]/g, '_')
+    .trim();
+  return ascii || 'file';
+}
+
+function cleanupPendingUploads() {
+  const cutoff = Date.now() - PENDING_UPLOAD_TTL_MS;
+  for (const [id, entry] of pendingUploads.entries()) {
+    if (entry.updatedAt < cutoff) {
+      pendingUploads.delete(id);
+      void unlink(entry.partPath).catch(() => undefined);
+    }
   }
 }
 
@@ -372,6 +451,183 @@ async function handleChat(req, res, pathname, method, url) {
       groupMessages: [],
     });
     return true;
+  }
+
+  if (pathname === '/api/chat/attachments/init') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    cleanupPendingUploads();
+    const body = await readJson(req);
+    const expectedSize = Number(body.size);
+    if (!Number.isFinite(expectedSize) || expectedSize <= 0) {
+      throw httpError(400, 'Cannot upload an empty file.');
+    }
+    if (expectedSize > MAX_ATTACHMENT_BYTES) {
+      throw httpError(413, 'File exceeds the 10 MB limit.');
+    }
+    const filename = sanitizeAttachmentFilename(body.filename);
+    const mimeType = normalizeMimeType(body.mimeType);
+    const width =
+      Number.isFinite(Number(body.width)) && Number(body.width) > 0
+        ? Math.min(20000, Math.round(Number(body.width)))
+        : null;
+    const height =
+      Number.isFinite(Number(body.height)) && Number(body.height) > 0
+        ? Math.min(20000, Math.round(Number(body.height)))
+        : null;
+
+    const id = uid('att');
+    const partPath = join(UPLOADS_DIR, `${id}.part`);
+    const finalPath = join(UPLOADS_DIR, id);
+    mkdirSync(UPLOADS_DIR, { recursive: true });
+    await writeFile(partPath, Buffer.alloc(0));
+
+    pendingUploads.set(id, {
+      id,
+      uploaderId: user.id,
+      uploaderUsername: user.username,
+      filename,
+      mimeType,
+      expectedSize: Math.round(expectedSize),
+      receivedBytes: 0,
+      width,
+      height,
+      partPath,
+      finalPath,
+      updatedAt: Date.now(),
+    });
+
+    sendJson(res, 201, {
+      uploadId: id,
+      chunkSize: UPLOAD_CHUNK_BYTES,
+      maxBytes: MAX_ATTACHMENT_BYTES,
+    });
+    return true;
+  }
+
+  const chunkMatch = pathname.match(/^\/api\/chat\/attachments\/([^/]+)\/chunk$/);
+  if (chunkMatch) {
+    if (method !== 'PUT') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    const id = decodeURIComponent(chunkMatch[1]);
+    if (!ATTACHMENT_ID_RE.test(id)) throw httpError(400, 'Invalid attachment id.');
+    const pending = pendingUploads.get(id);
+    if (!pending || pending.uploaderId !== user.id) {
+      throw httpError(404, 'Upload session expired. Please try again.');
+    }
+    const buf = await readBinary(req, MAX_UPLOAD_CHUNK_BYTES);
+    if (buf.length === 0) throw httpError(400, 'Empty upload chunk.');
+    if (pending.receivedBytes + buf.length > pending.expectedSize) {
+      pendingUploads.delete(id);
+      await unlink(pending.partPath).catch(() => undefined);
+      throw httpError(413, 'Uploaded data exceeded declared file size.');
+    }
+    await appendFile(pending.partPath, buf);
+    pending.receivedBytes += buf.length;
+    pending.updatedAt = Date.now();
+    sendJson(res, 200, {
+      uploadId: id,
+      receivedBytes: pending.receivedBytes,
+      expectedSize: pending.expectedSize,
+    });
+    return true;
+  }
+
+  const completeMatch = pathname.match(/^\/api\/chat\/attachments\/([^/]+)\/complete$/);
+  if (completeMatch) {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    const id = decodeURIComponent(completeMatch[1]);
+    if (!ATTACHMENT_ID_RE.test(id)) throw httpError(400, 'Invalid attachment id.');
+    const pending = pendingUploads.get(id);
+    if (!pending || pending.uploaderId !== user.id) {
+      throw httpError(404, 'Upload session expired. Please try again.');
+    }
+    if (pending.receivedBytes !== pending.expectedSize) {
+      pendingUploads.delete(id);
+      await unlink(pending.partPath).catch(() => undefined);
+      throw httpError(400, 'Incomplete file upload. Please try again.');
+    }
+    await rename(pending.partPath, pending.finalPath);
+    pendingUploads.delete(id);
+    const createdAt = nowIso();
+    db.prepare(
+      `INSERT INTO chat_attachments
+       (id, uploader_id, uploader_username, filename, mime_type, size_bytes, width, height, storage_path, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      pending.id,
+      pending.uploaderId,
+      pending.uploaderUsername,
+      pending.filename,
+      pending.mimeType,
+      pending.expectedSize,
+      pending.width,
+      pending.height,
+      pending.finalPath,
+      createdAt,
+    );
+    logAccess({
+      user,
+      eventType: 'chat_attachment_upload',
+      req,
+      metadata: { id: pending.id, size: pending.expectedSize, mimeType: pending.mimeType },
+    });
+    const row = db.prepare('SELECT * FROM chat_attachments WHERE id = ?').get(pending.id);
+    sendJson(res, 201, { attachment: mapChatAttachment(row) });
+    return true;
+  }
+
+  const attachmentMatch = pathname.match(/^\/api\/chat\/attachments\/([^/]+)$/);
+  if (attachmentMatch) {
+    const id = decodeURIComponent(attachmentMatch[1]);
+    if (!ATTACHMENT_ID_RE.test(id)) throw httpError(400, 'Invalid attachment id.');
+
+    if (method === 'DELETE') {
+      const user = requireUser(req);
+      const pending = pendingUploads.get(id);
+      if (pending && pending.uploaderId === user.id) {
+        pendingUploads.delete(id);
+        await unlink(pending.partPath).catch(() => undefined);
+      }
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    if (method === 'GET') {
+      requireUser(req);
+      const row = db.prepare('SELECT * FROM chat_attachments WHERE id = ?').get(id);
+      if (!row) throw httpError(404, 'Attachment not found.');
+      const filePath = join(UPLOADS_DIR, id);
+      let fileInfo;
+      try {
+        fileInfo = await stat(filePath);
+      } catch {
+        throw httpError(404, 'Attachment file is missing.');
+      }
+      const forceDownload = url.searchParams.get('download') === '1';
+      const isSafeInlineImage = !forceDownload && SAFE_INLINE_IMAGE_MIMES.has(row.mime_type);
+      const contentType = isSafeInlineImage ? row.mime_type : 'application/octet-stream';
+      const dispositionType = isSafeInlineImage ? 'inline' : 'attachment';
+      const fallbackName = asciiFallbackFilename(row.filename);
+      const encodedName = encodeURIComponent(row.filename);
+
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': fileInfo.size,
+        'Content-Disposition': `${dispositionType}; filename="${fallbackName}"; filename*=UTF-8''${encodedName}`,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': 'sandbox',
+        'Cache-Control': 'private, max-age=31536000, immutable',
+      });
+      const stream = createReadStream(filePath);
+      stream.on('error', () => {
+        if (!res.destroyed) res.destroy();
+      });
+      stream.pipe(res);
+      return true;
+    }
+    throw httpError(405, 'Method not allowed.');
   }
 
   return false;

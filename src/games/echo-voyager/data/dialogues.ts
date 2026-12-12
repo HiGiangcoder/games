@@ -132,6 +132,36 @@ const cafeEpisodes: DialogueEpisode[] = [
       ),
     ],
   ),
+  episode(
+    'cafe',
+    'cafe-rain-check',
+    'The Rain Check',
+    'A2',
+    'london',
+    'Another wet afternoon at the Midnight Sky cafe, window seats full.',
+    'Mira',
+    'Mira keeps a spare umbrella behind the counter for regulars who forget theirs.',
+    [
+      turn(
+        'Back again? The rain really seems to follow you.',
+        'Lại là bạn à? Cơn mưa có vẻ thực sự đi theo bạn.',
+        branch('friendly', 'It does! I came back for another flat white.', 'Đúng vậy! Mình quay lại để uống thêm một flat white.', 'Say the rain brought you back and order another flat white.', ['rain', 'back', 'flat'], 'Good answer. Same seat by the window?', 'Câu trả lời hay đấy. Vẫn chỗ cạnh cửa sổ chứ?'),
+        branch('direct', 'I forgot my umbrella. Do you have one I can borrow?', 'Mình quên ô rồi. Bạn có cái nào cho mình mượn không?', 'Explain that you forgot your umbrella and ask to borrow one.', ['forgot', 'umbrella', 'borrow'], 'There is a spare one by the door. Bring it back whenever.', 'Có một cái dự phòng cạnh cửa. Bao giờ trả lại cũng được.', 2),
+      ),
+      turn(
+        'Are you meeting someone, or is this a quiet solo visit?',
+        'Bạn đang gặp ai hay chỉ ghé một mình cho yên tĩnh?',
+        branch('friendly', 'A friend from work is joining me. We are trying the new bakery.', 'Một người bạn ở chỗ làm sẽ đến. Tụi mình định thử tiệm bánh mới.', 'Say a work friend is joining and mention the new bakery.', ['friend', 'work', 'bakery'], 'Then you need two cinnamon buns. They just came out of the oven.', 'Vậy bạn cần hai cái bánh cuộn quế. Chúng vừa ra lò đấy.'),
+        branch('funny', 'Just me and my laptop. We are very romantic.', 'Chỉ có mình và laptop. Tụi mình rất lãng mạn.', 'Joke that you and your laptop are on a romantic date.', ['laptop', 'romantic'], 'The laptop never complains about the music. Smart choice.', 'Laptop chẳng bao giờ phàn nàn về nhạc. Lựa chọn khôn ngoan.', 2),
+      ),
+      turn(
+        'Tell your friend the cinnamon buns are fresh today.',
+        'Nói với bạn của bạn là bánh cuộn quế hôm nay mới ra lò nhé.',
+        branch('friendly', 'I will. Thanks for remembering my order, by the way.', 'Mình sẽ nói. Cảm ơn vì đã nhớ món của mình nhé.', 'Promise to tell your friend and thank Mira for remembering your order.', ['tell', 'remember', 'order'], 'Regulars are easy to remember. Especially the polite ones.', 'Khách quen thì dễ nhớ mà. Nhất là người lịch sự.'),
+        branch('direct', 'Perfect. How much do I owe you for the coffee?', 'Tuyệt. Mình nợ bạn bao nhiêu tiền cà phê?', 'Ask how much you owe for the coffee.', ['much', 'owe', 'coffee'], 'Four fifty, and the umbrella is free.', 'Bốn bảng năm mươi, còn ô thì miễn phí.'),
+      ),
+    ],
+  ),
 ];
 
 const travelEpisodes: DialogueEpisode[] = [
@@ -222,6 +252,36 @@ const travelEpisodes: DialogueEpisode[] = [
         'Bữa sáng ở tầng ba từ sáu đến mười giờ. Mình có thể giúp gì thêm không?',
         branch('friendly', 'Could you recommend a good place for dinner nearby?', 'Bạn có thể gợi ý chỗ ăn tối ngon gần đây không?', 'Ask for a dinner recommendation nearby.', ['recommend', 'dinner', 'nearby'], 'There is a hawker centre two streets away. Try the satay.', 'Có một trung tâm ẩm thực cách hai con phố. Thử satay nhé.'),
         branch('direct', 'What time is checkout, and can I leave my bags after?', 'Mấy giờ trả phòng, và mình có thể gửi hành lý sau đó không?', 'Ask checkout time and whether bags can be stored.', ['checkout', 'bags', 'time'], 'Checkout is noon, and we can store your bags all day.', 'Trả phòng lúc trưa, và chúng mình có thể giữ hành lý cả ngày.'),
+      ),
+    ],
+  ),
+  episode(
+    'travel',
+    'travel-overbooked',
+    'The Overbooked Flight',
+    'B1',
+    'sydney',
+    'The gate area is crowded, and the departure board has just turned red.',
+    'Nolan',
+    'Nolan moved from check-in to the gate desk and still solves problems with a smile.',
+    [
+      turn(
+        'I am sorry — your flight is overbooked. Would you take a later one?',
+        'Mình xin lỗi — chuyến bay của bạn bị quá số ghế. Bạn có thể đi chuyến muộn hơn không?',
+        branch('friendly', 'That depends. What time would the later flight leave?', 'Còn tùy. Chuyến muộn hơn sẽ khởi hành lúc mấy giờ?', 'Ask what time the later flight would leave.', ['depends', 'later', 'leave'], 'There is one at two, and I can hold a seat for you now.', 'Có một chuyến lúc hai giờ, và mình có thể giữ ghế cho bạn ngay.'),
+        branch('direct', 'I have a meeting tonight. Can you book me on another airline?', 'Mình có cuộc họp tối nay. Bạn có thể đặt mình sang hãng khác không?', 'Explain your evening meeting and ask for another airline.', ['meeting', 'another', 'airline'], 'Let me check. There is a partner flight at noon with one seat left.', 'Để mình kiểm tra. Có chuyến liên danh lúc trưa còn một ghế.'),
+      ),
+      turn(
+        'I can offer the two o’clock flight, or a voucher and an airport hotel.',
+        'Mình có thể đề nghị chuyến hai giờ, hoặc voucher và khách sạn sân bay.',
+        branch('friendly', 'I will take the two o’clock flight, if it is confirmed.', 'Mình sẽ lấy chuyến hai giờ, nếu đã xác nhận.', 'Choose the two o’clock flight if it is confirmed.', ['two', 'flight', 'confirmed'], 'It is confirmed. I have printed your new boarding pass.', 'Đã xác nhận. Mình đã in thẻ lên máy bay mới cho bạn.'),
+        branch('funny', 'A hotel sounds tempting, but my meeting does not.', 'Khách sạn nghe hấp dẫn đấy, nhưng cuộc họp của mình thì không.', 'Joke that the hotel is tempting but your meeting is not.', ['hotel', 'tempting', 'meeting'], 'The meeting always wins. Two o’clock it is.', 'Cuộc họp luôn thắng. Vậy là chuyến hai giờ.', 2),
+      ),
+      turn(
+        'I have also added a meal voucher for the wait.',
+        'Mình cũng đã thêm một voucher ăn uống cho thời gian chờ.',
+        branch('friendly', 'That is very kind. Thank you for sorting it out.', 'Bạn tốt quá. Cảm ơn vì đã sắp xếp ổn thỏa.', 'Thank the agent for solving the problem kindly.', ['kind', 'thank', 'sorting'], 'It is the least I can do. Enjoy the lounge upstairs.', 'Đó là điều tối thiểu mình có thể làm. Hãy tận hưởng phòng chờ trên lầu.'),
+        branch('direct', 'Great. Which gate should I go to?', 'Tốt. Mình nên đến cổng nào?', 'Ask which gate to go to.', ['great', 'gate', 'go'], 'Gate 18, boarding at one forty. The lounge is next to it.', 'Cổng 18, lên máy bay lúc một giờ bốn mươi. Phòng chờ ở ngay cạnh.'),
       ),
     ],
   ),
@@ -318,6 +378,36 @@ const smallTalkEpisodes: DialogueEpisode[] = [
       ),
     ],
   ),
+  episode(
+    'small-talk',
+    'small-talk-housewarming',
+    'The Housewarming',
+    'B1',
+    'toronto',
+    'A warm apartment full of coats, plants and half-finished snacks.',
+    'Nia',
+    'Nia just moved in and is testing whether small talk can feel like a team sport.',
+    [
+      turn(
+        'You made it! Come in. Have you met anyone here yet?',
+        'Bạn đến rồi! Vào đi. Bạn đã gặp ai ở đây chưa?',
+        branch('friendly', 'Not yet. I only know the host from work.', 'Chưa. Mình chỉ quen chủ nhà qua chỗ làm.', 'Admit you only know the host from work.', ['not', 'host', 'work'], 'Then let me introduce you. Most people here are surprisingly normal.', 'Vậy để mình giới thiệu. Hầu hết mọi người ở đây bình thường đến bất ngờ.'),
+        branch('funny', 'I know the cat. We met at the door.', 'Mình quen con mèo. Tụi mình gặp nhau ở cửa.', 'Joke that you already met the cat at the door.', ['cat', 'met', 'door'], 'The cat is the real host. I just pay the rent.', 'Mèo mới là chủ thật. Mình chỉ trả tiền thuê thôi.', 2),
+      ),
+      turn(
+        'What do you do when you are not at work?',
+        'Bạn làm gì khi không đi làm?',
+        branch('friendly', 'I take photos around the city. Mostly old buildings.', 'Mình chụp ảnh quanh thành phố. Chủ yếu là các tòa nhà cũ.', 'Share that you photograph old buildings around the city.', ['photos', 'city', 'buildings'], 'That is a great way to learn a city. Do you post them anywhere?', 'Đó là cách hay để hiểu thành phố. Bạn có đăng ở đâu không?'),
+        branch('direct', 'I work in marketing, but I am trying to learn design.', 'Mình làm marketing, nhưng đang cố học thiết kế.', 'Say you work in marketing and are learning design.', ['marketing', 'learn', 'design'], 'A useful combination. Half the designers I know cannot explain anything.', 'Một sự kết hợp hữu ích. Nửa số designer mình biết chẳng giải thích được gì.'),
+      ),
+      turn(
+        'There is a photo walk on Sunday — want to join?',
+        'Có một buổi đi chụp ảnh vào Chủ nhật — bạn muốn tham gia không?',
+        branch('friendly', 'I would love that. Should I bring my camera?', 'Mình rất muốn. Mình có nên mang máy ảnh không?', 'Accept the invite and ask whether to bring a camera.', ['love', 'bring', 'camera'], 'Definitely. Even a phone camera is fine — the light is the point.', 'Chắc chắn rồi. Điện thoại cũng được — ánh sáng mới là chính.'),
+        branch('direct', 'Maybe. Send me the details and I will see.', 'Có lẽ. Gửi mình thông tin rồi mình xem.', 'Ask for the details before deciding.', ['maybe', 'details', 'see'], 'I will send the route tonight. No pressure either way.', 'Tối nay mình gửi lộ trình. Đi hay không đều không sao.'),
+      ),
+    ],
+  ),
 ];
 
 const workEpisodes: DialogueEpisode[] = [
@@ -408,6 +498,36 @@ const workEpisodes: DialogueEpisode[] = [
         'Chúng ta nên giải thích kế hoạch mới với khách thế nào?',
         branch('friendly', 'Let us lead with what they get on Friday, then explain the follow-up.', 'Hãy nói trước những gì họ nhận được thứ Sáu, rồi giải thích phần tiếp theo.', 'Suggest leading with Friday value, then the follow-up.', ['lead', 'friday', 'follow'], 'Clear and calm. Can you draft the first two lines?', 'Rõ ràng và bình tĩnh. Bạn soạn hai câu đầu nhé?'),
         branch('direct', 'We should be honest: Friday is a partial release, not the full product.', 'Chúng ta nên thẳng thắn: thứ Sáu là bản phát hành một phần, không phải sản phẩm đầy đủ.', 'Be direct that Friday is a partial release.', ['honest', 'partial', 'full'], 'Agreed. Clarity now saves a much harder call later.', 'Đồng ý. Rõ ràng bây giờ tránh một cuộc gọi khó hơn sau này.'),
+      ),
+    ],
+  ),
+  episode(
+    'work',
+    'work-offer',
+    'The Offer Conversation',
+    'B2',
+    'san-francisco',
+    'A sunny meeting room with an offer letter face down on the table.',
+    'Priya',
+    'Priya wants a clear yes or no, but she respects a candidate who negotiates kindly.',
+    [
+      turn(
+        'We would like to make you an offer. How does the role sound so far?',
+        'Chúng mình muốn gửi bạn một lời đề nghị. Đến giờ bạn thấy vai trò này thế nào?',
+        branch('friendly', 'It sounds exciting. I would love to hear more about the team.', 'Nghe rất hấp dẫn. Mình rất muốn nghe thêm về đội ngũ.', 'Show enthusiasm and ask about the team.', ['exciting', 'hear', 'team'], 'The team is small, kind and very serious about code review.', 'Đội ngũ nhỏ, tử tế và rất nghiêm túc với việc review code.'),
+        branch('direct', 'I am interested. What is the salary range for this level?', 'Mình quan tâm. Khung lương cho cấp này là bao nhiêu?', 'Say you are interested and ask for the salary range.', ['interested', 'salary', 'range'], 'It is posted internally, but I can share where we see you.', 'Khung này có công khai nội bộ, nhưng mình có thể chia sẻ mức đề xuất cho bạn.'),
+      ),
+      turn(
+        'What matters most to you in your next role?',
+        'Điều gì quan trọng nhất với bạn ở vai trò tiếp theo?',
+        branch('friendly', 'Growth and a manager who gives clear feedback.', 'Sự phát triển và một quản lý góp ý rõ ràng.', 'Prioritise growth and clear feedback from a manager.', ['growth', 'manager', 'feedback'], 'Then you will like the weekly one-to-ones. They are not optional.', 'Vậy bạn sẽ thích các buổi trao đổi hàng tuần. Chúng không phải tùy chọn.'),
+        branch('honest', 'Honestly, work-life balance. I do my best work at a sustainable pace.', 'Thành thật mà nói, cân bằng công việc và cuộc sống. Mình làm tốt nhất ở nhịp độ bền vững.', 'Admit that sustainable work-life balance matters most.', ['balance', 'sustainable', 'pace'], 'That is not a weakness. We plan for the long run.', 'Đó không phải điểm yếu. Chúng mình lập kế hoạch dài hạn.'),
+      ),
+      turn(
+        'If we meet your number, is there anything else you need?',
+        'Nếu chúng mình đáp ứng mức bạn mong muốn, bạn còn cần gì nữa không?',
+        branch('friendly', 'A clear onboarding plan would make the decision easy.', 'Một kế hoạch hội nhập rõ ràng sẽ giúp mình dễ quyết định.', 'Ask for a clear onboarding plan.', ['clear', 'onboarding', 'easy'], 'I will send the first-month plan with the written offer.', 'Mình sẽ gửi kế hoạch tháng đầu kèm đề nghị bằng văn bản.'),
+        branch('direct', 'I would like the offer in writing before I decide.', 'Mình muốn nhận đề nghị bằng văn bản trước khi quyết định.', 'Request the offer in writing before deciding.', ['offer', 'writing', 'decide'], 'Of course. You will have it before noon tomorrow.', 'Tất nhiên. Bạn sẽ nhận được trước trưa mai.'),
       ),
     ],
   ),
@@ -504,6 +624,36 @@ const debateEpisodes: DialogueEpisode[] = [
       ),
     ],
   ),
+  episode(
+    'debate',
+    'debate-book-film',
+    'The Book vs Film Debate',
+    'B2',
+    'tokyo',
+    'A bookshop cafe where the film poster is already on the wall.',
+    'Kenji',
+    'Kenji has strong opinions about adaptations and an even stronger loyalty to bookshops.',
+    [
+      turn(
+        'They are making a film of your favourite book. Excited or worried?',
+        'Họ đang làm phim từ cuốn sách yêu thích của bạn. Hào hứng hay lo lắng?',
+        branch('friendly', 'Cautiously excited. The casting will make or break it.', 'Hào hứng một cách thận trọng. Việc chọn diễn viên sẽ quyết định thành bại.', 'Say you are cautiously excited and that casting matters most.', ['excited', 'casting', 'break'], 'Exactly. One wrong lead and the whole tone changes.', 'Chính xác. Sai một vai chính là đổi cả tông phim.'),
+        branch('direct', 'Worried. The book’s ending will never work on screen.', 'Lo lắng. Cái kết của sách sẽ không bao giờ hợp với màn ảnh.', 'Admit you are worried the book ending will not work on screen.', ['worried', 'ending', 'screen'], 'A bold claim. What would you change?', 'Một khẳng định táo bạo. Bạn sẽ thay đổi gì?'),
+      ),
+      turn(
+        'What would you keep from the book, no matter what?',
+        'Bạn sẽ giữ gì từ cuốn sách, dù thế nào đi nữa?',
+        branch('friendly', 'The quiet conversations. Those carry the whole story.', 'Những cuộc trò chuyện nhỏ. Chúng gánh cả câu chuyện.', 'Name the quiet conversations as the heart of the book.', ['quiet', 'conversations', 'story'], 'Yes. The silence between people is the real plot.', 'Đúng. Sự im lặng giữa người với người mới là cốt truyện thật.'),
+        branch('funny', 'The food descriptions. I want a very long dinner scene.', 'Những đoạn miêu tả đồ ăn. Mình muốn một cảnh ăn tối thật dài.', 'Joke that you want to keep the long food descriptions.', ['food', 'long', 'dinner'], 'A three-hour dinner scene. The studio will love that.', 'Một cảnh ăn tối ba tiếng. Hãng phim sẽ thích lắm đây.', 2),
+      ),
+      turn(
+        'Do you judge a film differently when you have read the book?',
+        'Bạn có đánh giá phim khác đi khi đã đọc sách không?',
+        branch('friendly', 'Yes, but I try to give the film its own space.', 'Có, nhưng mình cố cho bộ phim không gian riêng.', 'Admit you judge differently but try to give the film space.', ['yes', 'film', 'space'], 'That is generous. Most readers never manage it.', 'Rộng lượng đấy. Hầu hết người đọc không làm được vậy.'),
+        branch('honest', 'I try, but the book is always whispering in my ear.', 'Mình cố, nhưng cuốn sách luôn thì thầm bên tai.', 'Confess that the book keeps influencing your view.', ['try', 'book', 'ear'], 'A honest answer. The book always has the first draft advantage.', 'Một câu trả lời thật thà. Sách luôn có lợi thế bản nháp đầu tiên.'),
+      ),
+    ],
+  ),
 ];
 
 const crisisEpisodes: DialogueEpisode[] = [
@@ -594,6 +744,36 @@ const crisisEpisodes: DialogueEpisode[] = [
         'Tốt. Sau demo, điều đầu tiên chúng ta phải sửa là gì?',
         branch('direct', 'The single point of failure. One router should never take down a client demo.', 'Điểm hỏng duy nhất. Một router không bao giờ được làm sập demo khách hàng.', 'Identify the single point of failure as the first fix.', ['failure', 'router', 'demo'], 'Exactly. I will open the incident review tonight.', 'Chính xác. Tối nay mình sẽ mở buổi đánh giá sự cố.'),
         branch('friendly', 'Our fallback checklist. We had a plan, but nobody knew where the hotspot was.', 'Danh sách dự phòng. Có kế hoạch nhưng không ai biết hotspot ở đâu.', 'Fix the fallback checklist and hotspot visibility.', ['fallback', 'checklist', 'hotspot'], 'Process, not just hardware. Well spotted.', 'Quy trình, không chỉ phần cứng. Nhìn ra tốt lắm.'),
+      ),
+    ],
+  ),
+  episode(
+    'crisis',
+    'crisis-lost-reservation',
+    'The Lost Reservation',
+    'C1',
+    'dublin',
+    'A packed restaurant on a Friday night, and the host is holding an empty page.',
+    'Eoin',
+    'Eoin runs the floor with calm authority and a talent for finding one more chair.',
+    [
+      turn(
+        'I am sorry, but I cannot find your reservation. We are fully booked.',
+        'Mình xin lỗi, nhưng mình không tìm thấy đặt chỗ của bạn. Nhà hàng đã kín chỗ.',
+        branch('direct', 'I booked three weeks ago and I have the confirmation here. Could you check again?', 'Mình đặt ba tuần trước và có xác nhận đây. Bạn kiểm tra lại được không?', 'Show your confirmation and ask for another check.', ['booked', 'confirmation', 'check'], 'Let me look more carefully. The spelling may have been changed at the desk.', 'Để mình xem kỹ hơn. Có thể tên đã bị đổi ở quầy.'),
+        branch('friendly', 'That is strange. Maybe it is under my colleague’s name — could you look?', 'Lạ thật. Có thể nó đứng tên đồng nghiệp của mình — bạn xem giúp được không?', 'Suggest the booking may be under a colleague’s name.', ['strange', 'colleague', 'look'], 'Good idea. What is their surname?', 'Ý hay đấy. Họ của họ là gì?'),
+      ),
+      turn(
+        'I see a table under a similar name, but it was cancelled this morning.',
+        'Mình thấy một bàn dưới tên gần giống, nhưng đã bị hủy sáng nay.',
+        branch('direct', 'No one from our group cancelled it. Who made the cancellation?', 'Không ai trong nhóm mình hủy cả. Ai đã hủy vậy?', 'Say nobody cancelled and ask who did.', ['nobody', 'cancelled', 'who'], 'It was cancelled online. I can check the time, but I cannot restore it.', 'Nó bị hủy trực tuyến. Mình có thể kiểm tra giờ, nhưng không khôi phục được.'),
+        branch('friendly', 'There may have been a mix-up. Is there anything you can do for us tonight?', 'Có thể đã nhầm lẫn. Tối nay bạn có thể làm gì giúp tụi mình không?', 'Call it a mix-up and ask for any solution tonight.', ['mix-up', 'anything', 'tonight'], 'Let me see. Give me two minutes and I will find something.', 'Để mình xem. Cho mình hai phút, mình sẽ tìm cách.'),
+      ),
+      turn(
+        'I can seat you at the bar in twenty minutes, or move you to our sister restaurant.',
+        'Mình có thể xếp bạn ở quầy bar sau hai mươi phút, hoặc chuyển sang nhà hàng chị em.',
+        branch('direct', 'The sister restaurant works if you can confirm the same menu.', 'Nhà hàng chị em được nếu bạn xác nhận thực đơn giống nhau.', 'Accept the sister restaurant if the menu is the same.', ['sister', 'confirm', 'menu'], 'It is the same kitchen, same menu, and I will call ahead for you.', 'Cùng bếp, cùng thực đơn, và mình sẽ gọi trước cho bạn.'),
+        branch('friendly', 'The bar is fine. We are just happy to eat together.', 'Quầy bar cũng được. Tụi mình chỉ vui vì được ăn cùng nhau.', 'Accept the bar seats and keep the mood warm.', ['bar', 'fine', 'together'], 'Then I will bring the first round of bread myself.', 'Vậy mình sẽ tự mang đĩa bánh mì đầu tiên ra.'),
       ),
     ],
   ),

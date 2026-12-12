@@ -2,7 +2,10 @@ import {
   useEffect,
   useRef,
   useState,
+  type ChangeEvent,
+  type ClipboardEvent,
   type CSSProperties,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
   type PointerEvent,
@@ -11,11 +14,24 @@ import { createPortal } from 'react-dom';
 import { AuthModal } from '@/components/AuthModal';
 import { UserAvatar } from '@/components/UserAvatar';
 import {
+  CHAT_ATTACHMENT_MAX_BYTES,
+  chatAttachmentUrl,
+  formatFileSize,
+  isSafeInlineImageMime,
   normalizeChatUsername,
+  parseChatContent,
   searchChatPeers,
   verifyExistingUser,
+  type ChatAttachment,
   type ChatPeer,
 } from '@/lib/chat';
+import {
+  CHAT_STICKERS,
+  EMOJI_CATEGORIES,
+  encodeStickerMessage,
+  isJumboEmojiOnly,
+  parseStickerMessage,
+} from '@/lib/chatExpressions';
 import { validateUsername } from '@/lib/auth';
 import {
   getPresenceSnapshot,
@@ -106,6 +122,126 @@ function VolumeSliderIcon({ size = 16 }: { size?: number }) {
       <circle cx="14" cy="12" r="4" fill="currentColor" />
     </svg>
   );
+}
+
+/** Picture frame icon for attaching images. */
+function ImageAttachIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9.5" r="1.5" />
+      <path d="m21 15-4.5-4.5L7 20" />
+    </svg>
+  );
+}
+
+/** Paperclip icon for attaching any file. */
+function FileAttachIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m21.44 11.05-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78" />
+    </svg>
+  );
+}
+
+/** Plus icon that rotates cleanly when floating options menu is open. */
+function PlusActionIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <line x1="12" y1="5" x2="12" y2="19" />
+      <line x1="5" y1="12" x2="19" y2="12" />
+    </svg>
+  );
+}
+
+/** Playful smiley face icon for Emoji & Sticker picker. */
+function SmileEmojiIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9.5" />
+      <path d="M8.5 14.5s1.4 2 3.5 2 3.5-2 3.5-2" />
+      <circle cx="9" cy="10" r="1" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="10" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** Crisp paper-plane Send icon. */
+function SendPaperPlaneIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21.5 3.5 10.5 14.5" />
+      <path d="m21.5 3.5-7 17.5-4-6.5-6.5-4 17.5-7Z" />
+    </svg>
+  );
+}
+
+function fileCategoryIcon(name: string, mime: string): string {
+  const lowerMime = mime.toLowerCase();
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
+  if (lowerMime.startsWith('image/')) return '🖼️';
+  if (lowerMime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv'].includes(ext)) return '🎬';
+  if (lowerMime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) {
+    return '🎵';
+  }
+  if (lowerMime === 'application/pdf' || ext === 'pdf') return '📄';
+  if (['zip', 'rar', '7z', 'tar', 'gz', 'tgz'].includes(ext)) return '📦';
+  if (['doc', 'docx', 'txt', 'md', 'rtf'].includes(ext)) return '📝';
+  if (['xls', 'xlsx', 'csv'].includes(ext)) return '📊';
+  if (['ppt', 'pptx'].includes(ext)) return '📽️';
+  if (['js', 'ts', 'tsx', 'jsx', 'py', 'json', 'html', 'css', 'sql', 'sh'].includes(ext)) {
+    return '💻';
+  }
+  return '📎';
 }
 
 /** Warm golden Full Moon paired with an unmistakable mini chat bubble (chat CLOSED). */
@@ -613,6 +749,7 @@ function ChatWindow({
     canChat,
     messagesFor,
     sendMessage,
+    sendAttachment,
     addGroupMember,
     closeChat,
     toggleChat,
@@ -639,6 +776,15 @@ function ChatWindow({
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<ChatAttachment | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [exprOpen, setExprOpen] = useState(false);
+  const [exprTab, setExprTab] = useState<'emoji' | 'sticker'>('emoji');
+  const [emojiCategory, setEmojiCategory] = useState(EMOJI_CATEGORIES[0].id);
   const [micBusy, setMicBusy] = useState(false);
   const [screenBusy, setScreenBusy] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -653,7 +799,11 @@ function ChatWindow({
   const [memberError, setMemberError] = useState<string | null>(null);
   const [addingMember, setAddingMember] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerWrapRef = useRef<HTMLDivElement | null>(null);
+  const imagePickerRef = useRef<HTMLInputElement | null>(null);
+  const filePickerRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
 
   const isGroup = chat.kind === 'group';
   const list = messagesFor(chat.key);
@@ -721,18 +871,210 @@ function ChatWindow({
     return () => window.removeEventListener('keydown', onKey);
   }, [expandedTarget]);
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy || !draft.trim()) return;
+  useEffect(() => {
+    if (!pendingFile || !isSafeInlineImageMime(pendingFile.type)) {
+      setPendingPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(pendingFile);
+    setPendingPreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [pendingFile]);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setLightboxImage(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxImage]);
+
+  // Auto-resize composer textarea cleanly between 1 line and ~4 lines (92px max)
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 92)}px`;
+  }, [draft, chat.collapsed]);
+
+  // Close floating options / emoji popover when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!optionsOpen && !exprOpen) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      const wrap = composerWrapRef.current;
+      if (wrap && event.target instanceof Node && !wrap.contains(event.target)) {
+        setOptionsOpen(false);
+        setExprOpen(false);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOptionsOpen(false);
+        setExprOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [optionsOpen, exprOpen]);
+
+  const stageAttachmentFile = (file: File | null | undefined) => {
+    if (!file) return;
+    if (file.size <= 0) {
+      setStatus('Cannot attach an empty file.');
+      return;
+    }
+    if (file.size > CHAT_ATTACHMENT_MAX_BYTES) {
+      setStatus(`File is too large (max ${formatFileSize(CHAT_ATTACHMENT_MAX_BYTES)}).`);
+      return;
+    }
+    setStatus(null);
+    setOptionsOpen(false);
+    setExprOpen(false);
+    setPendingFile(file);
+    inputRef.current?.focus();
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const picked = event.target.files?.[0];
+    event.target.value = '';
+    stageAttachmentFile(picked);
+  };
+
+  const handleComposerPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!canChat || busy) return;
+    const pastedFiles = event.clipboardData?.files;
+    if (pastedFiles && pastedFiles.length > 0) {
+      event.preventDefault();
+      stageAttachmentFile(pastedFiles[0]);
+      return;
+    }
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          stageAttachmentFile(file);
+          return;
+        }
+      }
+    }
+  };
+
+  const insertEmoji = (emoji: string) => {
+    const el = inputRef.current;
+    const maxLen = pendingFile ? 360 : 1000;
+    if (!el) {
+      setDraft((prev) => `${prev}${emoji}`.slice(0, maxLen));
+      return;
+    }
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const next = `${draft.slice(0, start)}${emoji}${draft.slice(end)}`.slice(0, maxLen);
+    setDraft(next);
+    window.requestAnimationFrame(() => {
+      const pos = Math.min(next.length, start + emoji.length);
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handleSendSticker = async (stickerId: string) => {
+    if (busy || !canChat) return;
     setBusy(true);
     setStatus(null);
-    const error = await sendMessage(chat.key, draft);
+    setExprOpen(false);
+    setOptionsOpen(false);
+    const error = await sendMessage(chat.key, encodeStickerMessage(stickerId));
+    setBusy(false);
+    if (error) setStatus(error);
+    else inputRef.current?.focus();
+  };
+
+  const handleDragEnter = (event: DragEvent<HTMLElement>) => {
+    if (!canChat || chat.collapsed) return;
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragActive(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!canChat || chat.collapsed) return;
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragActive(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    if (!canChat || busy || chat.collapsed) return;
+    const dropped = event.dataTransfer.files?.[0];
+    stageAttachmentFile(dropped);
+  };
+
+  const submitCurrentMessage = async () => {
+    if (busy || (!draft.trim() && !pendingFile)) return;
+    setBusy(true);
+    setStatus(null);
+    setOptionsOpen(false);
+    setExprOpen(false);
+
+    let error: string | null = null;
+    if (pendingFile) {
+      setUploadProgress(0);
+      error = await sendAttachment(chat.key, pendingFile, draft, (pct) => setUploadProgress(pct));
+      setUploadProgress(null);
+      if (!error) {
+        setPendingFile(null);
+        setDraft('');
+      }
+    } else {
+      error = await sendMessage(chat.key, draft);
+      if (!error) setDraft('');
+    }
+
     setBusy(false);
     if (error) {
       setStatus(error);
     } else {
-      setDraft('');
       inputRef.current?.focus();
+    }
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitCurrentMessage();
+  };
+
+  const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    stopGameHotkeys(event);
+    // Enter sends; Shift+Enter inserts a newline; ignore IME composition (Vietnamese Telex/VNI).
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
+      event.preventDefault();
+      void submitCurrentMessage();
     }
   };
 
@@ -1099,9 +1441,13 @@ function ChatWindow({
       )}
 
       <section
-        className={`chat-window ${isGroup ? 'chat-window-group' : ''} ${chat.collapsed ? 'chat-window-collapsed' : ''}`}
+        className={`chat-window ${isGroup ? 'chat-window-group' : ''} ${chat.collapsed ? 'chat-window-collapsed' : ''} ${dragActive ? 'chat-window-drag-active' : ''}`}
         aria-label={isGroup ? `Group chat ${chat.title}` : `Chat with ${chat.title}`}
         onKeyDown={stopGameHotkeys}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
       >
         <header
           className={`chat-window-head ${isGroup ? 'chat-window-head-group' : ''}`}
@@ -1540,15 +1886,89 @@ function ChatWindow({
                 list.map((message) => {
                   const mine =
                     me != null && message.fromUsername.toLowerCase() === me.toLowerCase();
+                  const sticker = parseStickerMessage(message.body);
+                  if (sticker) {
+                    return (
+                      <div
+                        key={message.id}
+                        className={`chat-bubble chat-bubble-sticker ${mine ? 'chat-bubble-mine' : ''}`}
+                        style={{ '--stk-accent': sticker.accent } as CSSProperties}
+                      >
+                        {isGroup && !mine && (
+                          <span className="chat-bubble-sender">@{message.fromUsername}</span>
+                        )}
+                        <div className="chat-sticker-card" title={sticker.label}>
+                          <span
+                            className={`chat-sticker-emoji chat-sticker-anim-${sticker.anim}`}
+                            aria-hidden="true"
+                          >
+                            {sticker.emoji}
+                          </span>
+                          <span className="chat-sticker-label">{sticker.label}</span>
+                        </div>
+                        <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
+                      </div>
+                    );
+                  }
+
+                  const { text, attachment } = parseChatContent(message.body);
+                  const isImage = Boolean(attachment && isSafeInlineImageMime(attachment.mime));
+                  const jumboEmoji = !attachment && isJumboEmojiOnly(text);
                   return (
                     <div
                       key={message.id}
-                      className={`chat-bubble ${mine ? 'chat-bubble-mine' : ''}`}
+                      className={`chat-bubble ${mine ? 'chat-bubble-mine' : ''} ${attachment ? 'chat-bubble-attachment' : ''} ${jumboEmoji ? 'chat-bubble-emoji-only' : ''}`}
                     >
                       {isGroup && !mine && (
                         <span className="chat-bubble-sender">@{message.fromUsername}</span>
                       )}
-                      <p className="chat-bubble-text">{message.body}</p>
+                      {attachment && isImage && (
+                        <button
+                          type="button"
+                          className="chat-att-image-btn"
+                          onClick={() => setLightboxImage(attachment)}
+                          title={`Open ${attachment.name} (${formatFileSize(attachment.size)})`}
+                        >
+                          <img
+                            src={chatAttachmentUrl(attachment.id)}
+                            alt={attachment.name}
+                            className="chat-att-image"
+                            loading="lazy"
+                            onLoad={() => {
+                              const el = listRef.current;
+                              if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+                                el.scrollTop = el.scrollHeight;
+                              }
+                            }}
+                          />
+                        </button>
+                      )}
+                      {attachment && !isImage && (
+                        <a
+                          href={chatAttachmentUrl(attachment.id, true)}
+                          download={attachment.name}
+                          className="chat-att-file"
+                          title={`Download ${attachment.name} (${formatFileSize(attachment.size)})`}
+                        >
+                          <span className="chat-att-file-icon" aria-hidden="true">
+                            {fileCategoryIcon(attachment.name, attachment.mime)}
+                          </span>
+                          <span className="chat-att-file-meta">
+                            <span className="chat-att-file-name">{attachment.name}</span>
+                            <span className="chat-att-file-size">
+                              {formatFileSize(attachment.size)}
+                            </span>
+                          </span>
+                          <span className="chat-att-file-dl" aria-hidden="true">
+                            ⬇
+                          </span>
+                        </a>
+                      )}
+                      {text && (
+                        <p className={`chat-bubble-text ${jumboEmoji ? 'chat-bubble-text-jumbo' : ''}`}>
+                          {text}
+                        </p>
+                      )}
                       <span className="chat-bubble-time">{formatClock(message.createdAt)}</span>
                     </div>
                   );
@@ -1556,34 +1976,273 @@ function ChatWindow({
               )}
             </div>
 
-            <form className="chat-window-composer" onSubmit={(event) => void handleSubmit(event)}>
-              <input
-                ref={inputRef}
-                type="text"
-                className="chat-composer-input"
-                value={draft}
-                maxLength={1000}
-                onChange={(event) => setDraft(event.target.value)}
-                placeholder={
-                  !canChat
-                    ? 'Sign in to chat…'
-                    : peerNeedsAccount
-                      ? 'Player not signed in'
-                      : isGroup
-                        ? `Message ${chat.title}…`
-                        : 'Message…'
-                }
-                aria-label={`Message ${chat.title}`}
-                disabled={!canChat || busy}
-              />
-              <button
-                type="submit"
-                className="btn btn-primary chat-send-btn"
-                disabled={!canChat || busy || !draft.trim()}
-              >
-                Send
-              </button>
-            </form>
+            {dragActive && (
+              <div className="chat-drop-overlay" aria-hidden="true">
+                <span>📎 Drop image or file to attach (max 10 MB)</span>
+              </div>
+            )}
+
+            {pendingFile && (
+              <div className="chat-pending-att">
+                {pendingPreviewUrl ? (
+                  <img
+                    src={pendingPreviewUrl}
+                    alt={pendingFile.name}
+                    className="chat-pending-thumb"
+                  />
+                ) : (
+                  <span className="chat-pending-icon" aria-hidden="true">
+                    {fileCategoryIcon(pendingFile.name, pendingFile.type)}
+                  </span>
+                )}
+                <div className="chat-pending-info">
+                  <span className="chat-pending-name" title={pendingFile.name}>
+                    {pendingFile.name}
+                  </span>
+                  <span className="chat-pending-sub">
+                    {uploadProgress !== null
+                      ? `Uploading ${uploadProgress}%…`
+                      : formatFileSize(pendingFile.size)}
+                  </span>
+                  {uploadProgress !== null && (
+                    <span className="chat-pending-bar">
+                      <span
+                        className="chat-pending-bar-fill"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="chat-pending-remove"
+                  disabled={busy}
+                  aria-label="Remove pending attachment"
+                  title="Remove attachment"
+                  onClick={() => setPendingFile(null)}
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            <div className="chat-composer-wrap" ref={composerWrapRef}>
+              {optionsOpen && !exprOpen && (
+                <div
+                  className="chat-options-float"
+                  role="menu"
+                  aria-label="Message actions"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-option-pill chat-option-pill-emoji"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      setExprOpen(true);
+                    }}
+                  >
+                    <SmileEmojiIcon size={15} />
+                    <span>Emoji</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-option-pill chat-option-pill-image"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      imagePickerRef.current?.click();
+                    }}
+                  >
+                    <ImageAttachIcon size={15} />
+                    <span>Image</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-option-pill chat-option-pill-file"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      filePickerRef.current?.click();
+                    }}
+                  >
+                    <FileAttachIcon size={15} />
+                    <span>File</span>
+                  </button>
+                </div>
+              )}
+
+              {exprOpen && (
+                <div
+                  className="chat-expr-popover"
+                  role="dialog"
+                  aria-label="Choose emoji or fun sticker"
+                >
+                  <div className="chat-expr-head">
+                    <div className="chat-expr-tabs" role="tablist">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={exprTab === 'emoji'}
+                        className={`chat-expr-tab ${exprTab === 'emoji' ? 'chat-expr-tab-active' : ''}`}
+                        onClick={() => setExprTab('emoji')}
+                      >
+                        😂 Emojis
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={exprTab === 'sticker'}
+                        className={`chat-expr-tab ${exprTab === 'sticker' ? 'chat-expr-tab-active' : ''}`}
+                        onClick={() => setExprTab('sticker')}
+                      >
+                        ✨ Stickers
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="chat-window-btn"
+                      aria-label="Close expressions"
+                      onClick={() => setExprOpen(false)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  {exprTab === 'emoji' ? (
+                    <>
+                      <div className="chat-expr-cats" role="tablist" aria-label="Emoji categories">
+                        {EMOJI_CATEGORIES.map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={emojiCategory === cat.id}
+                            className={`chat-expr-cat ${emojiCategory === cat.id ? 'chat-expr-cat-active' : ''}`}
+                            title={cat.label}
+                            onClick={() => setEmojiCategory(cat.id)}
+                          >
+                            <span>{cat.icon}</span>
+                            <span className="chat-expr-cat-label">{cat.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="chat-emoji-grid">
+                        {(
+                          EMOJI_CATEGORIES.find((c) => c.id === emojiCategory) ??
+                          EMOJI_CATEGORIES[0]
+                        ).emojis.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            className="chat-emoji-cell"
+                            onClick={() => insertEmoji(emoji)}
+                            aria-label={`Insert ${emoji}`}
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="chat-sticker-grid">
+                      {CHAT_STICKERS.map((sticker) => (
+                        <button
+                          key={sticker.id}
+                          type="button"
+                          className="chat-sticker-pick"
+                          style={{ '--stk-accent': sticker.accent } as CSSProperties}
+                          disabled={busy}
+                          onClick={() => void handleSendSticker(sticker.id)}
+                          title={`Send ${sticker.label}`}
+                        >
+                          <span
+                            className={`chat-sticker-pick-emoji chat-sticker-anim-${sticker.anim}`}
+                            aria-hidden="true"
+                          >
+                            {sticker.emoji}
+                          </span>
+                          <span className="chat-sticker-pick-label">{sticker.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <form className="chat-window-composer" onSubmit={handleSubmit}>
+                <input
+                  ref={imagePickerRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/*"
+                  className="sr-only"
+                  tabIndex={-1}
+                  onChange={handleFileInputChange}
+                />
+                <input
+                  ref={filePickerRef}
+                  type="file"
+                  className="sr-only"
+                  tabIndex={-1}
+                  onChange={handleFileInputChange}
+                />
+                <button
+                  type="button"
+                  className={`chat-plus-btn ${optionsOpen || exprOpen ? 'chat-plus-btn-open' : ''}`}
+                  disabled={!canChat || busy}
+                  aria-label="Open emoji, image, and file options"
+                  aria-expanded={optionsOpen || exprOpen}
+                  title="Emoji, stickers, images & files"
+                  onClick={() => {
+                    if (exprOpen) {
+                      setExprOpen(false);
+                      setOptionsOpen(false);
+                    } else {
+                      setOptionsOpen((prev) => !prev);
+                    }
+                  }}
+                >
+                  <PlusActionIcon size={16} />
+                </button>
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  className="chat-composer-input"
+                  value={draft}
+                  maxLength={pendingFile ? 360 : 1000}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={handleComposerKeyDown}
+                  onPaste={handleComposerPaste}
+                  placeholder={
+                    !canChat
+                      ? 'Sign in to chat…'
+                      : peerNeedsAccount
+                        ? 'Player not signed in'
+                        : pendingFile
+                          ? 'Caption (optional)…'
+                          : isGroup
+                            ? `Message ${chat.title}…`
+                            : 'Message…'
+                  }
+                  title="Enter to send · Shift+Enter for new line"
+                  aria-label={`Message ${chat.title}`}
+                  disabled={!canChat || busy}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-primary chat-send-btn"
+                  aria-label="Send message"
+                  title="Send (Enter)"
+                  disabled={!canChat || busy || (!draft.trim() && !pendingFile)}
+                >
+                  {busy && uploadProgress !== null ? (
+                    <span className="chat-send-pct">{uploadProgress}%</span>
+                  ) : (
+                    <SendPaperPlaneIcon size={15} />
+                  )}
+                </button>
+              </form>
+            </div>
             {status && (
               <p className="chat-window-status" role="status">
                 {status}
@@ -1728,6 +2387,53 @@ function ChatWindow({
                     Connecting to @{remoteSharerName}&apos;s screen…
                   </div>
                 )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {lightboxImage &&
+        createPortal(
+          <div
+            className="chat-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Image preview: ${lightboxImage.name}`}
+            onClick={() => setLightboxImage(null)}
+          >
+            <div className="chat-lightbox-box" onClick={(e) => e.stopPropagation()}>
+              <div className="chat-lightbox-head">
+                <span className="chat-lightbox-title" title={lightboxImage.name}>
+                  🖼️ {lightboxImage.name}
+                  <span className="chat-lightbox-size">
+                    ({formatFileSize(lightboxImage.size)})
+                  </span>
+                </span>
+                <div className="chat-lightbox-actions">
+                  <a
+                    href={chatAttachmentUrl(lightboxImage.id, true)}
+                    download={lightboxImage.name}
+                    className="btn chat-lightbox-dl"
+                  >
+                    ⬇ Download
+                  </a>
+                  <button
+                    type="button"
+                    className="btn btn-ghost chat-icon-btn"
+                    onClick={() => setLightboxImage(null)}
+                    aria-label="Close image preview"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+              <div className="chat-lightbox-body">
+                <img
+                  src={chatAttachmentUrl(lightboxImage.id)}
+                  alt={lightboxImage.name}
+                  className="chat-lightbox-img"
+                />
               </div>
             </div>
           </div>,

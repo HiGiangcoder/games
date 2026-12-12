@@ -59,20 +59,6 @@
   outline-offset: 2px;
 }
 
-.ev-root ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.ev-root ::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgba(148, 190, 255, 0.22);
-}
-
-.ev-root ::-webkit-scrollbar-track {
-  background: transparent;
-}
-
 /* ------------------------------- shell ---------------------------------- */
 
 .ev-sidebar {

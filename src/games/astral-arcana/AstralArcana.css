@@ -30,11 +30,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.32rem 0.55rem;
+  padding: 0.24rem 0.5rem;
   background: var(--aa-panel);
   border: 1px solid var(--aa-panel-border);
   border-radius: 12px;
-  font-size: 0.88rem;
+  font-size: 0.84rem;
 }
 
 .aa-head-title {
@@ -192,7 +192,7 @@
   position: relative;
   /* Bigger cards, slightly wider ratio so the longer lore/effect copy fits inside. */
   width: clamp(124px, min(13vw, 20vh), 168px);
-  aspect-ratio: 2 / 2.75;
+  aspect-ratio: 2 / 2.3;
   flex: 0 0 auto;
   perspective: 900px;
   cursor: pointer;
@@ -202,7 +202,18 @@
 
 .aa-tarot-compact {
   width: 100%;
-  max-width: 96px;
+  max-width: 100%;
+  aspect-ratio: 1 / 1.25;
+}
+
+.aa-tarot-compact .aa-tarot-flavor,
+.aa-tarot-compact .aa-tarot-face-label,
+.aa-tarot-compact .aa-tarot-effect-name {
+  display: none;
+}
+
+.aa-tarot-compact .aa-card-stars {
+  height: 26px;
 }
 
 .aa-tarot:hover,
@@ -438,12 +449,7 @@
 }
 
 .aa-table-sub {
-  flex-basis: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem 0.7rem;
-  align-items: center;
-  font-size: 0.8rem;
+  display: contents;
 }
 
 .aa-boss-line {
@@ -462,7 +468,9 @@
   position: relative;
   /* Absorbs whatever vertical space is left so the hand never pushes a scrollbar. */
   flex: 1 1 auto;
-  min-height: 130px;
+  min-height: 120px;
+  /* Size container so nodes can scale with the board via cqh/cqw. */
+  container-type: size;
   border-radius: 16px;
   border: 1px solid rgba(252, 211, 77, 0.3);
   background:
@@ -489,9 +497,10 @@
 .aa-node {
   position: absolute;
   transform: translate(-50%, -50%);
-  /* Scales with the viewport so nodes always stay inside a shorter board. */
-  width: clamp(72px, min(9vw, 13vh), 116px);
-  aspect-ratio: 1 / 1.18;
+  /* Scales with the board itself: bounded by width (so staggered nodes never
+     collide horizontally) and by height (so nodes always fit vertically). */
+  width: clamp(46px, min(11cqw, 43cqh), 92px);
+  aspect-ratio: 1 / 1.25;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -580,9 +589,9 @@
   display: block;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 0.4rem 1.15rem 0.1rem;
+  /* Extra vertical room so the fanned rotation is never clipped. */
+  padding: 0.5rem 1.15rem 0.45rem;
   border-top: 1px dashed rgba(148, 163, 184, 0.22);
-  scrollbar-width: thin;
 }
 
 /* Inner track sizes to its content and auto-centres; on overflow the auto margins
@@ -1693,5 +1702,153 @@
   .aa-or-rings,
   .aa-or-planets {
     animation: none;
+  }
+}
+
+/* ============================================================
+   Nodes and mini-cards scale their own type with their box so
+   nothing spills out when the board gets short.
+   ============================================================ */
+.aa-node {
+  container-type: size;
+}
+
+.aa-node-empty-inner {
+  overflow: hidden;
+  padding: 0.24rem;
+  gap: 0.08rem;
+}
+
+.aa-node-icon {
+  font-size: clamp(11px, 30cqh, 1.35rem);
+}
+
+.aa-node-label {
+  font-size: clamp(8px, 14cqh, 0.72rem);
+}
+
+.aa-node-mod {
+  font-size: clamp(7px, 12cqh, 0.62rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.aa-tarot {
+  container-type: size;
+}
+
+.aa-tarot-compact .aa-card-stars {
+  display: none;
+}
+
+.aa-tarot-compact .aa-tarot-frame {
+  padding: clamp(2px, 6cqh, 0.45rem);
+  gap: clamp(1px, 3cqh, 0.18rem);
+}
+
+.aa-tarot-compact .aa-tarot-top {
+  width: 100%;
+}
+
+.aa-tarot-compact .aa-tarot-medallion {
+  min-width: clamp(13px, 26cqh, 26px);
+  height: clamp(11px, 22cqh, 20px);
+  font-size: clamp(7px, 14cqh, 0.72rem);
+  padding: 0 0.3em;
+}
+
+.aa-tarot-compact .aa-tarot-glyph {
+  font-size: clamp(11px, 26cqh, 1.05rem);
+}
+
+.aa-tarot-compact .aa-tarot-title {
+  font-size: clamp(7px, 15cqh, 0.84rem);
+  max-width: 100%;
+}
+
+.aa-tarot-compact .aa-tarot-ribbon {
+  font-size: clamp(6px, 13cqh, 0.59rem);
+  padding: clamp(1px, 3cqh, 0.18rem) clamp(2px, 4cqh, 0.28rem);
+  gap: clamp(1px, 2cqh, 0.15rem) clamp(2px, 4cqh, 0.3rem);
+  overflow: hidden;
+}
+
+.aa-tarot-compact .aa-tarot-ribbon span:nth-child(n + 3) {
+  display: none;
+}
+
+/* ============================================================
+   Narrow screens: collapse the header and action bars so the
+   hand and Resolve button stay as close to the fold as possible.
+   ============================================================ */
+@media (max-width: 640px) {
+  .aa-head-title {
+    display: none;
+  }
+
+  .aa-resources {
+    flex: 1 1 auto;
+    margin-left: 0;
+    flex-wrap: nowrap;
+    font-size: 0.7rem;
+    gap: 0.22rem;
+    overflow: hidden;
+  }
+
+  .aa-resources span {
+    padding: 0.1rem 0.34rem;
+    white-space: nowrap;
+  }
+
+  .aa-head-actions {
+    gap: 0.22rem;
+  }
+
+  .aa-head-actions .btn {
+    padding: 0.26rem 0.44rem;
+    font-size: 0.74rem;
+    line-height: 1.1;
+    white-space: nowrap;
+  }
+
+  .aa-table-head {
+    font-size: 0.74rem;
+    padding: 0.24rem 0.42rem;
+    gap: 0.18rem 0.45rem;
+  }
+
+  .aa-table-stats,
+  .aa-table-sub {
+    font-size: 0.7rem;
+    gap: 0.18rem 0.45rem;
+  }
+
+  .aa-action-buttons {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.35rem;
+  }
+
+  .aa-reroll-btn small {
+    display: none;
+  }
+
+  .aa-resolve-btn {
+    flex: 1 1 auto;
+  }
+
+  .aa-hand {
+    padding-inline: 0.6rem;
+  }
+}
+
+@media (max-width: 640px) {
+  /* Cap the board so the hand and Resolve stay near the fold on phones. */
+  .aa-board {
+    flex: 0 0 auto;
+    min-height: 0;
+    height: clamp(132px, 17vh, 240px);
   }
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getProfile, subscribeProfile, type AuthProfile } from '@/lib/auth';
+import { formatChatPreview } from '@/lib/chat';
 import {
   deleteAdminMessage,
   deleteAdminProfile,
@@ -223,7 +224,7 @@ export function AdminPage() {
                 <tr key={message.id}>
                   <td>{formatDate(message.createdAt)}</td>
                   <td>@{message.senderUsername} → @{message.recipientUsername}</td>
-                  <td className="admin-message-body">{message.body}</td>
+                  <td className="admin-message-body">{formatChatPreview(message.body)}</td>
                   <td>
                     <button
                       type="button"

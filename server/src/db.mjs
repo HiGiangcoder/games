@@ -49,6 +49,20 @@ export function openDatabase(path) {
     CREATE INDEX IF NOT EXISTS chat_messages_sender_idx ON chat_messages(sender_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS chat_messages_recipient_idx ON chat_messages(recipient_id, created_at DESC);
 
+    CREATE TABLE IF NOT EXISTS chat_attachments (
+      id TEXT PRIMARY KEY,
+      uploader_id TEXT NOT NULL,
+      uploader_username TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      width INTEGER,
+      height INTEGER,
+      storage_path TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS chat_attachments_uploader_idx ON chat_attachments(uploader_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS matches (
       id TEXT PRIMARY KEY,
       game_id TEXT NOT NULL,
@@ -121,6 +135,21 @@ export function mapChatMessage(row) {
     toUserId: row.recipient_id ?? null,
     toUsername: row.recipient_username,
     body: row.body,
+    createdAt: normalizeTimestamp(row.created_at),
+  };
+}
+
+export function mapChatAttachment(row) {
+  return {
+    id: row.id,
+    uploaderId: row.uploader_id,
+    uploaderUsername: row.uploader_username,
+    name: row.filename,
+    mime: row.mime_type,
+    size: Number(row.size_bytes || 0),
+    width: row.width != null ? Number(row.width) : undefined,
+    height: row.height != null ? Number(row.height) : undefined,
+    url: `/api/chat/attachments/${encodeURIComponent(row.id)}`,
     createdAt: normalizeTimestamp(row.created_at),
   };
 }

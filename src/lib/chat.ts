@@ -1,5 +1,6 @@
-import { backendFetch, publishRealtime, subscribeRealtimeTopic } from '@/lib/backend';
+import { backendFetch, backendUrl, publishRealtime, subscribeRealtimeTopic } from '@/lib/backend';
 import { findLocalProfile, listLocalProfiles, resolveUserId, getCurrentUserId } from '@/lib/auth';
+import { parseStickerMessage } from '@/lib/chatExpressions';
 import { createGameStorage } from '@/lib/storage';
 import { createBroadcastTransport } from '@/lib/voice';
 
@@ -68,6 +69,219 @@ export type GroupInboxEvent =
 export const GROUP_KEY_PREFIX = 'group:';
 export const GROUP_ENVELOPE_PREFIX = '[[ORZ_GRP]]';
 export const GROUP_MSG_MAX_LENGTH = 700;
+export const ATTACHMENT_ENVELOPE_PREFIX = '[[ORZ_ATT]]';
+export const CHAT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  width?: number;
+  height?: number;
+}
+
+export interface ParsedChatContent {
+  text: string;
+  attachment: ChatAttachment | null;
+}
+
+const SAFE_INLINE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+export function isSafeInlineImageMime(mime: string | null | undefined): boolean {
+  if (!mime) return false;
+  const clean = mime.split(';')[0].trim().toLowerCase();
+  return SAFE_INLINE_IMAGE_MIMES.has(clean === 'image/jpg' ? 'image/jpeg' : clean);
+}
+
+export function chatAttachmentUrl(id: string, download = false): string {
+  const base = `/api/chat/attachments/${encodeURIComponent(id)}`;
+  return backendUrl(download ? `${base}?download=1` : base);
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+export function encodeAttachmentMessage(
+  attachment: ChatAttachment,
+  caption = '',
+  maxLength = CHAT_MAX_LENGTH,
+): string {
+  const cleanCaption = caption.trim();
+  const build = (nameLimit: number, captionLimit: number) => {
+    const payload: Record<string, unknown> = {
+      id: attachment.id,
+      n: attachment.name.slice(0, nameLimit),
+      m: attachment.mime.slice(0, 80),
+      s: Math.max(0, Math.round(attachment.size)),
+    };
+    if (attachment.width && attachment.height) {
+      payload.w = Math.round(attachment.width);
+      payload.h = Math.round(attachment.height);
+    }
+    if (captionLimit > 0 && cleanCaption) {
+      payload.c = cleanCaption.slice(0, captionLimit);
+    }
+    return `${ATTACHMENT_ENVELOPE_PREFIX}${JSON.stringify(payload)}`;
+  };
+
+  let encoded = build(120, cleanCaption.length);
+  if (encoded.length <= maxLength) return encoded;
+
+  // Trim caption first, then filename if needed, so the DB length check never rejects the message.
+  const baseWithoutCaption = build(80, 0);
+  const captionBudget = Math.max(0, maxLength - baseWithoutCaption.length - 12);
+  encoded = build(80, captionBudget);
+  if (encoded.length <= maxLength) return encoded;
+  return build(48, 0);
+}
+
+export function parseChatContent(body: string): ParsedChatContent {
+  if (!body.startsWith(ATTACHMENT_ENVELOPE_PREFIX)) {
+    return { text: body, attachment: null };
+  }
+  try {
+    const data = JSON.parse(body.slice(ATTACHMENT_ENVELOPE_PREFIX.length)) as Record<
+      string,
+      unknown
+    >;
+    if (!data || typeof data !== 'object') return { text: body, attachment: null };
+    const id = typeof data.id === 'string' ? data.id.trim() : '';
+    const name = typeof data.n === 'string' && data.n.trim() ? data.n.trim() : 'file';
+    const mime =
+      typeof data.m === 'string' && data.m.trim() ? data.m.trim() : 'application/octet-stream';
+    const size = typeof data.s === 'number' && Number.isFinite(data.s) ? data.s : 0;
+    if (!id) return { text: body, attachment: null };
+    const width =
+      typeof data.w === 'number' && Number.isFinite(data.w) && data.w > 0 ? data.w : undefined;
+    const height =
+      typeof data.h === 'number' && Number.isFinite(data.h) && data.h > 0 ? data.h : undefined;
+    const text = typeof data.c === 'string' ? data.c : '';
+    return {
+      text,
+      attachment: { id, name, mime, size, width, height },
+    };
+  } catch {
+    return { text: body, attachment: null };
+  }
+}
+
+export function formatChatPreview(body: string): string {
+  const sticker = parseStickerMessage(body);
+  if (sticker) {
+    return `${sticker.emoji} ${sticker.label}`;
+  }
+  const { text, attachment } = parseChatContent(body);
+  const cleanText = text.replace(/\s+/g, ' ').trim();
+  if (!attachment) return cleanText;
+  if (isSafeInlineImageMime(attachment.mime)) {
+    return cleanText ? `🖼️ ${cleanText}` : `🖼️ ${attachment.name}`;
+  }
+  return cleanText ? `📎 ${attachment.name} · ${cleanText}` : `📎 ${attachment.name}`;
+}
+
+async function readImageDimensions(file: File): Promise<{ width: number; height: number } | null> {
+  if (!isSafeInlineImageMime(file.type)) return null;
+  if (typeof window === 'undefined') return null;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const dims = await new Promise<{ width: number; height: number } | null>((resolve) => {
+      const img = new Image();
+      img.onload = () =>
+        resolve(
+          img.naturalWidth > 0 && img.naturalHeight > 0
+            ? { width: img.naturalWidth, height: img.naturalHeight }
+            : null,
+        );
+      img.onerror = () => resolve(null);
+      img.src = objectUrl;
+    });
+    return dims;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Upload an image or file attachment in <= 512 KB binary chunks (safe behind stock Nginx 1m limit).
+ */
+export async function uploadChatAttachment(
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<{ attachment?: ChatAttachment; error?: string }> {
+  if (!file || file.size <= 0) {
+    return { error: 'Cannot send an empty file.' };
+  }
+  if (file.size > CHAT_ATTACHMENT_MAX_BYTES) {
+    return {
+      error: `File is too large (max ${formatFileSize(CHAT_ATTACHMENT_MAX_BYTES)}).`,
+    };
+  }
+
+  let uploadId: string | null = null;
+  try {
+    onProgress?.(2);
+    const dims = await readImageDimensions(file);
+    const init = await backendFetch<{
+      uploadId: string;
+      chunkSize: number;
+      maxBytes: number;
+    }>('/api/chat/attachments/init', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: file.name || 'file',
+        mimeType: file.type || 'application/octet-stream',
+        size: file.size,
+        width: dims?.width,
+        height: dims?.height,
+      }),
+    });
+
+    uploadId = init.uploadId;
+    const chunkSize = Math.max(64 * 1024, Math.min(512 * 1024, init.chunkSize || 512 * 1024));
+    let offset = 0;
+    while (offset < file.size) {
+      const end = Math.min(file.size, offset + chunkSize);
+      const slice = file.slice(offset, end);
+      const buffer = await slice.arrayBuffer();
+      await backendFetch(`/api/chat/attachments/${encodeURIComponent(uploadId)}/chunk`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: buffer,
+      });
+      offset = end;
+      const pct = Math.min(96, Math.max(5, Math.round((offset / file.size) * 95)));
+      onProgress?.(pct);
+    }
+
+    const done = await backendFetch<{ attachment: ChatAttachment }>(
+      `/api/chat/attachments/${encodeURIComponent(uploadId)}/complete`,
+      { method: 'POST' },
+    );
+    uploadId = null;
+    onProgress?.(100);
+    return { attachment: done.attachment };
+  } catch (err) {
+    if (uploadId) {
+      void backendFetch(`/api/chat/attachments/${encodeURIComponent(uploadId)}`, {
+        method: 'DELETE',
+      }).catch(() => undefined);
+    }
+    const message =
+      err instanceof Error ? err.message : 'Could not upload file. Please try again.';
+    return { error: message };
+  }
+}
 
 export type ParsedGroupEnvelope =
   | { kind: 'sync'; group: ChatGroup }

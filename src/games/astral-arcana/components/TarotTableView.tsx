@@ -123,8 +123,11 @@ export function TarotTableView({
 
   const nodesPx = useMemo(() => {
     const map = new Map<number, { x: number; y: number }>();
+    // Squeeze the raw y-range into a band that always leaves room for the node art,
+    // so nothing is clipped when the board gets short.
+    const clampY = (y: number) => 0.27 + (y - 0.12) * (0.46 / 0.76);
     for (const node of spread.nodes) {
-      map.set(node.id, { x: node.x * boardSize.w, y: node.y * boardSize.h });
+      map.set(node.id, { x: node.x * boardSize.w, y: clampY(node.y) * boardSize.h });
     }
     return map;
   }, [boardSize, spread.nodes]);
@@ -506,13 +509,13 @@ export function TarotTableView({
           </div>
         ) : (
           run.hand.map((card, index) => {
-            const rotate = (index - (run.hand.length - 1) / 2) * 2.2;
+            const rotate = (index - (run.hand.length - 1) / 2) * 1.5;
             return (
               <div
                 key={card.uid}
                 className="aa-hand-slot"
                 style={{
-                  transform: `rotate(${rotate}deg) translateY(${Math.abs(index - (run.hand.length - 1) / 2) * 3}px)`,
+                  transform: `rotate(${rotate}deg) translateY(${Math.abs(index - (run.hand.length - 1) / 2) * 1.5}px)`,
                   zIndex: index,
                 }}
                 draggable={!resolving}
@@ -544,7 +547,6 @@ export function TarotTableView({
       </div>
 
       <div className="aa-table-actions">
-        <span className="aa-hint">{ui(locale, 'placedHint')}</span>
         <div className="aa-action-buttons">
           <button type="button" className="btn aa-help-btn" onClick={onOpenHelp} aria-label={ui(locale, 'howToPlay')}>
             ?

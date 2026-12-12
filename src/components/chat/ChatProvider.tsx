@@ -26,6 +26,8 @@ import {
   createGroupMessageRecord,
   deliverGroupMessage,
   deliverGroupSync,
+  encodeAttachmentMessage,
+  formatChatPreview,
   getHiddenPeers,
   getReadMap,
   getSavedGroups,
@@ -50,6 +52,7 @@ import {
   subscribeGroupInbox,
   subscribeToChat,
   unhideChatPeer,
+  uploadChatAttachment,
   upsertSavedGroup,
   verifyExistingUser,
   type ChatGroup,
@@ -154,6 +157,12 @@ interface ChatContextValue {
   unreadFor: (key: string) => number;
   totalUnread: number;
   sendMessage: (key: string, body: string) => Promise<string | null>;
+  sendAttachment: (
+    key: string,
+    file: File,
+    caption?: string,
+    onProgress?: (percent: number) => void,
+  ) => Promise<string | null>;
   markRead: (key: string) => void;
   voiceSettings: VoiceSettings;
   toggleLocalMicFor: (key: string) => Promise<string | null>;
@@ -1227,7 +1236,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           avatar: meta?.avatar ?? existing?.avatar ?? null,
           groupId: null,
           members: [],
-          lastMessage: message.body,
+          lastMessage: formatChatPreview(message.body),
           lastSender: message.fromUsername,
           lastFromMe: outgoing,
           lastAt: message.createdAt,
@@ -1308,7 +1317,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         avatar: null,
         groupId: group.id,
         members: group.members,
-        lastMessage: latest ? latest.body : '',
+        lastMessage: latest ? formatChatPreview(latest.body) : '',
         lastSender: latest ? latest.fromUsername : null,
         lastFromMe: latest ? latest.fromUsername.toLowerCase() === meLower : false,
         lastAt,
@@ -1401,6 +1410,40 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       return null;
     },
     [conversations, me, meId, openChats],
+  );
+
+  const sendAttachment = useCallback(
+    async (
+      key: string,
+      file: File,
+      caption = '',
+      onProgress?: (percent: number) => void,
+    ): Promise<string | null> => {
+      if (!me) return 'Sign in to send files.';
+      const isGroup = isGroupKey(key);
+      if (isGroup) {
+        const gid = groupIdFromKey(key);
+        if (!groupsRef.current.some((g) => g.id === gid)) return 'Group not found.';
+      } else {
+        const target =
+          openChats.find((chat) => chat.key === key) ??
+          conversations.find((conversation) => conversation.key === key);
+        if (!target) return 'You cannot chat with this player.';
+      }
+
+      const uploaded = await uploadChatAttachment(file, onProgress);
+      if (uploaded.error || !uploaded.attachment) {
+        return uploaded.error ?? 'Could not upload file.';
+      }
+
+      const encoded = encodeAttachmentMessage(
+        uploaded.attachment,
+        caption,
+        isGroup ? GROUP_MSG_MAX_LENGTH : CHAT_MAX_LENGTH,
+      );
+      return sendMessage(key, encoded);
+    },
+    [conversations, me, openChats, sendMessage],
   );
 
   const switchVoiceFocusTo = useCallback(
@@ -1734,6 +1777,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       unreadFor,
       totalUnread,
       sendMessage,
+      sendAttachment,
       markRead,
       voiceSettings,
       toggleLocalMicFor,
@@ -1775,6 +1819,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       unreadFor,
       totalUnread,
       sendMessage,
+      sendAttachment,
       markRead,
       voiceSettings,
       toggleLocalMicFor,

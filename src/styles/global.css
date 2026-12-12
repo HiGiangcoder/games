@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg-base: #040817;
   --bg-surface: #0b142d;
   --bg-surface-elevated: #111e40;
@@ -193,4 +194,80 @@ button {
 
 .site-footer a:hover {
   color: var(--accent-primary);
+}
+
+/* ------------------------------------------- Celestial custom scrollbars */
+/* Firefox fallback (scoped so Chromium 121+ keeps full ::-webkit-scrollbar styling) */
+@supports not selector(::-webkit-scrollbar) {
+  html,
+  body,
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(125, 211, 252, 0.3) transparent;
+  }
+}
+
+/* Main page scrollbar: comfortable grab width with a floating slim pill thumb */
+html::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+html::-webkit-scrollbar-track {
+  background: rgba(4, 8, 23, 0.72);
+}
+
+html::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  background-color: rgba(148, 190, 255, 0.28);
+  transition: background-color 160ms ease;
+}
+
+html::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(125, 211, 252, 0.56);
+}
+
+html::-webkit-scrollbar-thumb:active {
+  background-color: rgba(125, 211, 252, 0.78);
+}
+
+/* Inner scrollable panels, chat windows, popovers, tables & textareas */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background-clip: content-box;
+  background-color: rgba(148, 190, 255, 0.22);
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 190, 255, 0.34);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(125, 211, 252, 0.62);
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background-color: rgba(125, 211, 252, 0.82);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }

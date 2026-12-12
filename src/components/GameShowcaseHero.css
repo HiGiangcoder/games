@@ -9,6 +9,8 @@
 .gsh-showcase {
   --gsh-accent: #7dd3fc;
   position: relative;
+  width: 100%;
+  height: 292px;
   border-radius: var(--radius-lg, 20px);
   border: 1px solid rgba(186, 214, 255, 0.28);
   background: #04081a;
@@ -60,24 +62,31 @@
   z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 24px 18px;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  padding: 18px 24px 16px;
 }
 
 /* --------------------------------------------------------------- top bar */
 .gsh-top-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 0 30px;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 
 .gsh-badges {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .gsh-badge-primary {
@@ -174,8 +183,9 @@
 .gsh-stage {
   position: relative;
   display: grid;
+  flex: 1 1 0;
   align-items: center;
-  min-height: 158px;
+  min-height: 0;
   margin: -10px -16px;
   padding: 10px 16px;
   overflow: hidden;
@@ -184,10 +194,13 @@
 .gsh-slide {
   grid-area: 1 / 1;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 24px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
   will-change: transform, opacity;
 }
 
@@ -274,19 +287,23 @@
 
 .gsh-copy {
   display: flex;
-  flex: 1 1 360px;
+  flex: 1 1 0;
   flex-direction: column;
-  gap: 7px;
+  justify-content: center;
+  gap: 6px;
   max-width: 680px;
   min-width: 0;
 }
 
 .gsh-title {
   margin: 0;
-  font-size: clamp(1.45rem, 2.7vw, 2.05rem);
+  font-size: clamp(1.4rem, 2.5vw, 2rem);
   font-weight: 800;
   letter-spacing: -0.025em;
-  line-height: 1.15;
+  line-height: 1.18;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: linear-gradient(
     130deg,
     #ffffff 12%,
@@ -301,17 +318,21 @@
 .gsh-tagline {
   margin: 0;
   color: color-mix(in srgb, var(--slide-accent, #7dd3fc) 72%, #f8fafc);
-  font-size: 0.96rem;
+  font-size: 0.94rem;
   font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-shadow: 0 2px 12px rgba(2, 6, 23, 0.85);
 }
 
 .gsh-desc {
   margin: 0;
   color: #e2e8f0;
-  font-size: 0.9rem;
-  line-height: 1.52;
-  min-height: calc(1.52em * 2);
+  font-size: 0.89rem;
+  line-height: 1.48;
+  height: calc(1.48em * 2);
   text-shadow: 0 1px 10px rgba(2, 6, 23, 0.85);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -321,47 +342,59 @@
 
 .gsh-meta-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
-  margin-top: 4px;
+  height: 26px;
+  margin-top: 2px;
+  overflow: hidden;
 }
 
 .gsh-highlight {
-  padding: 3px 10px;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 2px 10px;
   border-radius: 999px;
   border: 1px solid rgba(252, 211, 77, 0.36);
   background: rgba(252, 211, 77, 0.1);
   color: #fde68a;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gsh-meta-chip {
-  padding: 3px 9px;
+  flex: 0 0 auto;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid rgba(186, 214, 255, 0.22);
   background: rgba(11, 20, 45, 0.65);
   color: #e2e8f0;
-  font-size: 0.74rem;
+  font-size: 0.73rem;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .gsh-tag {
+  flex: 0 0 auto;
   color: rgba(186, 214, 255, 0.78);
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   font-family: var(--font-mono);
+  white-space: nowrap;
 }
 
 /* --------------------------------------------------------- emblem + CTA */
 .gsh-action {
   display: flex;
-  flex: 0 0 auto;
+  flex: 0 0 212px;
+  width: 212px;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  padding: 4px 6px;
+  justify-content: center;
+  gap: 12px;
+  padding: 2px 4px;
 }
 
 .gsh-emblem {
@@ -369,8 +402,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 86px;
-  height: 86px;
+  width: 82px;
+  height: 82px;
   border-radius: 50%;
   background: radial-gradient(
     circle at 38% 35%,
@@ -398,14 +431,18 @@
 }
 
 .gsh-emblem-icon {
-  font-size: 2.55rem;
+  font-size: 2.45rem;
   line-height: 1;
   filter: drop-shadow(0 0 14px color-mix(in srgb, var(--slide-accent, #7dd3fc) 70%, transparent));
 }
 
 .gsh-cta {
+  width: 100%;
+  justify-content: center;
   white-space: nowrap;
-  padding: 10px 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 9px 16px;
   font-weight: 700;
   box-shadow: 0 8px 24px -8px color-mix(in srgb, var(--slide-accent, #7dd3fc) 65%, transparent);
 }
@@ -413,15 +450,23 @@
 /* --------------------------------------------------- bottom game dock */
 .gsh-selector {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
   gap: 6px;
   padding-top: 10px;
   border-top: 1px solid rgba(186, 214, 255, 0.14);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.gsh-selector::-webkit-scrollbar {
+  display: none;
 }
 
 .gsh-pill {
   position: relative;
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   padding: 6px 11px;
@@ -500,38 +545,49 @@
 }
 
 @media (max-width: 640px) {
-  .gsh-inner {
-    padding: 16px;
-    gap: 12px;
+  .gsh-showcase {
+    height: 348px;
   }
 
-  .gsh-stage {
-    min-height: 224px;
+  .gsh-inner {
+    padding: 14px 16px;
+    gap: 10px;
+  }
+
+  .gsh-slide {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .gsh-copy {
+    flex: 0 0 auto;
+    max-width: none;
   }
 
   .gsh-action {
+    flex: 0 0 auto;
     flex-direction: row;
     width: 100%;
     justify-content: space-between;
+    gap: 12px;
     padding: 2px 0;
   }
 
   .gsh-emblem {
-    width: 62px;
-    height: 62px;
+    flex: 0 0 auto;
+    width: 58px;
+    height: 58px;
   }
 
   .gsh-emblem-icon {
-    font-size: 1.9rem;
+    font-size: 1.8rem;
   }
 
-  .gsh-selector {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .gsh-selector::-webkit-scrollbar {
-    display: none;
+  .gsh-cta {
+    width: auto;
+    flex: 1 1 auto;
+    max-width: 220px;
   }
 }

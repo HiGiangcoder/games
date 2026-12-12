@@ -27,10 +27,12 @@ export const SPREADS: SpreadDef[] = [
     turns: 2,
     nodes: [
       { id: 0, x: 0.12, y: 0.52, label: { en: 'East', vi: 'Đông' } },
-      { id: 1, x: 0.5, y: 0.14, label: { en: 'Zenith', vi: 'Thiên Đỉnh' }, covenant: 'air' },
+      // Zenith / Core / Abyss are vertically stacked, so they are nudged apart
+      // horizontally to guarantee they never overlap on a short board.
+      { id: 1, x: 0.36, y: 0.14, label: { en: 'Zenith', vi: 'Thiên Đỉnh' }, covenant: 'air' },
       { id: 2, x: 0.5, y: 0.52, label: { en: 'Core', vi: 'Tâm' }, prism: true },
       { id: 3, x: 0.88, y: 0.52, label: { en: 'West', vi: 'Tây' } },
-      { id: 4, x: 0.5, y: 0.88, label: { en: 'Abyss', vi: 'Vực Sâu' }, eclipse: true },
+      { id: 4, x: 0.64, y: 0.88, label: { en: 'Abyss', vi: 'Vực Sâu' }, eclipse: true },
     ],
     edges: [
       [0, 2],
