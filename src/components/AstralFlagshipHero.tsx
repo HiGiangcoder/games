@@ -37,21 +37,21 @@ export function AstralFlagshipHero() {
       <div className="aa-flagship-glow" aria-hidden="true" />
       <div className="aa-flagship-copy">
         <span className="aa-flagship-badge">★ Flagship</span>
-        <h2 className="aa-flagship-title">Astral Arcana — Vòm Trời 12 Cung</h2>
+        <h2 className="aa-flagship-title">Astral Arcana — The 12-Zodiac Sanctuary</h2>
         <p className="aa-flagship-sub">
-          Trải bài Tarot ánh kim, lật Xuôi/Ngược, nổ chuỗi Tam Hợp ×3 và Nguyệt Thực ×4, rồi dùng tinh hoa
-          thắp sáng 12 cung hoàng đạo của riêng bạn.
+          Play gilded Tarot spreads, flip cards Upright or Reversed, chain ×3 Grand Trines and ×4
+          Eclipses, and harvest stardust to illuminate your own 12-sign celestial dome.
         </p>
         <p className="aa-flagship-progress">
-          ✦ Vòm Trời: {snap.lit ?? 0}/12 cung · Thiên Cầu Nghi bậc {snap.orrery ?? 1}
-          {snap.dailyReady ? ' · 🔮 Quẻ Ngày hôm nay sẵn sàng' : ' · 🔮 Đã rút quẻ ngày'}
-          {(snap.best ?? 0) > 0 ? ` · 🏆 Kỷ lục ${snap.best?.toLocaleString()}` : ''}
+          ✦ Celestial Dome: {snap.lit ?? 0}/12 signs · Astral Orrery Tier {snap.orrery ?? 1}
+          {snap.dailyReady ? ' · 🔮 Daily prophecy ready' : ' · 🔮 Daily prophecy drawn'}
+          {(snap.best ?? 0) > 0 ? ` · 🏆 Best ${snap.best?.toLocaleString()}` : ''}
         </p>
       </div>
       <div className="aa-flagship-action">
         <span className="aa-flagship-icon" aria-hidden="true">♈</span>
         <Link to="/play/astral-arcana" className="btn btn-primary aa-flagship-cta">
-          Tiếp Tục Vòm Trời →
+          Enter Sanctuary →
         </Link>
       </div>
     </section>

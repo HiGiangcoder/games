@@ -26,7 +26,7 @@ Thumbs.db
 .env
 .env.*
 !.env.example
-data/
+/data/
 server/*.sqlite
 server/*.sqlite-*
 *.sqlite-wal
