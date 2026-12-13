@@ -7,6 +7,7 @@ import {
   MANIFEST_CANDIDATES,
   README_CANDIDATES,
   scanDiscoveredGames,
+  scanNativeGames,
   type LoadedDiscoveredGame,
 } from './orz-manifest.mjs';
 
@@ -148,7 +149,15 @@ export function orzGamesPlugin(): Plugin {
       const games = scanDiscoveredGames(publicGamesDir());
       cachedGames = games;
       const manifests = games.map((g) => g.manifest);
-      return `export const DISCOVERED_EXTERNAL_GAMES = ${JSON.stringify(manifests, null, 2)};\n`;
+      const nativeGames = scanNativeGames(join(rootDir, 'src', 'games')).map((g) => ({
+        manifest: g.manifest,
+        folderName: g.folderName,
+        entry: g.entry,
+      }));
+      return (
+        `export const DISCOVERED_EXTERNAL_GAMES = ${JSON.stringify(manifests, null, 2)};\n` +
+        `export const DISCOVERED_NATIVE_GAMES = ${JSON.stringify(nativeGames, null, 2)};\n`
+      );
     },
 
     configureServer(server) {

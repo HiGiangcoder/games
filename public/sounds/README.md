@@ -30,10 +30,28 @@ loudness-normalized to `-16 LUFS` stereo Ogg Vorbis):
 Legacy / optional arcade loops:
 
 - `music/bg-loop.ogg` — "Battle Theme I (loop)", CC0 1.0 (`zuujis-cc0/opengameart-music`)
-- `music/hub-loop.ogg` — soft ambient pad loop generated procedurally (CC0 1.0)
+
+Per-game & hub additions (all verified **CC0 1.0** from OpenGameArt.org,
+loudness-normalized to `-16 LUFS` stereo Ogg Vorbis). Each game declares its
+playlist in its `config.yml` under `music:`; every track here is also part of
+the selectable hub soundtrack catalog:
+
+- `music/cozy-puzzle-title.ogg` — "Cozy Puzzle Title" by MintoDog (`opengameart.org/content/cozy-puzzle-title`) — tic-tac-toe
+- `music/cozy-puzzle-in-game-2.ogg` — "Cozy Puzzle In-Game 2" by MintoDog (`opengameart.org/content/cozy-puzzle-in-game-2`) — minesweeper, tic-tac-toe
+- `music/cozy-puzzle-in-game-3.ogg` — "Cozy Puzzle In-Game 3" by MintoDog (`opengameart.org/content/cozy-puzzle-in-game-3`) — minesweeper
+- `music/keep-your-dream-alive.ogg` — "Keep Your Dream Alive!" by congusbongus (`opengameart.org/content/keep-your-dream-alive-seamless-loop`) — snake, block-stack
+- `music/chiploop.ogg` — "Chiploop" by iamoneabe (`opengameart.org/content/chiploop`) — snake, block-stack
+- `music/fusion-jazz.ogg` — "(Basically Not) Fusion Jazz" by Spring Spring (`opengameart.org/content/basically-not-fusion-jazz`) — echo-voyager
+- `music/emotional-piano.ogg` — "Emotional Piano Loop" by extenz (`opengameart.org/content/emotional-piano-loop`) — othello, battleship
+
+Per-game playlists using older tracks: astral-arcana (`moongate`,
+`celestial-peace`), othello (`mystical-piano`), battleship (`celestial-harmony`),
+echo-voyager (`alone-with-the-stars`).
 
 Users can switch tracks or enable **Shuffle** anytime in **Settings → Game Sound**
-(saved under `orz-games:settings:audio`).
+(saved under `orz-games:settings:audio`). Hub music defaults to **25%**;
+entering a game with its own `music:` playlist replaces the hub soundtrack,
+and the game's ⚙ menu controls that game's own music/SFX levels.
 
 ## Echo Voyager model voice (`echo-voyager/voice/`)
 

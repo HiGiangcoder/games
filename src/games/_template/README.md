@@ -1,99 +1,67 @@
 # Adding a New Game
 
-Each game is an isolated module inside `src/games/<game-id>/` and is automatically code-split by Vite.
+**Copy this folder, edit the copy, done.** No registry edits, no shared-file edits.
 
-## 1. Create the game folder
-
-Create `src/games/<game-id>/` with at least two files:
-
-- `meta.ts` — static metadata (`GameMeta`) shown on the Hub and in `GameShell`.
-- `<GameName>.tsx` — default-exported React component accepting `GameComponentProps`.
-
-### Example `meta.ts`
-
-```ts
-import type { GameMeta } from '../types';
-
-export const myGameMeta: GameMeta = {
-  id: 'my-game',
-  title: 'My Game',
-  tagline: 'One-sentence hook for the card.',
-  description: 'Longer description displayed beneath the game stage.',
-  category: 'arcade',
-  tags: ['fast', 'classic'],
-  accentColor: '#38bdf8',
-  icon: '⚡',
-  supportsTouch: true,
-  controls: [
-    { keys: '← ↑ ↓ →', action: 'Move' },
-    { keys: 'Space', action: 'Pause / Start' },
-  ],
-};
-```
-
-### Example `<GameName>.tsx`
-
-```tsx
-import type { GameComponentProps } from '../types';
-import { createGameStorage } from '@/lib/storage';
-
-const storage = createGameStorage('my-game');
-
-export default function MyGame({ onScoreChange, onHighScoreChange }: GameComponentProps) {
-  // Call onScoreChange?.(score) whenever score changes.
-  // Call storage.saveHighScore(score) & onHighScoreChange?.(best) on new records.
-  return <div>My Game Canvas / UI</div>;
-}
-```
-
-## 2. Register the game
-
-Add an entry in `src/games/registry.ts`:
-
-```ts
-import { myGameMeta } from './my-game/meta';
-
-export const GAMES: readonly GameDefinition[] = [
-  // ...existing games
-  {
-    ...myGameMeta,
-    load: () => import('./my-game/MyGame'),
-  },
-];
-```
-
-That's it — the game will immediately appear on the Hub, get its own `/play/my-game` route, share the `GameShell` HUD/fullscreen/restart controls, and persist high scores in `localStorage`.
-
-## 3. Embed an exported game (Unity / Godot / HTML5 WebGL)
-
-No React component and no edits to `index.html`, `registry.ts`, or `external.ts` needed!
-Simply drop your WebGL export into `public/games/<your-game-id>/` with a **`config.yml`** and an optional **`README.md`** — Vite (`scripts/vite-orz-games-plugin.ts`) **auto-discovers** it, renders your `README.md` below the game stage, and auto-injects `/sdk/orz-sdk.js`!
-
-### Minimal `public/games/<your-game-id>/config.yml`
-
-```yaml
-title: My Game
-tagline: Short one-line hook for the card.
-category: arcade
-mode: offline # offline | online | both
-icon: 🚀
-controls:
-  - keys: WASD
-    action: Move
-```
-
-### Ready-made Engine Plugins (Offline + Online 1v1)
-- **Godot 4:** Copy `plugins/godot/addons/orz_sdk/` into your Godot project and enable the **ORZ Games SDK** plugin.
-- **Unity WebGL:** Install `plugins/unity/OrzGamesSDK/package.json` via Unity Package Manager (includes `OrzSDK.cs`, `OrzSDK.jslib`, and the `ORZ` WebGL Template).
-- **HTML5 / JS / TS:** Call `window.ORZ.*` (auto-injected; types in `plugins/sdk/orz-sdk.d.ts`).
-
-### Optional 1-Command CLI
+## 1. Copy and rename
 
 ```bash
-npm run game:import -- --src /path/to/export --id my-game --title "My Game" --mode both
-npm run game:validate
-npm run dev
+cp -r src/games/_template src/games/<your-game-id>
+mv src/games/<your-game-id>/MyGame.tsx src/games/<your-game-id>/<YourGame>.tsx
+mv src/games/<your-game-id>/MyGame.css src/games/<your-game-id>/<YourGame>.css
 ```
 
-See `CONTRIBUTING.md`, `plugins/README.md`, `public/games/README.md`, and `public/games/example-webgl/` for full working examples.
-For remote third-party HTTPS embeds (e.g. itch.io), add an entry to `src/games/external.ts`.
+Then replace every `my-game` / `MyGame` placeholder inside those files.
+
+## 2. Describe your game in `config.yml`
+
+That is the only metadata file. `title`, `tagline` and `description` are the copy
+shown on the hub. Everything else is optional and defaulted:
+
+| Field | Default if omitted |
+|---|---|
+| `id` | folder name |
+| `title` | folder name in Title Case |
+| `entry` | the single `.tsx` at your folder root |
+| `category` | `casual` |
+| `engine` | auto-detected |
+| `tags` | `[engine, webgl]` (+ `multiplayer` when online) |
+| `icon` | 🎮 |
+| `accentColor` | `#38bdf8` |
+| `supportsTouch` | `true` |
+| `status` | `playable` |
+| `controls` | none |
+| `window.width` / `window.height` | unset (default stage) — px floors, shrinks on small screens |
+| `music` | none (hub soundtrack) — catalog track ids, shuffles within the set |
+
+Valid `category`: `arcade | puzzle | action | strategy | casual`.
+Valid `status`: `playable | beta | coming-soon`.
+
+You can also drop a `README.md` beside `config.yml`: its first paragraph becomes
+the card copy when `description`/`tagline` are omitted, and the full text renders
+under the stage.
+
+## 3. Build the game
+
+Your entry component is the default export of the root `.tsx` file. It receives
+**no props** from the hub — scoring is yours:
+
+- keep score in local state, persist through `createGameStorage('<your-game-id>')`
+  (see `MyGame.tsx` for the pattern),
+- render `<GameHud score={...} best={...} stats={[...]} />` if you want the
+  familiar stat pills,
+- clean up rAF/timers/listeners/audio on unmount (the hub remounts you on Restart),
+- call `e.preventDefault()` on gameplay keys so the page doesn't scroll,
+- prefix your CSS classes with `<game-id>-`.
+
+JS game? Export a build instead: drop it in `public/games/<your-game-id>/` with a
+`config.yml` and an `index.html` — the SDK is auto-injected. See
+`public/games/example-webgl/` and `CONTRIBUTING.md`.
+
+## 4. Verify
+
+```bash
+npm run typecheck && npm run build
+npm run dev   # your game is now at /play/<your-game-id>
+```
+
+That's the whole list. The game appears on the hub automatically.

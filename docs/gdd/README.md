@@ -215,9 +215,8 @@ Khi triển khai redesign, tinh chỉnh nhẹ 4 điểm sau trên hệ thống c
 ## 6. Quy chuẩn Kỹ thuật chung (Tương thích tuyệt đối với ORZ Games)
 
 1. **Tích hợp `GameShell` (`GameComponentProps`):**
-   - Luôn gọi `onScoreChange?.(score)` khi mount và khi điểm đổi.
-   - Lưu kỷ lục theo từng chế độ / tổng hợp qua `createGameStorage('<game-id>')` và báo `onHighScoreChange?.(best)` khi phá kỷ lục.
-   - Xuất tối đa **2–3 chỉ số gọn nhất** ra `onExtraStatsChange` (ví dụ: Timer, Round, Fleet HP / Discs) để cột stats trái luôn cân đối.
+   - **Điểm số thuộc về game, không phải hub.** Game tự giữ điểm trong state, tự lưu best qua `createGameStorage('<game-id>')`, và tự render HUD của mình (`<GameHud score best stats />` từ `@/components/GameHud`) trong layout riêng. Hub không còn nhận/báo điểm (`onScoreChange`/`onHighScoreChange`/`onExtraStatsChange` đã bị loại bỏ); thẻ hub không còn badge `Best`.
+   - Xuất tối đa **2–3 chỉ số gọn nhất** vào `GameHud` (ví dụ: Timer, Round, Fleet HP / Discs).
 2. **Dọn dẹp vòng đời khi Restart:**
    - Vì nút `↻ Restart` của `GameShell` remount component (`sessionKey++`), mọi game **bắt buộc** cleanup `requestAnimationFrame`, `setInterval`, `setTimeout`, `ResizeObserver`, keyboard/pointer listeners, Web Worker (nếu dùng cho AI Othello), và Supabase Realtime channels trong `useEffect` cleanup.
 3. **Âm thanh (`src/lib/audioAssets.ts`):**
@@ -225,7 +224,7 @@ Khi triển khai redesign, tinh chỉnh nhẹ 4 điểm sau trên hệ thống c
 4. **Phạm vi CSS & TypeScript:**
    - Plain CSS với prefix theo game (`snake-*`, `battleship-*`, `othelo-*`), tuyệt đối không đụng global selector.
    - TypeScript strict (`noUnusedLocals`, `noUnusedParameters`, không dùng `any`).
-   - Giữ nguyên lazy import trong `src/games/registry.ts` (chỉ import `meta.ts` tĩnh).
+   - Game được tự phát hiện từ `config.yml` trong thư mục game (native: `src/games/<game-id>/config.yml`); lazy-load qua `import.meta.glob` trong `src/games/registry.ts` — không cần đăng ký tay, không còn `meta.ts`.
 
 ---
 

@@ -135,19 +135,13 @@ npm run game:validate
 
 For lightweight Canvas 2D / SVG / React games built directly in this repo (see [`src/games/snake/`](./src/games/snake/) and [`src/games/_template/README.md`](./src/games/_template/README.md)):
 
-1. Create `src/games/<game-id>/` with a unique lowercase `kebab-case` slug:
-   - `meta.ts` — exports `GameMeta` (`category`, `status`, `controls`, `accentColor`, `icon`, `tags`, `supportsTouch`).
-   - `<GameName>.tsx` — **default export** accepting `GameComponentProps` (`onScoreChange`, `onHighScoreChange`, `onExtraStatsChange`).
+1. Copy the template — `cp -r src/games/_template src/games/<game-id>` — then rename `MyGame.tsx`/`MyGame.css` to your game name. The folder contains:
+   - `config.yml` — the **only** metadata file (mostly copy: `title`, `tagline`, `description`). Every other field is optional and defaulted (`id` = folder name, `category` = `casual`, `icon` = 🎮, `accentColor` = `#38bdf8`, `supportsTouch` = `true`, `status` = `playable`, `controls` = none).
+   - `<GameName>.tsx` — **default export** (the single `.tsx` at your folder root is picked up automatically).
    - `<GameName>.css` (optional) — plain CSS prefixed with `<game-id>-`.
-2. Persist scores/data via `createGameStorage('<game-id>')` from `@/lib/storage`.
+2. **Scores belong to the game.** Keep them in local state, persist your own best via `createGameStorage('<game-id>')`, and render `<GameHud score={...} best={...} stats={[...]} />` inside your own layout if you want stat pills. The hub never sees your numbers — there are no score callbacks.
 3. For Online 1v1 native games, reuse `<InvitePanel />`, `@/lib/multiplayer`, and `createMatchFastLink` from `@/lib/matchTransport`.
-4. Register in `src/games/registry.ts` inside `BUILTIN_GAMES` using a lazy `import()`:
-
-   ```ts
-   import { myGameMeta } from './my-game/meta';
-   // inside BUILTIN_GAMES:
-   { ...myGameMeta, load: () => import('./my-game/MyGame') },
-   ```
+4. **Do not edit `src/games/registry.ts`.** Games are auto-discovered from `config.yml` at build time (native folders and `public/games/` drop-ins alike), lazy-loaded per game to keep code-splitting.
 
 ---
 

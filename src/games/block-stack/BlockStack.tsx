@@ -307,7 +307,7 @@ async function mergeMatchState(
 
 const storage = createGameStorage('block-stack');
 
-export default function BlockStackGame({ onScoreChange, onHighScoreChange }: GameComponentProps) {
+export default function BlockStackGame(_props: GameComponentProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const nextCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const opponentCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -359,19 +359,14 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
     }
   }, []);
 
-  const addScore = useCallback(
-    (value: number) => {
-      scoreRef.current += value;
-      setScore(scoreRef.current);
-      onScoreChange?.(scoreRef.current);
-      if (storage.saveHighScore(scoreRef.current)) {
-        setHighScore(scoreRef.current);
-        setIsNewRecord(true);
-        onHighScoreChange?.(scoreRef.current);
-      }
-    },
-    [onScoreChange, onHighScoreChange],
-  );
+  const addScore = useCallback((value: number) => {
+    scoreRef.current += value;
+    setScore(scoreRef.current);
+    if (storage.saveHighScore(scoreRef.current)) {
+      setHighScore(scoreRef.current);
+      setIsNewRecord(true);
+    }
+  }, []);
 
   const spawnPiece = useCallback((): boolean => {
     fillQueue();
@@ -613,8 +608,7 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
       return;
     }
     syncPhase('playing');
-    onScoreChange?.(0);
-  }, [fillQueue, handleTopOut, onScoreChange, spawnPiece, syncPhase]);
+  }, [fillQueue, handleTopOut, spawnPiece, syncPhase]);
 
   const backToLobby = useCallback(async () => {
     finishedRef.current = false;
@@ -732,11 +726,7 @@ export default function BlockStackGame({ onScoreChange, onHighScoreChange }: Gam
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [startGame, move, rotate, stepDown, addScore, hardDrop]);
 
-  // Report initial score / high score once
-  useEffect(() => {
-    onScoreChange?.(0);
-    onHighScoreChange?.(storage.getHighScore());
-  }, [onScoreChange, onHighScoreChange]);
+  // Score starts at 0 and best is read from storage above — nothing to report.
 
   // Drawing
   const draw = useCallback(() => {

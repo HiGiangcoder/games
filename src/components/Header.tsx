@@ -5,6 +5,7 @@ import { getAuthUsername, getProfile, signOutUser, subscribeAuth, subscribeProfi
 import { getPresenceSnapshot, subscribePresence } from '@/lib/presence';
 import { createGameStorage } from '@/lib/storage';
 import { AuthModal } from '@/components/AuthModal';
+import { GameSettingsMenu } from '@/components/GameSettingsMenu';
 import { UserAvatar } from '@/components/UserAvatar';
 import './Header.css';
 
@@ -40,6 +41,7 @@ export function Header() {
   const [authOpen, setAuthOpen] = useState(false);
   const [controlsOpen, setControlsOpen] = useState<boolean>(() => defaultControlsVisible());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [gameMenuOpen, setGameMenuOpen] = useState(false);
   const [onlineCount, setOnlineCount] = useState<number>(() => getPresenceSnapshot().totalOnline);
 
   useEffect(() => subscribeAuth(setUser), []);
@@ -71,6 +73,7 @@ export function Header() {
     if (inGame) {
       setControlsOpen(defaultControlsVisible());
     }
+    setGameMenuOpen(false);
   }, [inGame, game?.id]);
 
   const handleToggleControls = () => {
@@ -135,34 +138,37 @@ export function Header() {
               </Link>
             )}
             {inGame && game && (
-              <h1 className="header-game-title" title={game.title}>
-                <span aria-hidden="true">{game.icon}</span>
-                <span className="header-game-title-text">{game.title}</span>
-              </h1>
+              <>
+                <h1 className="header-game-title" title={game.title}>
+                  <span aria-hidden="true">{game.icon}</span>
+                  <span className="header-game-title-text">{game.title}</span>
+                </h1>
+                <span className="header-game-settings-wrap">
+                  <button
+                    type="button"
+                    className="btn btn-ghost header-game-settings-btn"
+                    aria-label={`Settings for ${game.title}`}
+                    aria-expanded={gameMenuOpen}
+                    onClick={() => setGameMenuOpen((open) => !open)}
+                  >
+                    ⚙
+                  </button>
+                  {gameMenuOpen && (
+                    <GameSettingsMenu
+                      game={game}
+                      controlsOpen={controlsOpen}
+                      isFullscreen={isFullscreen}
+                      onToggleControls={handleToggleControls}
+                      onToggleFullscreen={() => void handleFullscreen()}
+                      onClose={() => setGameMenuOpen(false)}
+                    />
+                  )}
+                </span>
+              </>
             )}
           </div>
 
           <div className="header-meta">
-            {inGame && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-ghost header-game-btn"
-                  onClick={handleToggleControls}
-                  aria-expanded={controlsOpen}
-                >
-                  {controlsOpen ? 'Hide Controls' : 'Controls'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost header-game-btn"
-                  onClick={() => void handleFullscreen()}
-                >
-                  {isFullscreen ? '⛶ Exit' : '⛶ Fullscreen'}
-                </button>
-              </>
-            )}
-
             <NavLink
               to="/settings"
               className={({ isActive }) => `btn btn-ghost header-settings-btn ${isActive ? 'header-settings-active' : ''}`}

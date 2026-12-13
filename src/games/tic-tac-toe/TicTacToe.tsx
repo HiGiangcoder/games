@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { GameComponentProps } from '@/games/types';
 import { createGameStorage } from '@/lib/storage';
+import { GameHud } from '@/components/GameHud';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
@@ -723,22 +724,12 @@ interface SoloProps {
   firstPlayer: Mark;
   mode: Mode;
   onModeChange: (mode: Mode) => void;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: { label: string; value: string }[]) => void;
 }
 
 const HUMAN_MARK: Mark = 'X';
 const AI_MARK: Mark = 'O';
 
-function SoloGame({
-  firstPlayer,
-  mode,
-  onModeChange,
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: SoloProps) {
+function SoloGame({ firstPlayer, mode, onModeChange }: SoloProps) {
   const [roundFirstPlayer, setRoundFirstPlayer] = useState<Mark>(firstPlayer);
   const [board, setBoard] = useState<BoardState>(() => createBoardState(firstPlayer));
   const [notice, setNotice] = useState<string | null>(null);
@@ -748,31 +739,15 @@ function SoloGame({
     boardRef.current = board;
   }, [board]);
 
-  // Score: your marks, plus a win bonus.
-  useEffect(() => {
-    const score = countMark(board.marks, HUMAN_MARK) + (board.winner === HUMAN_MARK ? 100 : 0);
-    onScoreChange?.(score);
-    if (score > 0 && storage.saveHighScore(score)) {
-      onHighScoreChange?.(score);
-    }
-  }, [board, onScoreChange, onHighScoreChange]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      {
-        label: 'Turn',
-        value: board.winner ? 'Over' : board.turn === HUMAN_MARK ? 'You · X' : 'Machine · O',
-      },
-      { label: 'Moves', value: String(board.marks.size) },
-    ]);
-  }, [board, onExtraStatsChange]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
+  // Score: your marks, plus a win bonus. Owned by the game (own HUD below).
+  const score = useMemo(
+    () => countMark(board.marks, HUMAN_MARK) + (board.winner === HUMAN_MARK ? 100 : 0),
+    [board],
   );
+  const [best, setBest] = useState<number>(() => storage.getHighScore());
+  useEffect(() => {
+    if (score > 0 && storage.saveHighScore(score)) setBest(storage.getHighScore());
+  }, [score]);
 
   // The machine answers after a short pause.
   useEffect(() => {
@@ -850,6 +825,17 @@ function SoloGame({
             First move: {roundFirstPlayer === HUMAN_MARK ? 'You (X)' : 'Machine (O)'} — swaps
             after every restart.
           </p>
+          <GameHud
+            score={score}
+            best={best}
+            stats={[
+              {
+                label: 'Turn',
+                value: board.winner ? 'Over' : board.turn === HUMAN_MARK ? 'You · X' : 'Machine · O',
+              },
+              { label: 'Moves', value: String(board.marks.size) },
+            ]}
+          />
           {notice && (
             <p className="tic-tac-toe-notice" role="alert">
               {notice}
@@ -881,19 +867,9 @@ interface OnlineProps {
   claimFirstPlayer: Mark;
   mode: Mode;
   onModeChange: (mode: Mode) => void;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: { label: string; value: string }[]) => void;
 }
 
-function OnlineGame({
-  claimFirstPlayer,
-  mode,
-  onModeChange,
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: OnlineProps) {
+function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const [matchId, setMatchId] = useState<string | null>(null);
   const [role, setRole] = useState<Role | null>(null);
   const [matchRow, setMatchRow] = useState<MatchRow | null>(null);
@@ -1022,32 +998,15 @@ function OnlineGame({
     });
   }, [matchId, matchRow, lobby, claimFirstPlayer]);
 
-  // Score: my marks on the shared board, plus a win bonus.
+  // Score: my marks on the shared board, plus a win bonus (owned by the game).
+  const score = useMemo(() => {
+    if (!myMark) return 0;
+    return countMark(board.marks, myMark) + (board.winner === myMark ? 100 : 0);
+  }, [board, myMark]);
+  const [best, setBest] = useState<number>(() => storage.getHighScore());
   useEffect(() => {
-    if (!myMark) {
-      onScoreChange?.(0);
-      return;
-    }
-    const score = countMark(board.marks, myMark) + (board.winner === myMark ? 100 : 0);
-    onScoreChange?.(score);
-    if (score > 0 && storage.saveHighScore(score)) {
-      onHighScoreChange?.(score);
-    }
-  }, [board, myMark, onScoreChange, onHighScoreChange]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Round', value: lobby ? String(lobby.round) : '—' },
-      { label: 'Moves', value: String(board.marks.size) },
-    ]);
-  }, [board.marks.size, lobby?.round, onExtraStatsChange]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
+    if (score > 0 && storage.saveHighScore(score)) setBest(storage.getHighScore());
+  }, [score]);
 
   const setReady = useCallback(async () => {
     const id = matchIdRef.current;
@@ -1276,6 +1235,14 @@ function OnlineGame({
             {statusTitle} · {statusMark}
           </span>
           <p className="tic-tac-toe-detail">{statusDetail}</p>
+          <GameHud
+            score={score}
+            best={best}
+            stats={[
+              { label: 'Round', value: lobby ? String(lobby.round) : '—' },
+              { label: 'Moves', value: String(board.marks.size) },
+            ]}
+          />
           {lobby?.phase === 'done' && (
             <>
               <p className="tic-tac-toe-detail">
@@ -1303,7 +1270,7 @@ function OnlineGame({
 // Entry point
 // ---------------------------------------------------------------------------
 
-export default function TicTacToe({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
+export default function TicTacToe(_props: GameComponentProps) {
   const [mode, setMode] = useState<Mode>(() => {
     const { matchId, mode: urlMode } = parseMatchParams();
     return matchId && urlMode === 'online' ? '1v1' : 'solo';
@@ -1337,9 +1304,6 @@ export default function TicTacToe({ onScoreChange, onHighScoreChange, onExtraSta
         firstPlayer={firstPlayer}
         mode={mode}
         onModeChange={handleModeChange}
-        onScoreChange={onScoreChange}
-        onHighScoreChange={onHighScoreChange}
-        onExtraStatsChange={onExtraStatsChange}
       />
     );
   }
@@ -1350,9 +1314,6 @@ export default function TicTacToe({ onScoreChange, onHighScoreChange, onExtraSta
       claimFirstPlayer={firstPlayer}
       mode={mode}
       onModeChange={handleModeChange}
-      onScoreChange={onScoreChange}
-      onHighScoreChange={onHighScoreChange}
-      onExtraStatsChange={onExtraStatsChange}
     />
   );
 }

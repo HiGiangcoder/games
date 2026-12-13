@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { GameComponentProps, GameExtraStat } from '@/games/types';
+import type { GameComponentProps } from '@/games/types';
 import { createGameStorage } from '@/lib/storage';
+import { GameHud } from '@/components/GameHud';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
@@ -1381,18 +1382,9 @@ function accuracyOf(shots: ShotRecord[], by?: Role): number {
 interface SoloProps {
   mode: UiMode;
   onModeChange: (mode: UiMode) => void;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
 }
 
-function SoloGame({
-  mode,
-  onModeChange,
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: SoloProps) {
+function SoloGame({ mode, onModeChange }: SoloProps) {
   const [rules, setRules] = useState<BattleshipRules>(defaultRules);
   const [aiLevel, setAiLevel] = useState<AiLevel>('normal');
   const [phase, setPhase] = useState<Phase>('setup');
@@ -1441,25 +1433,11 @@ function SoloGame({
   const myAccuracy = accuracyOf(myShots, 'host');
   const turnLabel = phase === 'battle' ? (turnRef.current === 'player' ? 'You' : 'Machine') : phase;
 
+  // Score and best belong to the game (rendered in its panel below).
+  const [best, setBest] = useState<number>(() => storage.getHighScore());
   useEffect(() => {
-    onScoreChange?.(score);
-    if (score > 0 && storage.saveHighScore(score)) onHighScoreChange?.(score);
-  }, [score, onScoreChange, onHighScoreChange]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Enemy Ships', value: `${aliveEnemyShips}/${SHIP_DEFS.length}` },
-      { label: 'Accuracy', value: `${myAccuracy}%` },
-      { label: 'Turn', value: turnLabel },
-    ]);
-  }, [aliveEnemyShips, myAccuracy, turnLabel, onExtraStatsChange]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
+    if (score > 0 && storage.saveHighScore(score)) setBest(storage.getHighScore());
+  }, [score]);
 
   const restartWith = useCallback((nextRules: BattleshipRules) => {
     setFleet([]);
@@ -1847,6 +1825,15 @@ function SoloGame({
           <span className="battleship-stat-label">Status</span>
           <span className="battleship-stat-value">{statusTitle}</span>
           <p className="battleship-detail">{statusDetail}</p>
+          <GameHud
+            score={score}
+            best={best}
+            stats={[
+              { label: 'Enemy Ships', value: `${aliveEnemyShips}/${SHIP_DEFS.length}` },
+              { label: 'Accuracy', value: `${myAccuracy}%` },
+              { label: 'Turn', value: turnLabel },
+            ]}
+          />
           {notice && (
             <p className="battleship-notice" role="alert">
               {notice}
@@ -1952,19 +1939,9 @@ interface OnlineProps {
   claimFirstPlayer: Role;
   mode: UiMode;
   onModeChange: (mode: UiMode) => void;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
 }
 
-function OnlineGame({
-  claimFirstPlayer,
-  mode,
-  onModeChange,
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: OnlineProps) {
+function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const [matchId, setMatchId] = useState<string | null>(null);
   const [role, setRole] = useState<Role | null>(null);
   const [matchRow, setMatchRow] = useState<MatchRow | null>(null);
@@ -2066,27 +2043,13 @@ type BattleshipFastMessage =
   const onlineAccuracy = accuracyOf(myShots, role ?? 'host');
   const onlineTurnLabel = phase === 'battle' ? (battle.turn === role ? 'You' : 'Opponent') : phase;
 
+  // Score and best are the game's own (rendered in its panel below).
+  const [best, setBest] = useState<number>(() => storage.getHighScore());
   useEffect(() => {
-    onScoreChange?.(score);
     if (phase === 'done' && iWon && score > 0 && storage.saveHighScore(score)) {
-      onHighScoreChange?.(score);
+      setBest(storage.getHighScore());
     }
-  }, [score, phase, iWon, onScoreChange, onHighScoreChange]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Enemy Ships', value: `${onlineAliveEnemyShips}/${SHIP_DEFS.length}` },
-      { label: 'Accuracy', value: `${onlineAccuracy}%` },
-      { label: 'Turn', value: onlineTurnLabel },
-    ]);
-  }, [onlineAliveEnemyShips, onlineAccuracy, onlineTurnLabel, onExtraStatsChange]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
+  }, [score, phase, iWon]);
 
 interface OnlineFleetBackup {
   fleet: PlacedShip[];
@@ -2934,6 +2897,15 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
           <span className="battleship-stat-label">Status</span>
           <span className="battleship-stat-value">{statusTitle}</span>
           <p className="battleship-detail">{statusDetail}</p>
+          <GameHud
+            score={score}
+            best={best}
+            stats={[
+              { label: 'Enemy Ships', value: `${onlineAliveEnemyShips}/${SHIP_DEFS.length}` },
+              { label: 'Accuracy', value: `${onlineAccuracy}%` },
+              { label: 'Turn', value: onlineTurnLabel },
+            ]}
+          />
           {notice && (
             <p className="battleship-notice" role="alert">
               {notice}
@@ -3063,7 +3035,7 @@ function advanceBattleshipFirstPlayer(current: Role): Role {
   return nextBattleshipFirstPlayer;
 }
 
-export default function Battleship({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
+export default function Battleship(_props: GameComponentProps) {
   const [mode, setMode] = useState<UiMode>(() => {
     const { matchId, mode: urlMode } = parseMatchParams();
     return matchId && urlMode === 'online' ? '1v1' : 'solo';
@@ -3088,13 +3060,7 @@ export default function Battleship({ onScoreChange, onHighScoreChange, onExtraSt
 
   if (mode === 'solo') {
     return (
-      <SoloGame
-        mode={mode}
-        onModeChange={handleModeChange}
-        onScoreChange={onScoreChange}
-        onHighScoreChange={onHighScoreChange}
-        onExtraStatsChange={onExtraStatsChange}
-      />
+      <SoloGame mode={mode} onModeChange={handleModeChange} />
     );
   }
 
@@ -3104,9 +3070,6 @@ export default function Battleship({ onScoreChange, onHighScoreChange, onExtraSt
       claimFirstPlayer={firstPlayer}
       mode={mode}
       onModeChange={handleModeChange}
-      onScoreChange={onScoreChange}
-      onHighScoreChange={onHighScoreChange}
-      onExtraStatsChange={onExtraStatsChange}
     />
   );
 }

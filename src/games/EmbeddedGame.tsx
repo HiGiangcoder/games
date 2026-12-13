@@ -7,7 +7,7 @@ import {
   type CSSProperties,
   type ReactElement,
 } from 'react';
-import { playSfx, setMusicTrack, startMusic, stopMusic, type SfxName } from '@/lib/audioAssets';
+import { playSfx, setMusicContext, startMusic, stopMusic, type SfxName } from '@/lib/audioAssets';
 import { getAuthUsername, getCurrentUserId, getProfile, subscribeAuth, subscribeProfile } from '@/lib/auth';
 import { isOnlineEnabled } from '@/lib/backend';
 import {
@@ -25,7 +25,8 @@ import {
 import { createMatchFastLink, type MatchFastLink, type MatchTransportMode } from '@/lib/matchTransport';
 import { createGameStorage } from '@/lib/storage';
 import { InvitePanel } from '@/components/InvitePanel';
-import type { GameComponentProps, GameExtraStat, GameMeta } from './types';
+import { GameHud } from '@/components/GameHud';
+import type { GameComponentProps, GameMeta } from './types';
 import './EmbeddedGame.css';
 
 type EmbeddedGameMeta = GameMeta & { url: string };
@@ -127,9 +128,9 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function sanitizeStats(raw: unknown): GameExtraStat[] {
+function sanitizeStats(raw: unknown): Array<{ label: string; value: string }> {
   if (!Array.isArray(raw)) return [];
-  const next: GameExtraStat[] = [];
+  const next: Array<{ label: string; value: string }> = [];
   for (const item of raw) {
     if (!isPlainRecord(item)) continue;
     const label = typeof item.label === 'string' ? item.label.trim().slice(0, 28) : '';
@@ -154,6 +155,8 @@ function sanitizeStats(raw: unknown): GameExtraStat[] {
  *   live HUD score (`orz:score`), persistent personal best (`orz:highscore`),
  *   extra HUD stats (`orz:stats`), namespaced save data (`orz:storage:*`),
  *   signed-in player info (`orz:init`), and hub SFX (`orz:sfx`).
+ *   Score messages are rendered by this host in its own HUD row — the hub
+ *   itself never sees or stores a game's score.
  *
  * - **Online 1v1 Multiplayer bridge** (when `multiplayer.mode` is `'online'` or `'both'`):
  *   built-in ORZ InvitePanel (link + chat invite), authoritative Host/Guest role
@@ -185,14 +188,14 @@ export function createEmbeddedGame(
     return true;
   }
 
-  function EmbeddedGame({
-    onScoreChange,
-    onHighScoreChange,
-    onExtraStatsChange,
-  }: GameComponentProps) {
+  function EmbeddedGame(_props: GameComponentProps) {
     const frameRef = useRef<HTMLIFrameElement>(null);
     const [loaded, setLoaded] = useState(false);
     const [player, setPlayer] = useState<SdkPlayerInfo>(readPlayerInfo);
+    // The embedded game's score is host-rendered display state, never hub state.
+    const [hudScore, setHudScore] = useState<number | null>(null);
+    const [hudBest, setHudBest] = useState<number>(() => storage.getHighScore());
+    const [hudStats, setHudStats] = useState<Array<{ label: string; value: string }>>([]);
 
     const urlParams = useMemo(() => parseMatchParams(), []);
     const isRemote = useMemo(() => {
@@ -218,9 +221,6 @@ export function createEmbeddedGame(
     const [matchRow, setMatchRow] = useState<MatchRow | null>(null);
     const [transportMode, setTransportMode] = useState<MatchTransportMode>('relay');
     const [netError, setNetError] = useState<string | null>(null);
-
-    const callbacksRef = useRef({ onScoreChange, onHighScoreChange, onExtraStatsChange });
-    callbacksRef.current = { onScoreChange, onHighScoreChange, onExtraStatsChange };
 
     const matchRowRef = useRef<MatchRow | null>(null);
     matchRowRef.current = matchRow;
@@ -341,7 +341,7 @@ export function createEmbeddedGame(
       if (!shouldMuteMusic) return;
       stopMusic();
       return () => {
-        setMusicTrack('hub');
+        setMusicContext({ kind: 'hub' });
         startMusic();
       };
     }, []);
@@ -371,7 +371,6 @@ export function createEmbeddedGame(
     useEffect(() => {
       return () => {
         cleanupOnlineSession();
-        callbacksRef.current.onExtraStatsChange?.([]);
       };
     }, [cleanupOnlineSession]);
 
@@ -423,7 +422,7 @@ export function createEmbeddedGame(
           case 'orz:score':
           case 'score': {
             const score = readScore(data);
-            if (score !== null) callbacksRef.current.onScoreChange?.(score);
+            if (score !== null) setHudScore(score);
             return;
           }
           case 'orz:highscore':
@@ -431,14 +430,14 @@ export function createEmbeddedGame(
             const score = readScore(data);
             if (score !== null) {
               if (score > 0 && storage.saveHighScore(score)) {
-                callbacksRef.current.onHighScoreChange?.(storage.getHighScore());
+                setHudBest(storage.getHighScore());
               }
-              callbacksRef.current.onScoreChange?.(score);
+              setHudScore(score);
             }
             return;
           }
           case 'orz:stats': {
-            callbacksRef.current.onExtraStatsChange?.(sanitizeStats(data.stats));
+            setHudStats(sanitizeStats(data.stats));
             return;
           }
           case 'orz:sfx': {
@@ -718,6 +717,8 @@ export function createEmbeddedGame(
             )}
           </div>
         )}
+
+        <GameHud score={hudScore} best={hudBest} stats={hudStats} />
 
         <div className="embedded-game" style={frameStyle}>
           <iframe

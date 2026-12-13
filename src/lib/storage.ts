@@ -50,6 +50,30 @@ export function saveGameHighScore(gameId: string, score: number): boolean {
   return false;
 }
 
+/**
+ * Deletes every key stored under this game's namespace (`orz-games:<id>:*`).
+ * Returns how many keys were removed. The trailing `:` in the prefix keeps
+ * `snake` from matching a hypothetical `snake-2` namespace.
+ */
+export function clearGameStorage(gameId: string): number {
+  const prefix = `${STORAGE_PREFIX}:${gameId}:`;
+  let removed = 0;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key?.startsWith(prefix)) keys.push(key);
+    }
+    for (const key of keys) {
+      window.localStorage.removeItem(key);
+      removed++;
+    }
+  } catch {
+    // Ignore storage errors gracefully (private mode etc.).
+  }
+  return removed;
+}
+
 export function createGameStorage(gameId: string) {
   return {
     get: <T,>(key: string, fallback: T) => readStorage<T>(gameId, key, fallback),

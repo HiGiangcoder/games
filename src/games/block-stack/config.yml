@@ -1,0 +1,24 @@
+title: "Block Stack"
+tagline: "A Tetris-style stacking puzzle. Clear lines to score."
+description: "Stack falling blocks, rotate them, and clear full lines to earn points. Play Marathon against rising speed, sprint the 40 Lines mode against the clock, or invite a friend to a 1v1 lobby where both players start together and watch each other play."
+category: puzzle
+window:
+  width: 900
+  height: 640
+engine: "React + TypeScript"
+supportsTouch: false
+icon: "🧱"
+accentColor: "#f472b6"
+tags: [tetris, puzzle, stack, sprint, multiplayer, high-score]
+music: [keep-your-dream-alive, chiploop]
+controls:
+  - keys: "← → / A D"
+    action: "Move"
+  - keys: "↑ / X"
+    action: "Rotate CW"
+  - keys: "Z"
+    action: "Rotate CCW"
+  - keys: "↓ / S"
+    action: "Soft drop"
+  - keys: "Space"
+    action: "Hard drop"

@@ -1,9 +1,9 @@
 /* Neon Snake: slim left column + arena board (minimum UI). */
 
 .snake-root {
-  --snake-max-h: max(240px, min(calc(100dvh - 330px), 1000px));
+  --snake-max-h: max(300px, min(calc(100dvh - 300px), 1100px));
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   justify-content: center;
   gap: 0.9rem;
   width: 100%;
@@ -364,7 +364,7 @@
   flex: 0 1 auto;
   min-width: 0;
   min-height: 0;
-  height: 100%;
+  height: var(--snake-max-h);
   max-width: 100%;
   aspect-ratio: 1;
   margin: 0 auto;

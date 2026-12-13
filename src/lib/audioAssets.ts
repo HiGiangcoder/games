@@ -77,7 +77,14 @@ export type MusicTrackId =
   | 'celestial-peace'
   | 'mystical-piano'
   | 'celestial-harmony'
-  | 'classic-arcade';
+  | 'classic-arcade'
+  | 'cozy-puzzle-title'
+  | 'cozy-puzzle-in-game-2'
+  | 'cozy-puzzle-in-game-3'
+  | 'keep-your-dream-alive'
+  | 'chiploop'
+  | 'fusion-jazz'
+  | 'emotional-piano';
 
 export interface MusicTrackMeta {
   id: MusicTrackId;
@@ -153,6 +160,69 @@ export const MUSIC_CATALOG: readonly MusicTrackMeta[] = [
     path: '/sounds/music/bg-loop.ogg',
     theme: 'classic',
   },
+  {
+    id: 'cozy-puzzle-title',
+    title: 'Cozy Puzzle Title',
+    artist: 'MintoDog',
+    mood: 'Warm puzzle title loop · flute & brass',
+    duration: '1:01',
+    path: '/sounds/music/cozy-puzzle-title.ogg',
+    theme: 'classic',
+  },
+  {
+    id: 'cozy-puzzle-in-game-2',
+    title: 'Cozy Puzzle In-Game 2',
+    artist: 'MintoDog',
+    mood: 'Relaxed puzzle stage loop · piano & brass',
+    duration: '2:08',
+    path: '/sounds/music/cozy-puzzle-in-game-2.ogg',
+    theme: 'classic',
+  },
+  {
+    id: 'cozy-puzzle-in-game-3',
+    title: 'Cozy Puzzle In-Game 3',
+    artist: 'MintoDog',
+    mood: 'Upbeat puzzle stage loop · guitar & mallet',
+    duration: '2:04',
+    path: '/sounds/music/cozy-puzzle-in-game-3.ogg',
+    theme: 'classic',
+  },
+  {
+    id: 'keep-your-dream-alive',
+    title: 'Keep Your Dream Alive!',
+    artist: 'congusbongus',
+    mood: 'Upbeat seamless chiptune loop',
+    duration: '1:13',
+    path: '/sounds/music/keep-your-dream-alive.ogg',
+    theme: 'classic',
+  },
+  {
+    id: 'chiploop',
+    title: 'Chiploop',
+    artist: 'iamoneabe',
+    mood: 'Simple little chiptune loop',
+    duration: '2:05',
+    path: '/sounds/music/chiploop.ogg',
+    theme: 'classic',
+  },
+  {
+    id: 'fusion-jazz',
+    title: '(Basically Not) Fusion Jazz',
+    artist: 'Spring Spring',
+    mood: 'Short chill fusion-jazz loop',
+    duration: '4:06',
+    path: '/sounds/music/fusion-jazz.ogg',
+    theme: 'astrology',
+  },
+  {
+    id: 'emotional-piano',
+    title: 'Emotional Piano Loop',
+    artist: 'extenz',
+    mood: 'Sad, tense piano loop',
+    duration: '0:28',
+    path: '/sounds/music/emotional-piano.ogg',
+    theme: 'astrology',
+  },
 ] as const;
 
 export const DEFAULT_MUSIC_TRACK_ID: MusicTrackId = 'sparkling-cosmic-dust';
@@ -161,8 +231,9 @@ const MUSIC_BY_ID: Record<MusicTrackId, MusicTrackMeta> = Object.fromEntries(
   MUSIC_CATALOG.map((track) => [track.id, track]),
 ) as Record<MusicTrackId, MusicTrackMeta>;
 
-const ASTROLOGY_TRACK_IDS: readonly MusicTrackId[] = MUSIC_CATALOG.filter(
-  (t) => t.theme === 'astrology',
+/** Track pool for hub shuffle: every catalog track except the classic arcade loop. */
+const HUB_SHUFFLE_TRACK_IDS: readonly MusicTrackId[] = MUSIC_CATALOG.filter(
+  (t) => t.id !== 'classic-arcade',
 ).map((t) => t.id);
 
 export interface AudioSettings {
@@ -175,7 +246,8 @@ export interface AudioSettings {
 const SETTINGS_GAME_ID = 'settings';
 const SETTINGS_KEY = 'audio';
 const DEFAULT_SETTINGS: AudioSettings = {
-  musicVolume: 0.4,
+  // Hub music is on by default, but quiet: 25% until the user raises it.
+  musicVolume: 0.25,
   sfxVolume: 0.7,
   musicTrackId: DEFAULT_MUSIC_TRACK_ID,
   musicShuffle: false,
@@ -249,9 +321,9 @@ export function resetAudioSettings(): void {
 
 const audioCache = new Map<SfxName, HTMLAudioElement>();
 
-/** Play a short sound effect by name, at the user-configured SFX volume. */
+/** Play a short sound effect by name, at the effective (per-game aware) SFX volume. */
 export function playSfx(name: SfxName): void {
-  const volume = settings.sfxVolume;
+  const volume = gameAudioOverride?.sfxVolume ?? settings.sfxVolume;
   if (volume <= 0) return;
   let audio = audioCache.get(name);
   if (!audio) {
@@ -269,8 +341,6 @@ export function playSfx(name: SfxName): void {
 let musicEl: HTMLAudioElement | null = null;
 let currentPlayingId: MusicTrackId = settings.musicTrackId;
 let musicStarted = false;
-let shuffleBag: MusicTrackId[] = [];
-const fadeTimers = new Set<number>();
 const musicMuteSources = new Set<string>();
 const musicMuteListeners = new Set<(muted: boolean) => void>();
 const nowPlayingListeners = new Set<(trackId: MusicTrackId) => void>();
@@ -291,8 +361,48 @@ export function subscribeNowPlaying(listener: (trackId: MusicTrackId) => void): 
   };
 }
 
+/**
+ * Per-game volume override. Entering a game applies that game's saved levels
+ * on top of the hub settings; leaving restores the hub levels. This is
+ * ephemeral playback state only — it is never written to the global settings.
+ */
+export interface GameAudioOverride {
+  musicVolume?: number;
+  sfxVolume?: number;
+}
+
+let gameAudioOverride: GameAudioOverride | null = null;
+
+export function setGameAudioOverride(override: GameAudioOverride | null): void {
+  gameAudioOverride = override
+    ? {
+        musicVolume:
+          override.musicVolume !== undefined
+            ? clampVolume(override.musicVolume, settings.musicVolume)
+            : undefined,
+        sfxVolume:
+          override.sfxVolume !== undefined
+            ? clampVolume(override.sfxVolume, settings.sfxVolume)
+            : undefined,
+      }
+    : null;
+  if (musicEl) {
+    // Per-element fades: this only retargets the current element's fade.
+    fadeTo(musicEl, musicEl.volume, effectiveMusicVolume(), 150);
+  }
+}
+
+/** Volumes actually heard right now (per-game override wins over hub settings). */
+export function getEffectiveVolumes(): { musicVolume: number; sfxVolume: number } {
+  return {
+    musicVolume: gameAudioOverride?.musicVolume ?? settings.musicVolume,
+    sfxVolume: gameAudioOverride?.sfxVolume ?? settings.sfxVolume,
+  };
+}
+
 function effectiveMusicVolume(): number {
-  return musicMuteSources.size > 0 ? 0 : settings.musicVolume;
+  if (musicMuteSources.size > 0) return 0;
+  return gameAudioOverride?.musicVolume ?? settings.musicVolume;
 }
 
 export function isMusicAutoMuted(): boolean {
@@ -319,18 +429,24 @@ export function setMusicAutoMuted(source: string, muted: boolean): void {
 
   for (const listener of musicMuteListeners) listener(nowMuted);
   if (!musicEl) return;
-  clearFadeTimers();
+  // Per-element fade: retargets only the current element.
   const target = effectiveMusicVolume();
   fadeTo(musicEl, musicEl.volume, target, nowMuted ? 160 : 300);
 }
 
-function clearFadeTimers(): void {
-  for (const timer of fadeTimers) window.clearInterval(timer);
-  fadeTimers.clear();
-}
-
 function applyMusicVolume(): void {
   if (musicEl) musicEl.volume = effectiveMusicVolume();
+}
+
+/** Fades run per element: starting a new fade on an element cancels its old one. */
+const fadeTimersByAudio = new Map<HTMLAudioElement, number>();
+
+function cancelFade(audio: HTMLAudioElement): void {
+  const timer = fadeTimersByAudio.get(audio);
+  if (timer !== undefined) {
+    window.clearInterval(timer);
+    fadeTimersByAudio.delete(audio);
+  }
 }
 
 /** Fade an audio element to `to` over `durationMs`, calling `onDone` at the end. */
@@ -341,6 +457,7 @@ function fadeTo(
   durationMs: number,
   onDone?: () => void,
 ): void {
+  cancelFade(audio);
   const steps = Math.max(1, Math.round(durationMs / 30));
   let step = 0;
   const timer = window.setInterval(() => {
@@ -349,60 +466,131 @@ function fadeTo(
     audio.volume = from + (to - from) * progress;
     if (progress >= 1) {
       window.clearInterval(timer);
-      fadeTimers.delete(timer);
+      if (fadeTimersByAudio.get(audio) === timer) fadeTimersByAudio.delete(audio);
       onDone?.();
     }
   }, 30);
-  fadeTimers.add(timer);
+  fadeTimersByAudio.set(audio, timer);
 }
 
-/** Pick the next shuffled track without repeating until every celestial track has played. */
-function pickNextShuffleTrack(excludeId: MusicTrackId): MusicTrackId {
-  if (shuffleBag.length === 0) {
-    const pool = [...ASTROLOGY_TRACK_IDS];
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      const tmp = pool[i];
-      pool[i] = pool[j];
-      pool[j] = tmp;
-    }
-    shuffleBag = pool;
+/**
+ * Where music is coming from right now. The hub plays the user's selected
+ * track (or hub shuffle); a game with its own `music:` playlist in config
+ * plays that playlist instead; a game without one keeps the hub soundtrack
+ * (at that game's own volume level).
+ */
+export type MusicContext =
+  | { kind: 'hub' }
+  | { kind: 'game'; gameId: string; playlist: MusicTrackId[] };
+
+let musicContext: MusicContext = { kind: 'hub' };
+let contextBag: MusicTrackId[] = [];
+
+function sanitizePlaylist(ids: readonly string[] | undefined): MusicTrackId[] {
+  if (!ids) return [];
+  const out: MusicTrackId[] = [];
+  for (const id of ids) {
+    if (isValidTrackId(id) && !out.includes(id)) out.push(id);
+    if (out.length >= 4) break;
   }
-  let idx = shuffleBag.findIndex((id) => id !== excludeId);
-  if (idx < 0) idx = 0;
-  const [picked] = shuffleBag.splice(idx, 1);
-  return picked ?? DEFAULT_MUSIC_TRACK_ID;
+  return out;
 }
 
-function pickSequentialNextTrack(currentId: MusicTrackId): MusicTrackId {
-  const idx = MUSIC_CATALOG.findIndex((item) => item.id === currentId);
-  const next = MUSIC_CATALOG[(idx + 1) % MUSIC_CATALOG.length];
-  return next ? next.id : DEFAULT_MUSIC_TRACK_ID;
+function activePlaylist(): MusicTrackId[] | null {
+  return musicContext.kind === 'game' && musicContext.playlist.length > 0
+    ? musicContext.playlist
+    : null;
+}
+
+/** Tracks eligible to play in the current context, in draw order. */
+function currentPool(): MusicTrackId[] {
+  const playlist = activePlaylist();
+  if (playlist) return playlist;
+  return settings.musicShuffle ? [...HUB_SHUFFLE_TRACK_IDS] : [settings.musicTrackId];
+}
+
+function shuffledPool(pool: readonly MusicTrackId[]): MusicTrackId[] {
+  const bag = [...pool];
+  for (let i = bag.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [bag[i], bag[j]] = [bag[j], bag[i]];
+  }
+  return bag;
+}
+
+/** Next track from a pool without repeating until the pool is exhausted. */
+function drawNext(pool: readonly MusicTrackId[], excludeId: MusicTrackId): MusicTrackId {
+  if (pool.length === 0) return DEFAULT_MUSIC_TRACK_ID;
+  if (pool.length === 1) return pool[0];
+  if (contextBag.length === 0) contextBag = shuffledPool(pool);
+  let idx = contextBag.findIndex((id) => id !== excludeId);
+  if (idx < 0) idx = 0;
+  const [picked] = contextBag.splice(idx, 1);
+  return picked ?? pool[0];
+}
+
+function refreshLoopMode(): void {
+  if (!musicEl) return;
+  const pool = currentPool();
+  musicEl.loop = pool.length <= 1;
+  musicEl.onended = pool.length > 1 ? handleTrackEnded : null;
+}
+
+function handleTrackEnded(): void {
+  if (!musicStarted) return;
+  const pool = currentPool();
+  if (pool.length <= 1) return;
+  playTrackById(drawNext(pool, currentPlayingId));
+}
+
+/**
+ * Switch the music context (hub ⇄ a specific game). Crossfades to a track
+ * from the new context's pool; keeps the current track if it already belongs
+ * to that pool. Before the first user gesture it only records intent —
+ * `startMusic()` picks it up later (autoplay policy).
+ */
+export function setMusicContext(ctx: MusicContext): void {
+  const next: MusicContext =
+    ctx.kind === 'game'
+      ? { kind: 'game', gameId: ctx.gameId, playlist: sanitizePlaylist(ctx.playlist) }
+      : { kind: 'hub' };
+  const signature = (c: MusicContext) =>
+    c.kind === 'hub' ? 'hub' : `game:${c.gameId}:${c.playlist.join(',')}`;
+  if (signature(next) === signature(musicContext)) return;
+
+  musicContext = next;
+  contextBag = [];
+  if (!musicStarted) return;
+
+  const pool = currentPool();
+  if (musicEl && pool.includes(currentPlayingId)) {
+    refreshLoopMode();
+    return;
+  }
+  playTrackById(drawNext(pool, currentPlayingId));
 }
 
 function playTrackById(trackId: MusicTrackId): void {
-  clearFadeTimers();
   const meta = getMusicTrackMeta(trackId);
   const old = musicEl;
   notifyNowPlaying(meta.id);
 
   if (old) {
+    // Retired track: stop it NOW. It must never keep sounding on its own —
+    // a later fade (e.g. per-game volume override) cancelling this fade-out
+    // must not leave the old track playing alongside the new one.
     old.onended = null;
-    fadeTo(old, old.volume, 0, CROSSFADE_MS, () => {
-      old.pause();
-      old.removeAttribute('src');
-    });
+    cancelFade(old);
+    old.pause();
+    old.removeAttribute('src');
+    old.load();
   }
 
   const audio = new Audio(meta.path);
-  audio.loop = !settings.musicShuffle;
+  const pool = currentPool();
+  audio.loop = pool.length <= 1;
   audio.volume = 0;
-  audio.onended = () => {
-    if (musicEl !== audio) return;
-    if (settings.musicShuffle) {
-      playTrackById(pickNextShuffleTrack(meta.id));
-    }
-  };
+  audio.onended = pool.length > 1 ? handleTrackEnded : null;
   musicEl = audio;
   audio.play().catch(() => {
     // Music starts on the first user gesture if autoplay is blocked.
@@ -410,35 +598,38 @@ function playTrackById(trackId: MusicTrackId): void {
   fadeTo(audio, 0, effectiveMusicVolume(), CROSSFADE_MS);
 }
 
-/** Select a specific background music track (persists & plays immediately). */
+/** Select a specific hub track (persists & plays immediately when in hub context). */
 export function setSelectedMusicTrack(trackId: MusicTrackId): void {
   if (!isValidTrackId(trackId)) return;
   commitSettings({ ...settings, musicTrackId: trackId });
   musicStarted = true;
-  playTrackById(trackId);
+  // Inside a game with its own playlist the hub choice must not hijack the
+  // game's soundtrack; it simply becomes the hub track for when we return.
+  if (!activePlaylist()) {
+    contextBag = [];
+    playTrackById(trackId);
+  }
 }
 
-/** Enable or disable Shuffle mode across the celestial soundtrack. */
+/** Enable or disable Shuffle mode across the hub soundtrack. */
 export function setMusicShuffle(enabled: boolean): void {
   commitSettings({ ...settings, musicShuffle: enabled });
-  if (musicEl) {
-    musicEl.loop = !enabled;
-  }
-  if (enabled) {
-    shuffleBag = [];
-    if (!musicStarted) {
+  contextBag = [];
+  if (!activePlaylist()) {
+    refreshLoopMode();
+    if (enabled && !musicStarted) {
       musicStarted = true;
-      playTrackById(pickNextShuffleTrack(currentPlayingId));
+      playTrackById(drawNext(currentPool(), currentPlayingId));
     }
   }
 }
 
-/** Skip immediately to the next track (random when Shuffle is ON, next in catalog otherwise). */
+/** Skip to the next track in the current context's pool. */
 export function nextMusicTrack(): MusicTrackId {
-  const nextId = settings.musicShuffle
-    ? pickNextShuffleTrack(currentPlayingId)
-    : pickSequentialNextTrack(currentPlayingId);
-  if (!settings.musicShuffle) {
+  const pool = currentPool();
+  const nextId = drawNext(pool, currentPlayingId);
+  // Only persist hub selections made in hub context.
+  if (!activePlaylist() && !settings.musicShuffle) {
     commitSettings({ ...settings, musicTrackId: nextId });
   }
   musicStarted = true;
@@ -447,30 +638,30 @@ export function nextMusicTrack(): MusicTrackId {
 }
 
 /**
- * Retained for AppShell navigation hooks (`hub` outside games, `game` inside).
- * Respects the user's chosen celestial track or active shuffle session without jarring resets.
+ * Retained for AppShell navigation hooks. Context is now driven explicitly by
+ * `setMusicContext` (hub vs a specific game); this tracks the legacy
+ * hub/game hint for any remaining callers.
  */
-export function setMusicTrack(_track: MusicTrack): void {
-  // User-selected celestial track / shuffle playlist stays continuous across Hub & games.
+export function setMusicTrack(track: MusicTrack): void {
+  if (track === 'hub') setMusicContext({ kind: 'hub' });
 }
 
-/** Start the selected background music (idempotent; call after a user gesture). */
+/** Start the background music for the current context (idempotent; call after a user gesture). */
 export function startMusic(): void {
   if (musicStarted) return;
   musicStarted = true;
-  const initialId = settings.musicShuffle
-    ? pickNextShuffleTrack(currentPlayingId)
-    : settings.musicTrackId;
-  playTrackById(initialId);
+  const pool = currentPool();
+  playTrackById(settings.musicShuffle && pool.length > 1 ? drawNext(pool, currentPlayingId) : pool[0] ?? currentPlayingId);
 }
 
 /** Stop the background music loop. */
 export function stopMusic(): void {
-  clearFadeTimers();
   if (musicEl) {
+    cancelFade(musicEl);
     musicEl.onended = null;
     musicEl.pause();
     musicEl.removeAttribute('src');
+    musicEl.load();
     musicEl = null;
   }
   musicStarted = false;

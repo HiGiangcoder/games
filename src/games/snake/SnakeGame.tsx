@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { GameComponentProps, GameExtraStat } from '@/games/types';
+import type { GameComponentProps } from '@/games/types';
+import { GameHud } from '@/components/GameHud';
 import { createGameStorage } from '@/lib/storage';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
@@ -1693,20 +1694,9 @@ interface SoloProps {
   variant: SoloVariant;
   onModeChange: (mode: UiMode) => void;
   onVariantChange: (variant: SoloVariant) => void;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
 }
 
-function SoloGame({
-  mode,
-  variant,
-  onModeChange,
-  onVariantChange,
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: SoloProps) {
+function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
   const [config, setConfig] = useState<SnakeConfig>(defaultConfig);
   const [aiLevel, setAiLevel] = useState<'easy' | 'medium' | 'hard'>('medium');
   const [aiFormat, setAiFormat] = useState<'bo3' | 'bo5'>('bo3');
@@ -1763,7 +1753,6 @@ function SoloGame({
       setScoresUi([0, 0]);
       setIsNewRecord(false);
       setRoundResult(null);
-      onScoreChange?.(0);
       if (withCountdown) {
         syncPhase('countdown');
         countdown.start(() => {
@@ -1774,7 +1763,7 @@ function SoloGame({
         syncPhase('ready');
       }
     },
-    [countdown, onScoreChange, syncPhase],
+    [countdown, syncPhase],
   );
 
   useEffect(() => {
@@ -1873,27 +1862,7 @@ function SoloGame({
 
   useSwipe(boardWrapRef, enqueue);
 
-  useEffect(() => {
-    if (variant === 'vs-ai') {
-      onExtraStatsChange?.([
-        { label: 'You', value: String(scoresUi[0]) },
-        { label: 'AI', value: String(scoresUi[1]) },
-        { label: aiFormat.toUpperCase(), value: `${roundWins[0]} — ${roundWins[1]}` },
-      ]);
-    } else {
-      onExtraStatsChange?.([
-        { label: 'Length', value: String(stateRef.current?.snakes[0]?.length ?? 3) },
-        { label: 'Speed', value: `${tickMsFor(config, scoresUi[0])}ms` },
-      ]);
-    }
-  }, [aiFormat, config, onExtraStatsChange, roundWins, scoresUi, variant]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
+  // Round/match stats are shown in this game's own panel below.
 
   // Render + tick loop.
   useEffect(() => {
@@ -1931,7 +1900,6 @@ function SoloGame({
           storage.set(bestStorageKey(configRef.current), finalScore);
           setBest(finalScore);
           setIsNewRecord(finalScore > 0);
-          onHighScoreChange?.(finalScore);
           playSfx('win');
         }
       }
@@ -1955,7 +1923,6 @@ function SoloGame({
 
       if (outcome.ateFood.some(Boolean) || outcome.ateGolden.some(Boolean)) {
         setScoresUi([state.scores[0] ?? 0, state.scores[1] ?? 0]);
-        onScoreChange?.(state.scores[0] ?? 0);
         if (variantRef.current === 'classic') {
           const perConfig = storage.get<number>(bestStorageKey(cfg), 0);
           if (state.scores[0] > perConfig) {
@@ -2038,7 +2005,7 @@ function SoloGame({
       window.cancelAnimationFrame(raf);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onScoreChange, setBest]);
+  }, [setBest]);
 
   const togglePause = () => {
     if (phase === 'playing') syncPhase('paused');
@@ -2244,19 +2211,9 @@ interface OnlineProps {
   claimFirstPlayer: Role;
   mode: UiMode;
   onModeChange: (mode: UiMode) => void;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
 }
 
-function OnlineGame({
-  claimFirstPlayer,
-  mode,
-  onModeChange,
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: OnlineProps) {
+function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const [matchId, setMatchId] = useState<string | null>(null);
   const [role, setRole] = useState<Role | null>(null);
   const [matchRow, setMatchRow] = useState<MatchRow | null>(null);
@@ -2495,12 +2452,10 @@ function OnlineGame({
           restoredLive = true;
           setLocalScore(savedMine.score);
           setLocalAlive(savedMine.alive);
-          onScoreChange?.(savedMine.score);
         } else {
           spawnInitialFoods(state, randRef.current);
           setLocalScore(0);
           setLocalAlive(true);
-          onScoreChange?.(0);
         }
         engineRef.current = state;
         prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
@@ -2543,13 +2498,11 @@ function OnlineGame({
           setSharedScoresUi([s0, s1]);
           setLocalScore(myRole === 'guest' ? s1 : s0);
           setLocalAlive(myRole === 'guest' ? state.alive[1] : state.alive[0]);
-          onScoreChange?.(myRole === 'guest' ? s1 : s0);
         } else {
           spawnInitialFoods(state, randRef.current);
           setLocalScore(0);
           setSharedScoresUi([0, 0]);
           setLocalAlive(true);
-          onScoreChange?.(0);
         }
         sharedStateRef.current = state;
         engineRef.current = state;
@@ -2568,7 +2521,7 @@ function OnlineGame({
         });
       }
     },
-    [countdown, onScoreChange],
+    [countdown],
   );
 
   // Auto-start when both ready.
@@ -2813,7 +2766,6 @@ function OnlineGame({
         if (cfg.winCondition === 'time-90') {
           state.scores[0] = Math.max(0, state.scores[0] - 5);
           setLocalScore(state.scores[0]);
-          onScoreChange?.(state.scores[0]);
           respawnAtRef.current = nowMs + RESPAWN_MS;
           state.snakes[0] = createInitialSnake(state.size, 0, 1, cfg.maze);
           state.directions[0] = 'RIGHT';
@@ -2869,7 +2821,6 @@ function OnlineGame({
       }
 
       setLocalScore(state.scores[0]);
-      onScoreChange?.(state.scores[0]);
 
       if (cfg.winCondition === 'first-25' && state.scores[0] >= 25 && roleRef.current) {
         finishMirrorLocal(roleRef.current, 'target');
@@ -2897,7 +2848,6 @@ function OnlineGame({
         const myRole = roleRef.current as Role;
         const myScore = state.scores[myRole === 'host' ? 0 : 1];
         setLocalScore(myScore);
-        onScoreChange?.(myScore);
       }
 
       if (!state.alive[0] || !state.alive[1]) {
@@ -3084,7 +3034,7 @@ function OnlineGame({
       cancelled = true;
       window.cancelAnimationFrame(raf);
     };
-  }, [onScoreChange, publishMirror, finishMirrorLocal]);
+  }, [publishMirror, finishMirrorLocal]);
 
   // Incoming sabotage: opponent snapshot count rises -> spawn telegraphed glitches locally.
   const lastOpponentSabotageRef = useRef(0);
@@ -3131,33 +3081,21 @@ function OnlineGame({
         ? 'Match in progress.'
         : 'Both players press Ready to start together.';
 
+  // Persist my own best only — the hub is never told about scores.
+  const [best, setBest] = useState<number>(() => storage.getHighScore());
   useEffect(() => {
-    if (role) onScoreChange?.(localScore);
-  }, [localScore, onScoreChange, role]);
-
-  useEffect(() => {
-    const elapsed = lobby?.startedAt ? Math.max(0, Date.now() - lobby.startedAt) : 0;
-    const timerText =
-      rules.variant === 'mirror-race' && rules.winCondition === 'time-90'
-        ? `${Math.max(0, Math.ceil((90_000 - elapsed) / 1000))}s`
-        : rules.variant === 'mirror-race' && rules.winCondition === 'last-standing'
-          ? `${Math.max(0, Math.ceil((120_000 - elapsed) / 1000))}s`
-          : '—';
-    onExtraStatsChange?.([
-      { label: 'Round', value: lobby ? String(lobby.round) : '—' },
-      { label: 'Timer', value: running || done ? timerText : '—' },
-    ]);
     if (done && lobby?.result?.winner === role && localScore > 0 && storage.saveHighScore(localScore)) {
-      onHighScoreChange?.(localScore);
+      setBest(storage.getHighScore());
     }
-  }, [done, lobby, localScore, onExtraStatsChange, onHighScoreChange, role, rules.variant, rules.winCondition, running]);
+  }, [done, lobby?.result?.winner, localScore, role]);
 
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
+  const elapsedMsNow = lobby?.startedAt ? Math.max(0, Date.now() - lobby.startedAt) : 0;
+  const timerText =
+    rules.variant === 'mirror-race' && rules.winCondition === 'time-90'
+      ? `${Math.max(0, Math.ceil((90_000 - elapsedMsNow) / 1000))}s`
+      : rules.variant === 'mirror-race' && rules.winCondition === 'last-standing'
+        ? `${Math.max(0, Math.ceil((120_000 - elapsedMsNow) / 1000))}s`
+        : '—';
 
   const rivalLiveScore =
     rules.variant === 'shared-arena'
@@ -3357,6 +3295,14 @@ function OnlineGame({
           <span className="snake-stat-label">Status</span>
           <span className="snake-stat-value">{statusTitle}</span>
           <p className="snake-detail">{statusDetail}</p>
+          <GameHud
+            score={localScore}
+            best={best}
+            stats={[
+              { label: 'Round', value: lobby ? String(lobby.round) : '—' },
+              { label: 'Timer', value: running || done ? timerText : '—' },
+            ]}
+          />
           {!localAlive && running && rules.variant === 'mirror-race' && <p className="snake-notice">Respawning…</p>}
           {notice && (
             <p className="snake-notice" role="alert">{notice}</p>
@@ -3428,7 +3374,7 @@ function advanceSnakeFirstPlayer(current: Role): Role {
   return nextSnakeFirstPlayer;
 }
 
-export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
+export default function SnakeGame(_props: GameComponentProps) {
   const [mode, setMode] = useState<UiMode>(() => {
     const { matchId, mode: urlMode } = parseMatchParams();
     return matchId && urlMode === 'online' ? '1v1' : 'solo';
@@ -3466,9 +3412,6 @@ export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraSta
         variant={soloVariant}
         onModeChange={handleModeChange}
         onVariantChange={handleSoloVariantChange}
-        onScoreChange={onScoreChange}
-        onHighScoreChange={onHighScoreChange}
-        onExtraStatsChange={onExtraStatsChange}
       />
     );
   }
@@ -3479,9 +3422,6 @@ export default function SnakeGame({ onScoreChange, onHighScoreChange, onExtraSta
       claimFirstPlayer={firstPlayer}
       mode={mode}
       onModeChange={handleModeChange}
-      onScoreChange={onScoreChange}
-      onHighScoreChange={onHighScoreChange}
-      onExtraStatsChange={onExtraStatsChange}
     />
   );
 }

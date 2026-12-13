@@ -49,22 +49,14 @@ ORZ Games is a modular multi-game browser arcade built with **Vite 6 + React 19 
 
 Follow the existing modular plugin architecture (reference: `src/games/snake/` and `src/games/_template/README.md`):
 
-1. Create an isolated folder `src/games/<game-id>/` using a unique lowercase `kebab-case` slug.
-2. Add `meta.ts` exporting a `GameMeta` object (`src/games/types.ts`):
-   - `category`: `'arcade' | 'puzzle' | 'action' | 'strategy' | 'casual'`
-   - `status`: `'playable' | 'beta' | 'coming-soon'`
-   - Include accurate `controls`, `accentColor`, `icon`, `tags`, and `supportsTouch`.
-3. Add `<GameName>.tsx` with a **default export** accepting `GameComponentProps`:
-   - Call `onScoreChange?.(score)` on initial mount and whenever score changes.
-   - Persist high scores with `createGameStorage('<game-id>')` and call `onHighScoreChange?.(best)` when a new record is set.
-4. Register the game in `src/games/registry.ts` using a lazy import:
-   ```ts
-   {
-     ...myGameMeta,
-     load: () => import('./my-game/MyGame'),
-   }
-   ```
-- **Code-splitting rule:** Only import `meta.ts` eagerly in `src/games/registry.ts`. Never statically import a game component outside its lazy `load()` callback.
+1. Copy `src/games/_template/` to `src/games/<game-id>/` (unique lowercase `kebab-case` slug) and rename its component file.
+2. Describe the game in `config.yml` — mostly copy (`title`, `tagline`, `description`). Everything else is defaulted (`id` = folder name, `category` = `casual`, `icon` = 🎮, `accentColor` = `#38bdf8`, `supportsTouch` = `true`, `status` = `playable`). Optional `window: { width, height }` sets minimum stage size in px (a floor — it shrinks to fit smaller screens). Valid `category`: `'arcade' | 'puzzle' | 'action' | 'strategy' | 'casual'`; valid `status`: `'playable' | 'beta' | 'coming-soon'`.
+   - Restart / progress reset / per-game music & SFX levels live in the ⚙ menu beside the game title in the header (`GameSettingsMenu`) — never add per-game chrome buttons to the shell.
+   - Optional `music: [track-id, ...]` in `config.yml` gives the game its own looping/shuffling soundtrack (catalog ids listed in Settings → Game Sound); omit it and the hub soundtrack plays at this game's volume level. Hub music defaults to 25%.
+3. Add one root `<GameName>.tsx` with a **default export**. It receives no props from the hub:
+   - **Scoring belongs to the game.** Keep score in local state, persist your own best with `createGameStorage('<game-id>')`, and render `<GameHud score={...} best={...} stats={[...]} />` (from `@/components/GameHud`) inside your own layout if you want stat pills. Never report numbers to the hub.
+4. **Do not edit `src/games/registry.ts`.** Native games are auto-discovered from `config.yml` at build time and lazy-loaded per game.
+- **Code-splitting rule:** Never statically import a game component outside its lazy `load()`; the registry glob (`import.meta.glob('./*/*.tsx')`) keeps each game in its own chunk automatically.
 
 ## Key Invariants & Gotchas
 

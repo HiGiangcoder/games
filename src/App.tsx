@@ -10,7 +10,7 @@ import { SettingsPage } from '@/pages/SettingsPage';
 import { PrivacyPage } from '@/pages/PrivacyPage';
 import { AdminPage } from '@/pages/AdminPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
-import { setMusicTrack, startMusic } from '@/lib/audioAssets';
+import { startMusic } from '@/lib/audioAssets';
 import { getCurrentUserId, getProfile, initAuth, resolveUserId, subscribeProfile } from '@/lib/auth';
 import { getGameById } from '@/games/registry';
 import { startPresence, stopPresence, updatePresence } from '@/lib/presence';
@@ -33,12 +33,9 @@ function describeActivity(pathname: string): string {
 
 function AppShell() {
   const location = useLocation();
-  const inGame = location.pathname.startsWith('/play/');
 
-  // Hub gets the soft loop; games switch to the more energetic track.
-  useEffect(() => {
-    setMusicTrack(inGame ? 'game' : 'hub');
-  }, [inGame]);
+  // Music context is driven by GamePage (hub vs per-game playlist); the only
+  // shell-level job left is unlocking playback on the first user gesture.
 
   useEffect(() => {
     initAuth();

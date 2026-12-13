@@ -1,9 +1,9 @@
 /* Othello: slim left column beside one shared board (minimum UI). */
 
 .othelo-root {
-  --othelo-max-h: max(240px, min(calc(100dvh - 330px), 1000px));
+  --othelo-max-h: max(300px, min(calc(100dvh - 300px), 1100px));
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   justify-content: center;
   gap: 0.9rem;
   width: 100%;
@@ -183,7 +183,7 @@
   flex: 0 1 auto;
   min-height: 0;
   min-width: 0;
-  height: 100%;
+  height: var(--othelo-max-h);
   max-width: 100%;
   aspect-ratio: 1;
 }

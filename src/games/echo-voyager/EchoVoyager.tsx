@@ -77,11 +77,7 @@ function radarPoint(value: number, index: number, radius: number, cx: number, cy
   return { x: cx + Math.cos(angle) * distance, y: cy + Math.sin(angle) * distance };
 }
 
-export default function EchoVoyager({
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: GameComponentProps) {
+export default function EchoVoyager(_props: GameComponentProps) {
   const [lounge, setLounge] = useState<LoungeState>(() => loadLounge());
   const loungeRef = useRef(lounge);
   const [tab, setTab] = useState<GameMode>(() => {
@@ -124,20 +120,17 @@ export default function EchoVoyager({
     setLounge(next);
   }, []);
 
-  const reportScore = useCallback(
-    (nextScore: number) => {
-      const rounded = Math.max(0, Math.round(nextScore));
-      setScore(rounded);
-      onScoreChange?.(rounded);
-      if (rounded > bestRef.current) {
-        bestRef.current = rounded;
-        setBest(rounded);
-        onHighScoreChange?.(rounded);
-        saveHighScore(rounded);
-      }
-    },
-    [onHighScoreChange, onScoreChange],
-  );
+  // The game owns its numbers: resonance is already shown in the lounge, and
+  // the best session is persisted here — nothing is reported to the hub.
+  const reportScore = useCallback((nextScore: number) => {
+    const rounded = Math.max(0, Math.round(nextScore));
+    setScore(rounded);
+    if (rounded > bestRef.current) {
+      bestRef.current = rounded;
+      setBest(rounded);
+      saveHighScore(rounded);
+    }
+  }, []);
 
   const applySession = useCallback(
     (input: SessionInput, extras: SessionExtras = {}) => {
@@ -327,19 +320,8 @@ export default function EchoVoyager({
     loungeRef.current = fresh;
     setLounge(fresh);
     setScore(0);
-    onScoreChange?.(0);
     showToast('Sky Lounge reset. A fresh constellation awaits.');
-  }, [onScoreChange, showToast]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Level', value: lounge.level },
-      { label: 'Resonance', value: `♪ ${lounge.resonance}` },
-      { label: 'Signal', value: `◈ ${lounge.signal}` },
-      { label: 'Streak', value: `🔥 ${lounge.streak}` },
-      { label: 'Cities', value: `${lounge.citiesUnlocked.length}/8` },
-    ]);
-  }, [lounge.citiesUnlocked.length, lounge.level, lounge.resonance, lounge.signal, lounge.streak, onExtraStatsChange]);
+  }, [showToast]);
 
   const selectTab = (next: GameMode) => {
     if (tab === next) return;
@@ -347,7 +329,6 @@ export default function EchoVoyager({
     setTab(next);
     if (next === 'lounge') {
       setScore(0);
-      onScoreChange?.(0);
     }
   };
 

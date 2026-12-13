@@ -1,0 +1,30 @@
+# ── This is the ONLY file you must describe your game in. ──────────────────
+# Everything below `title` has a sensible default (see CONTRIBUTING.md), so a
+# minimal config of just title/tagline/description is enough to ship.
+title: "My Game"
+tagline: "One-sentence hook shown on the hub card."
+description: "Longer copy shown under the stage. Two or three sentences on what the game is and how it plays."
+
+# Optional presentation knobs (all defaulted if omitted):
+category: arcade        # arcade | puzzle | action | strategy | casual   (default: casual)
+# Minimum play-window size in px — a floor, not a fixed size: the stage still
+# shrinks to fit smaller screens. Omit either dimension to use the default.
+window:
+  width: 1100
+  height: 640
+# Optional background-music playlist for THIS game (catalog ids — browse them in
+# Settings → Game Sound). Shuffles/loops within the set while playing. Omit to
+# keep the hub soundtrack (at this game's own volume level from its ⚙ menu).
+music: [keep-your-dream-alive, chiploop]
+engine: "React + TypeScript"
+icon: "⚡"
+accentColor: "#38bdf8"
+supportsTouch: true
+tags: [classic, fast]
+
+# Controls hints shown above the stage. Omit for none.
+controls:
+  - keys: "Click / Tap"
+    action: "Play"
+  - keys: "Space"
+    action: "Pause / Start"

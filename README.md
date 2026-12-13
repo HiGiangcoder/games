@@ -79,7 +79,7 @@ Want to add a game or contribute a Unity/Godot WebGL export? Follow the full gui
    - Live demo: [`public/games/example-webgl/`](./public/games/example-webgl/).
 
 2. **Native React + TypeScript Game** — **[Full Native Guide →](./CONTRIBUTING.md#route-b-add-a-native-game-react--typescript)**
-   - Create an isolated folder under `src/games/<game-id>/` (`meta.ts` + `<GameName>.tsx`) and register a lazy `load()` entry in `src/games/registry.ts`.
+   - Copy `src/games/_template/` to `src/games/<game-id>/` and describe the game in its `config.yml` (mostly copy) — it is auto-discovered, no registry edits.
    - Starter template: [`src/games/_template/README.md`](./src/games/_template/README.md).
 
 For PR workflow, code standards, and the pre-submission checklist, see **[CONTRIBUTING.md](./CONTRIBUTING.md#submitting-a-pull-request)**.

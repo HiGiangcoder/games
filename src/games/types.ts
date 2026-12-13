@@ -9,19 +9,15 @@ export interface GameControlHint {
   action: string;
 }
 
-export interface GameExtraStat {
-  label: string;
-  value: string;
-}
-
-export interface GameComponentProps {
-  /** Report the player's current live score to the shared GameShell HUD. */
-  onScoreChange?: (score: number) => void;
-  /** Report updates to the player's personal best score. */
-  onHighScoreChange?: (highScore: number) => void;
-  /** Publish game-specific counters (timer, mines, ...) for the stats row below the stage. */
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
-}
+/**
+ * Props handed to every game component — deliberately empty.
+ *
+ * The hub knows nothing about a game's scoring. A game keeps its own
+ * score/best/stats, renders them itself (see `GameHud`) and persists through
+ * `createGameStorage('<id>')`. A game may extend this with its own props.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface GameComponentProps {}
 
 export interface GameMeta {
   /** Unique URL slug (used in /play/:id and localStorage namespace). */
@@ -57,6 +53,21 @@ export interface GameMeta {
   muteBackgroundMusic?: boolean;
   /** Optional CSS aspect ratio hint for embedded builds (e.g. `"16 / 9"`). */
   aspectRatio?: string;
+  /**
+   * Minimum play-window size in px — a floor for the stage, never a fixed
+   * size: it shrinks to fit smaller screens. Omit a dimension to keep the
+   * default stage sizing for it.
+   */
+  window?: {
+    width?: number;
+    height?: number;
+  };
+  /**
+   * Background-music playlist for this game (catalog track ids, see
+   * `MUSIC_CATALOG` in Settings). Shuffles/loops within the set. Unknown ids
+   * are ignored; absent/empty = hub soundtrack at this game's volume level.
+   */
+  music?: string[];
   /** Optional Markdown guide/description loaded from `public/games/<id>/README.md`. */
   readme?: string;
   /**

@@ -27,6 +27,7 @@ import {
   HEX_RE,
   inspectBuildWarnings,
   loadDiscoveredGame,
+  MANIFEST_CANDIDATES,
   SKIP_NAMES,
   SLUG_RE,
   titleCaseFromSlug,
@@ -156,7 +157,7 @@ Options:
   const category =
     typeof args.category === 'string' && VALID_CATEGORIES.has(args.category)
       ? args.category
-      : 'arcade';
+      : 'casual';
   const mode =
     typeof args.mode === 'string' && VALID_MP_MODES.has(args.mode) ? args.mode : 'offline';
   const title =
@@ -193,7 +194,13 @@ Options:
     '',
   ].join('\n');
 
-  writeFileSync(join(destDir, 'config.yml'), configYaml, 'utf8');
+  // A hand-written config inside the export wins — never overwrite it.
+  const existingConfig = MANIFEST_CANDIDATES.map((name) => join(destDir, name)).find((p) => existsSync(p));
+  if (existingConfig) {
+    console.log(`Keeping your existing ${basename(existingConfig)} (not overwritten).`);
+  } else {
+    writeFileSync(join(destDir, 'config.yml'), configYaml, 'utf8');
+  }
 
   const readmePath = join(destDir, 'README.md');
   if (!existsSync(readmePath)) {
@@ -260,7 +267,9 @@ function runValidate() {
 
     let loaded;
     try {
-      loaded = loadDiscoveredGame(dir.name, folderPath, { strictTitle: true });
+      // Same lenient loader as runtime: a missing title is derived from the
+      // folder name, so validate never disagrees with what actually ships.
+      loaded = loadDiscoveredGame(dir.name, folderPath);
     } catch (err) {
       errors.push(`public/games/${dir.name}/${manifestFile.name}: ${err.message}`);
       continue;

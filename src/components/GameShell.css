@@ -9,8 +9,7 @@
   min-height: 0;
 }
 
-/* Left stats column + stage: keeps score/time/mines/restart out of the
-   board's way so the play area gets maximum space. */
+/* Stage fills the shell body; restart/reset moved into the per-game ⚙ menu. */
 .game-shell-body {
   display: flex;
   align-items: stretch;
@@ -21,22 +20,13 @@
   min-height: 0;
 }
 
-.game-shell-stats {
+/* Opt-in stat row (src/components/GameHud.tsx) for games that want it. */
+.game-hud {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
+  flex-wrap: wrap;
   gap: 8px;
-  flex: 0 0 auto;
-  width: 132px;
-}
-
-.game-shell-stats .hud-stat {
-  justify-content: space-between;
-  width: 100%;
-}
-
-.game-shell-stats .btn {
-  width: 100%;
+  align-items: center;
+  justify-content: center;
 }
 
 .hud-stat {
@@ -92,7 +82,10 @@
   align-items: center;
   justify-content: center;
   flex: 1 1 auto;
-  min-height: clamp(480px, calc(100dvh - 290px), 1400px);
+  /* Declared per game in config.yml (`window.width/height`, px floors).
+     `min(var(--…), 100%)` keeps the floor from overflowing small screens. */
+  min-width: min(var(--game-window-min-w, 0px), 100%);
+  min-height: clamp(var(--game-window-min-h, 480px), calc(100dvh - 290px), 1400px);
   padding: clamp(16px, 2vw, 40px);
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
@@ -218,18 +211,5 @@
   .game-shell-stage {
     order: 1;
     width: 100%;
-  }
-
-  .game-shell-stats {
-    order: 2;
-    flex-direction: row;
-    flex-wrap: wrap;
-    justify-content: center;
-    width: 100%;
-  }
-
-  .game-shell-stats .hud-stat,
-  .game-shell-stats .btn {
-    width: auto;
   }
 }

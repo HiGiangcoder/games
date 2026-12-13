@@ -13,7 +13,6 @@ import {
   harvestDew,
   litCount,
   pendingDew,
-  totalDomeLevel,
   upgradeOrrery,
   upgradeZodiac,
 } from './engine/sanctuary';
@@ -25,7 +24,7 @@ import {
   rerollHand,
 } from './engine/runManager';
 import { flipPlaced, removePlaced } from './engine/placement';
-import { isFullMoonPhase, moonIllumination, seasonZodiacIdForDate } from './engine/astronomy';
+import { isFullMoonPhase, seasonZodiacIdForDate } from './engine/astronomy';
 import { loadSanctuary, saveSanctuary } from './storage';
 import { t, ui } from './i18n';
 import { SanctuaryCanvas } from './renderer/SanctuaryCanvas';
@@ -53,7 +52,7 @@ interface PendingResolve {
   prevTier: number;
 }
 
-export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
+export default function AstralArcana(_props: GameComponentProps) {
   const [sanctuary, setSanctuary] = useState<SanctuaryState>(() => loadSanctuary());
   const [view, setView] = useState<View>(() => {
     const { matchId, mode } = parseMatchParams();
@@ -89,13 +88,9 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
     saveSanctuary(next);
   }, []);
 
-  // Initial score reporting + dew ticker
+  // Dew ticker. Dome/Moon/Tier/Deck are shown by this game's own chrome
+  // (sanctuary header + table header), never reported to the hub.
   useEffect(() => {
-    onScoreChange?.(totalDomeLevel(sanctuary));
-    onExtraStatsChange?.([
-      { label: 'Dome', value: `${litCount(sanctuary)}/12 · Lv ${totalDomeLevel(sanctuary)}` },
-      { label: 'Moon', value: `${Math.round(moonIllumination(new Date()) * 100)}%` },
-    ]);
     const id = window.setInterval(() => setDewTick((v) => v + 1), 30_000);
     return () => {
       window.clearInterval(id);
@@ -106,19 +101,6 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (view === 'table' && run) {
-      onScoreChange?.(run.totalScore);
-      const spread = spreadForTier(run.tier);
-      onExtraStatsChange?.([
-        { label: 'Tier', value: `${run.tier} · ${run.tierScore}/${spread.goal}` },
-        { label: 'Deck', value: String(run.deck.length + run.hand.length) },
-      ]);
-    } else if (view === 'sanctuary') {
-      onScoreChange?.(totalDomeLevel(sanctuary));
-    }
-  }, [view, run, sanctuary, onScoreChange, onExtraStatsChange]);
 
   const pushStory = useCallback((beat: StoryBeat | null) => {
     if (!beat) return;
@@ -182,7 +164,6 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
     persist(sanctuaryAfter);
     setRun(nextRun);
     setResolving(false);
-    onScoreChange?.(nextRun.totalScore);
 
     if (objectiveReward) astralSfx.objectiveChime();
     if (nextRun.finished) {
@@ -197,7 +178,7 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
       pushStory(storyBeatFor(`tier-${nextRun.tier}` as 'tier-1' | 'tier-2' | 'tier-3'));
       if (nextRun.tier === 3) pushStory(storyBeatFor('boss', pickBoss(nextRun.seed + 3 * 7919).id));
     }
-  }, [clearCascadeTimers, onScoreChange, persist, pushStory]);
+  }, [clearCascadeTimers, persist, pushStory]);
 
   const handleResolve = useCallback(() => {
     if (!run || resolving) return;
@@ -229,7 +210,6 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
     const bestRunScore = Math.max(sanctuary.bestRunScore, nextRun.totalScore);
     if (bestRunScore > bestRef.current) {
       bestRef.current = bestRunScore;
-      onHighScoreChange?.(bestRunScore);
     }
 
     pendingRef.current = {
@@ -262,7 +242,7 @@ export default function AstralArcana({ onScoreChange, onHighScoreChange, onExtra
       }, elapsed);
       timersRef.current.push(id);
     });
-  }, [clearCascadeTimers, finishCascade, onHighScoreChange, onScoreChange, resolving, run, sanctuary]);
+  }, [clearCascadeTimers, finishCascade, resolving, run, sanctuary]);
 
   /** Fast-forward the cascade (button or click on the board while resolving). */
   const skipCascade = useCallback(() => {

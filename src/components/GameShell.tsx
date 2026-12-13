@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import type { GameExtraStat, GameMeta } from '@/games/types';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import type { GameMeta } from '@/games/types';
 import { createGameStorage } from '@/lib/storage';
 import { SimpleMarkdown } from './SimpleMarkdown';
 import './GameShell.css';
@@ -13,19 +13,16 @@ function defaultControlsVisible(): boolean {
 
 interface GameShellProps {
   game: GameMeta;
-  score: number | null;
-  highScore: number;
-  extraStats?: GameExtraStat[];
-  onRestart: () => void;
   children: ReactNode;
 }
 
 /**
  * Page chrome around a game. Navigation, title, controls toggle and fullscreen
- * live in the site header; score/time/mines + restart sit in a compact stats
- * row below the stage so the game itself stays the focus.
+ * live in the site header. Scoring is the game's own concern — games render
+ * their HUD (see GameHud) and persist their own best, never through the shell.
+ * Restart/reset live in the per-game ⚙ menu (see GameSettingsMenu).
  */
-export function GameShell({ game, score, highScore, extraStats = [], onRestart, children }: GameShellProps) {
+export function GameShell({ game, children }: GameShellProps) {
   const [showControls, setShowControls] = useState<boolean>(() => defaultControlsVisible());
 
   useEffect(() => {
@@ -42,8 +39,15 @@ export function GameShell({ game, score, highScore, extraStats = [], onRestart, 
     return () => window.removeEventListener('orz:toggle-controls', onToggle);
   }, []);
 
+  // Per-game minimum stage size from config (`window.width/height` in px).
+  // CSS vars so the stylesheet keeps full control of clamping to the screen.
+  const windowStyle = {
+    ...(game.window?.width ? { '--game-window-min-w': `${game.window.width}px` } : {}),
+    ...(game.window?.height ? { '--game-window-min-h': `${game.window.height}px` } : {}),
+  } as CSSProperties;
+
   return (
-    <main className="container game-shell">
+    <main className="container game-shell" style={windowStyle}>
       {showControls && game.controls.length > 0 && (
         <div className="game-shell-controls" aria-label="Game controls">
           {game.controls.map((hint) => (
@@ -56,39 +60,6 @@ export function GameShell({ game, score, highScore, extraStats = [], onRestart, 
       )}
 
       <div className="game-shell-body">
-        <div className="game-shell-stats">
-          {score !== null && (
-            <span className="hud-stat">
-              <span className="hud-stat-label">Score</span>
-              <span className="hud-stat-value">{score}</span>
-            </span>
-          )}
-
-          {highScore > 0 && (
-            <span className="hud-stat hud-stat-best">
-              <span className="hud-stat-label">Best</span>
-              <span className="hud-stat-value">{highScore}</span>
-            </span>
-          )}
-
-          {extraStats.map((stat) => (
-            <span className="hud-stat" key={stat.label}>
-              <span className="hud-stat-label">{stat.label}</span>
-              <span className="hud-stat-value">{stat.value}</span>
-            </span>
-          ))}
-
-          {game.url && (
-            <a href={game.url} target="_blank" rel="noreferrer" className="btn" aria-label={`Open ${game.title} directly`}>
-              Open ↗
-            </a>
-          )}
-
-          <button type="button" className="btn" onClick={onRestart}>
-            ↻ Restart
-          </button>
-        </div>
-
         <section className="game-shell-stage" aria-label={`${game.title} game stage`}>
           {children}
         </section>

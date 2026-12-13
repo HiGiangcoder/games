@@ -135,19 +135,13 @@ npm run game:validate
 
 Phù hợp cho game Canvas 2D / SVG / React gọn nhẹ viết trực tiếp trong repo (xem mẫu [`src/games/snake/`](./src/games/snake/) và [`src/games/_template/README.md`](./src/games/_template/README.md)):
 
-1. Tạo thư mục `src/games/<game-id>/` với slug `kebab-case` chữ thường duy nhất:
-   - `meta.ts` — export `GameMeta` (`category`, `status`, `controls`, `accentColor`, `icon`, `tags`, `supportsTouch`).
-   - `<GameName>.tsx` — **default export** nhận `GameComponentProps` (`onScoreChange`, `onHighScoreChange`, `onExtraStatsChange`).
+1. Sao chép mẫu — `cp -r src/games/_template src/games/<game-id>` — rồi đổi tên `MyGame.tsx`/`MyGame.css` theo game của bạn. Thư mục chứa:
+   - `config.yml` — file metadata **duy nhất** (chủ yếu là mô tả: `title`, `tagline`, `description`). Mọi trường khác đều tùy chọn và có mặc định (`id` = tên thư mục, `category` = `casual`, `icon` = 🎮, `accentColor` = `#38bdf8`, `supportsTouch` = `true`, `status` = `playable`, `controls` = không có).
+   - `<GameName>.tsx` — **default export** (file `.tsx` duy nhất ở thư mục gốc sẽ được tự nhận).
    - `<GameName>.css` (tùy chọn) — CSS thuần có tiền tố `<game-id>-`.
-2. Lưu điểm cao / cài đặt qua `createGameStorage('<game-id>')` từ `@/lib/storage`.
+2. **Điểm số thuộc về game.** Giữ trong state cục bộ, lưu best của chính game qua `createGameStorage('<game-id>')`, và render `<GameHud score={...} best={...} stats={[...]} />` trong layout của chính bạn nếu muốn pill số liệu. Hub không bao giờ thấy điểm của bạn — không còn callback điểm nào nữa.
 3. Với game native Online 1v1, tái sử dụng `<InvitePanel />`, `@/lib/multiplayer` và `createMatchFastLink` từ `@/lib/matchTransport`.
-4. Đăng ký trong `src/games/registry.ts` ở mảng `BUILTIN_GAMES` bằng lazy `import()`:
-
-   ```ts
-   import { myGameMeta } from './my-game/meta';
-   // trong BUILTIN_GAMES:
-   { ...myGameMeta, load: () => import('./my-game/MyGame') },
-   ```
+4. **Đừng sửa `src/games/registry.ts`.** Game được tự phát hiện từ `config.yml` lúc build (cả thư mục native lẫn drop-in trong `public/games/`), lazy-load từng game để giữ code-splitting.
 
 ---
 

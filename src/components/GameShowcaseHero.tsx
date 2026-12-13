@@ -12,7 +12,6 @@ import {
 import { Link } from 'react-router-dom';
 import { CATEGORY_LABELS, getAllGames } from '@/games/registry';
 import type { GameDefinition } from '@/games/types';
-import { getGameHighScore, readStorage } from '@/lib/storage';
 import './GameShowcaseHero.css';
 
 const AUTO_ADVANCE_MS = 4500;
@@ -612,28 +611,11 @@ function MilkyWayCanvas() {
   return <canvas ref={canvasRef} className="gsh-milkyway-canvas" aria-hidden="true" />;
 }
 
-function getGameHighlight(game: GameDefinition): string | null {
-  if (game.id === 'astral-arcana') {
-    try {
-      const raw = readStorage<{
-        zodiacTiers?: Record<string, number>;
-        orreryTier?: number;
-        dailyDate?: string;
-        dailyCardId?: string | null;
-      }>('astral-arcana', 'sanctuary-v1', {});
-      const lit = Object.values(raw.zodiacTiers ?? {}).filter((t) => t >= 1).length;
-      const orrery = raw.orreryTier ?? 1;
-      const today = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`;
-      const dailyReady = raw.dailyDate !== today || !raw.dailyCardId;
-      return `✦ Celestial Dome: ${lit}/12 signs · Orrery Lv ${orrery}${dailyReady ? ' · 🔮 Daily prophecy ready' : ''}`;
-    } catch {
-      return null;
-    }
-  }
-  const best = getGameHighScore(game.id);
-  if (best > 0) {
-    return `🏆 Your Best: ${best.toLocaleString()}`;
-  }
+/**
+ * Scores belong to the games, not the hub: the hero shows only discovery copy
+ * (title/tagline/tags), never a player's numbers.
+ */
+function getGameHighlight(_game: GameDefinition): string | null {
   return null;
 }
 

@@ -1,9 +1,9 @@
 /* Battleship: slim left column + asymmetric battle boards (minimum UI). */
 
 .battleship-root {
-  --battleship-max-h: max(240px, min(calc(100dvh - 430px), 860px));
+  --battleship-max-h: max(300px, min(calc(100dvh - 300px), 1100px));
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   justify-content: center;
   gap: 0.9rem;
   width: 100%;
@@ -214,7 +214,7 @@
   flex: 0 1 auto;
   min-width: 0;
   min-height: 0;
-  height: 100%;
+  height: var(--battleship-max-h);
   max-width: 100%;
   aspect-ratio: 1;
 }
@@ -251,7 +251,7 @@
   flex: 1.65 1 auto;
   min-width: 0;
   min-height: 0;
-  height: 100%;
+  height: var(--battleship-max-h);
 }
 
 .battleship-board-pane .battleship-board-wrap {

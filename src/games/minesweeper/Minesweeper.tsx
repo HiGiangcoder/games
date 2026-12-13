@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GameComponentProps, GameExtraStat } from '@/games/types';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { GameComponentProps } from '@/games/types';
 import { createGameStorage } from '@/lib/storage';
+import { GameHud } from '@/components/GameHud';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
@@ -193,13 +194,12 @@ async function mergeMatchState(
 interface SoloProps {
   mode: BoardMode;
   paused: boolean;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
   onStateChange?: (state: MsSync) => void;
+  /** Optional HUD rendered by the parent above the board (solo sizing). */
+  renderHud?: (hud: { score: number; best: number; timeMs: number; minesLeft: number }) => ReactNode;
 }
 
-function MinesweeperSolo({ mode, paused, onScoreChange, onHighScoreChange, onExtraStatsChange, onStateChange }: SoloProps) {
+function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [game, setGame] = useState<MsGame>(() => freshGame(mode));
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -211,19 +211,23 @@ function MinesweeperSolo({ mode, paused, onScoreChange, onHighScoreChange, onExt
   const touchFlagRef = useRef(false);
   const longPressRef = useRef<number | null>(null);
 
-  // Score: safe cells + flags + win bonus (unchanged formula).
-  useEffect(() => {
+  // Score: safe cells + flags + win bonus (unchanged formula). The game owns
+  // it: it persists its own best and renders its own HUD, nothing goes to hub.
+  const score = useMemo(() => {
     let safe = 0;
     for (const k of game.revealed) {
       const [xs, ys] = k.split(',');
       if (game.grid[Number(ys)][Number(xs)] !== 'mine') safe++;
     }
-    const score = safe * 10 + game.flags.size * 5 + (game.status === 'won' ? 500 : 0);
-    onScoreChange?.(score);
+    return safe * 10 + game.flags.size * 5 + (game.status === 'won' ? 500 : 0);
+  }, [game]);
+
+  const [best, setBest] = useState<number>(() => storage.getHighScore());
+  useEffect(() => {
     if (score > 0 && storage.saveHighScore(score)) {
-      onHighScoreChange?.(score);
+      setBest(storage.getHighScore());
     }
-  }, [game, mode, onScoreChange, onHighScoreChange]);
+  }, [score]);
 
   // Play timer (starts on the first reveal, stops at win/lose or when paused).
   useEffect(() => {
@@ -233,15 +237,6 @@ function MinesweeperSolo({ mode, paused, onScoreChange, onHighScoreChange, onExt
     }, 500);
     return () => window.clearInterval(timer);
   }, [game.status, paused]);
-
-  // Time + mine counter (total mines minus flags) for the stats row below.
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Time', value: formatClock(elapsedMs) },
-      { label: 'Mines', value: String(mode.mines - game.flags.size) },
-    ]);
-    return () => onExtraStatsChange?.([]);
-  }, [elapsedMs, game.flags.size, mode.mines, onExtraStatsChange]);
 
   // Publish my board snapshot upward (parent throttles it into the match).
   useEffect(() => {
@@ -449,9 +444,16 @@ function MinesweeperSolo({ mode, paused, onScoreChange, onHighScoreChange, onExt
   }, [draw]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="minesweeper-canvas"
+    <>
+      {renderHud?.({
+        score,
+        best,
+        timeMs: elapsedMs,
+        minesLeft: mode.mines - game.flags.size,
+      })}
+      <canvas
+        ref={canvasRef}
+        className="minesweeper-canvas"
       onMouseDown={(e) => {
         if (touchFlagRef.current) {
           touchFlagRef.current = false;
@@ -486,10 +488,11 @@ function MinesweeperSolo({ mode, paused, onScoreChange, onHighScoreChange, onExt
       onTouchMove={cancelLongPress}
       aria-label="Minesweeper board"
     />
+    </>
   );
 }
 
-export default function Minesweeper({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
+export default function Minesweeper(_props: GameComponentProps) {
   const [uiMode, setUiMode] = useState<'solo' | '1v1'>('solo');
   const [boardId, setBoardId] = useState<BoardId>('9x9');
   const [runId, setRunId] = useState(0);
@@ -786,9 +789,9 @@ export default function Minesweeper({ onScoreChange, onHighScoreChange, onExtraS
         : 'Left-click to reveal, right-click to flag, double right-click to chord. First click is safe.';
 
   const ratio = mode.cols / mode.rows;
-  // Fill the stage: prefer viewport-fit height, but never waste the stage's
-  // 480px min-height slack on short screens.
-  const boardWidth = `min(100%, calc(max(100dvh - 300px, 390px) * ${ratio.toFixed(4)}), 860px)`;
+  // Fill the stage: height follows the viewport, capped by the stage width.
+  // (Solo only — 1v1 keeps the opponent rail narrow and shares this width.)
+  const boardWidth = `min(100%, calc(max(100dvh - 280px, 420px) * ${ratio.toFixed(4)}), 1100px)`;
 
   return (
     <div className="minesweeper-root">
@@ -914,10 +917,17 @@ export default function Minesweeper({ onScoreChange, onHighScoreChange, onExtraS
               key={uiMode === '1v1' ? `vs-${runId}-${mode.id}` : `solo-${boardId}-${runId}`}
               mode={mode}
               paused={paused}
-              onScoreChange={onScoreChange}
-              onHighScoreChange={onHighScoreChange}
-              onExtraStatsChange={onExtraStatsChange}
               onStateChange={handleState}
+              renderHud={(hud) => (
+                <GameHud
+                  score={hud.score}
+                  best={hud.best}
+                  stats={[
+                    { label: 'Time', value: formatClock(hud.timeMs) },
+                    { label: 'Mines', value: String(hud.minesLeft) },
+                  ]}
+                />
+              )}
             />
 
             {uiMode === 'solo' && (myStatus === 'won' || myStatus === 'lost') && (

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { GameComponentProps, GameExtraStat } from '@/games/types';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { GameComponentProps } from '@/games/types';
 import { createGameStorage } from '@/lib/storage';
+import { GameHud } from '@/components/GameHud';
 import { playSfx } from '@/lib/audioAssets';
 import { getAuthUsername } from '@/lib/auth';
 import {
@@ -1331,22 +1332,13 @@ function settleClock(state: GameState, rules: OthelloRules, at = Date.now()): Ga
 interface SoloProps {
   mode: UiMode;
   onModeChange: (mode: UiMode) => void;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
 }
 
 function bestKey(level: AiLevel): string {
   return `best:${level}`;
 }
 
-function SoloGame({
-  mode,
-  onModeChange,
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: SoloProps) {
+function SoloGame({ mode, onModeChange }: SoloProps) {
   const [aiLevel, setAiLevel] = useState<AiLevel>('medium');
   const [sideChoice, setSideChoice] = useState<SideChoice>('B');
   const [rules, setRules] = useState<OthelloRules>(defaultRules);
@@ -1387,31 +1379,21 @@ function SoloGame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [displayClock.B, displayClock.W, over, rules.clockMode]);
 
+  // Score and best are the game's own: rendered in the panel below, persisted
+  // here, never reported to the hub.
+  const score = useMemo(
+    () => scoreFor(game.board, humanDisc, over, winner === humanDisc),
+    [game.board, humanDisc, over, winner],
+  );
+  const [best, setBest] = useState<number>(() => storage.getHighScore());
   useEffect(() => {
-    const score = scoreFor(game.board, humanDisc, over, winner === humanDisc);
-    onScoreChange?.(score);
     if (over && winner === humanDisc && !assisted && rules.handicap === 0) {
-      if (storage.saveHighScore(score)) onHighScoreChange?.(score);
+      if (storage.saveHighScore(score)) setBest(storage.getHighScore());
       const key = bestKey(aiLevel);
       const current = storage.get<number>(key, 0);
       if (score > current) storage.set(key, score);
     }
-  }, [game.board, humanDisc, over, winner, assisted, rules.handicap, aiLevel, onScoreChange, onHighScoreChange]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Black', value: String(countDisc(game.board, 'B')) },
-      { label: 'White', value: String(countDisc(game.board, 'W')) },
-      { label: 'Turn', value: over ? 'Over' : discName(game.turn) },
-    ]);
-  }, [game.board, game.turn, over, onExtraStatsChange]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
+  }, [score, over, winner, humanDisc, assisted, rules.handicap, aiLevel]);
 
   // AI move (runs after the human move settles). Passes are already resolved
   // into `game.turn`, so the AI only moves when it is genuinely its turn.
@@ -1557,6 +1539,15 @@ function SoloGame({
           <span className="othelo-stat-label">Status</span>
           <span className="othelo-stat-value">{statusTitle}</span>
           <p className="othelo-detail">{statusDetail}</p>
+          <GameHud
+            score={score}
+            best={best}
+            stats={[
+              { label: 'Black', value: String(countDisc(game.board, 'B')) },
+              { label: 'White', value: String(countDisc(game.board, 'W')) },
+              { label: 'Turn', value: over ? 'Over' : discName(game.turn) },
+            ]}
+          />
           {rules.clockMode !== 'off' && (
             <p className="othelo-detail">
               ⏱ Black {formatClock(displayClock.B)} · White {formatClock(displayClock.W)}
@@ -1622,19 +1613,9 @@ interface OnlineProps {
   claimFirstPlayer: Disc;
   mode: UiMode;
   onModeChange: (mode: UiMode) => void;
-  onScoreChange?: (score: number) => void;
-  onHighScoreChange?: (best: number) => void;
-  onExtraStatsChange?: (stats: GameExtraStat[]) => void;
 }
 
-function OnlineGame({
-  claimFirstPlayer,
-  mode,
-  onModeChange,
-  onScoreChange,
-  onHighScoreChange,
-  onExtraStatsChange,
-}: OnlineProps) {
+function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const [matchId, setMatchId] = useState<string | null>(null);
   const [role, setRole] = useState<Role | null>(null);
   const [matchRow, setMatchRow] = useState<MatchRow | null>(null);
@@ -1818,32 +1799,17 @@ function OnlineGame({
     void winnerDisc;
   }, [displayClock.B, displayClock.W, game, matchId, matchRow, myDisc, rules.clockMode, running]);
 
+  // Score and best are the game's own (rendered in its panel below).
+  const score = useMemo(() => {
+    if (!myDisc) return 0;
+    return scoreFor(game.board, myDisc, Boolean(over), over && winner === myDisc);
+  }, [game.board, myDisc, over, winner]);
+  const [best, setBest] = useState<number>(() => storage.getHighScore());
   useEffect(() => {
-    if (!myDisc) {
-      onScoreChange?.(0);
-      return;
+    if (over && myDisc && winner === myDisc && score > 0 && storage.saveHighScore(score)) {
+      setBest(storage.getHighScore());
     }
-    const score = scoreFor(game.board, myDisc, Boolean(over), over && winner === myDisc);
-    onScoreChange?.(score);
-    if (over && winner === myDisc && score > 0 && storage.saveHighScore(score)) {
-      onHighScoreChange?.(score);
-    }
-  }, [game.board, myDisc, over, winner, onScoreChange, onHighScoreChange]);
-
-  useEffect(() => {
-    onExtraStatsChange?.([
-      { label: 'Black', value: String(countDisc(game.board, 'B')) },
-      { label: 'White', value: String(countDisc(game.board, 'W')) },
-      { label: 'Turn', value: over || !running ? '—' : discName(game.turn) },
-    ]);
-  }, [game.board, game.turn, over, running, onExtraStatsChange]);
-
-  useEffect(
-    () => () => {
-      onExtraStatsChange?.([]);
-    },
-    [onExtraStatsChange],
-  );
+  }, [score, over, myDisc, winner]);
 
   const setReady = useCallback(async () => {
     const id = matchIdRef.current;
@@ -2133,6 +2099,15 @@ function OnlineGame({
               ⏱ Black {formatClock(displayClock.B)} · White {formatClock(displayClock.W)}
             </p>
           )}
+          <GameHud
+            score={score}
+            best={best}
+            stats={[
+              { label: 'Black', value: String(countDisc(game.board, 'B')) },
+              { label: 'White', value: String(countDisc(game.board, 'W')) },
+              { label: 'Turn', value: over || !running ? '—' : discName(game.turn) },
+            ]}
+          />
           {notice && (
             <p className="othelo-notice" role="alert">
               {notice}
@@ -2190,7 +2165,7 @@ function advanceOnlineFirstPlayer(current: Disc): Disc {
   return nextOnlineFirstPlayer;
 }
 
-export default function Othello({ onScoreChange, onHighScoreChange, onExtraStatsChange }: GameComponentProps) {
+export default function Othello(_props: GameComponentProps) {
   const [mode, setMode] = useState<UiMode>(() => {
     const { matchId, mode: urlMode } = parseMatchParams();
     return matchId && urlMode === 'online' ? '1v1' : 'solo';
@@ -2215,13 +2190,7 @@ export default function Othello({ onScoreChange, onHighScoreChange, onExtraStats
 
   if (mode === 'solo') {
     return (
-      <SoloGame
-        mode={mode}
-        onModeChange={handleModeChange}
-        onScoreChange={onScoreChange}
-        onHighScoreChange={onHighScoreChange}
-        onExtraStatsChange={onExtraStatsChange}
-      />
+      <SoloGame mode={mode} onModeChange={handleModeChange} />
     );
   }
 
@@ -2231,9 +2200,6 @@ export default function Othello({ onScoreChange, onHighScoreChange, onExtraStats
       claimFirstPlayer={firstPlayer}
       mode={mode}
       onModeChange={handleModeChange}
-      onScoreChange={onScoreChange}
-      onHighScoreChange={onHighScoreChange}
-      onExtraStatsChange={onExtraStatsChange}
     />
   );
 }

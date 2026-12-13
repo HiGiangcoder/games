@@ -2,15 +2,17 @@ import type { CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import { CATEGORY_LABELS } from '@/games/registry';
 import type { GameMeta } from '@/games/types';
-import { getGameHighScore } from '@/lib/storage';
 import './GameCard.css';
 
 interface GameCardProps {
   game: GameMeta;
 }
 
+/**
+ * Discovery card. Deliberately shows no score: a game's numbers belong to the
+ * game, not the hub.
+ */
 export function GameCard({ game }: GameCardProps) {
-  const highScore = getGameHighScore(game.id);
   const style = { '--card-accent': game.accentColor } as CSSProperties;
 
   return (
@@ -24,7 +26,6 @@ export function GameCard({ game }: GameCardProps) {
           <span className="badge">{CATEGORY_LABELS[game.category]}</span>
           {game.engine && <span className="badge badge-engine">{game.engine}</span>}
           {game.source === 'webgl' && !game.engine && <span className="badge badge-engine">WebGL</span>}
-          {highScore > 0 && <span className="badge badge-score">Best: {highScore}</span>}
         </div>
       </div>
 

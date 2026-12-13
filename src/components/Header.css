@@ -46,6 +46,20 @@
   text-overflow: ellipsis;
 }
 
+/* ⚙ per-game settings, anchored next to the game title. */
+.header-game-settings-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.header-game-settings-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
 /* Prominent Home button: always legible, never shrinks, unmistakable CTA. */
 .header-home-btn {
   position: relative;

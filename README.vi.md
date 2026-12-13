@@ -79,7 +79,7 @@ Bạn muốn đóng góp game mới hoặc đưa game export từ Unity/Godot l�
    - Mẫu chạy thật: [`public/games/example-webgl/`](./public/games/example-webgl/).
 
 2. **Game Native (React + TypeScript)** — **[Xem hướng dẫn Game Native →](./CONTRIBUTING.vi.md#cách-b-thêm-game-native-react--typescript)**
-   - Tạo thư mục độc lập trong `src/games/<game-id>/` (`meta.ts` + `<GameName>.tsx`) và đăng ký lazy `load()` trong `src/games/registry.ts`.
+   - Sao chép `src/games/_template/` thành `src/games/<game-id>/` và mô tả game trong `config.yml` (chủ yếu là phần mô tả) — game tự được phát hiện, không cần sửa registry.
    - Mẫu tham khảo: [`src/games/_template/README.md`](./src/games/_template/README.md).
 
 Xem quy trình gửi PR, quy chuẩn code và checklist kiểm tra tại **[CONTRIBUTING.vi.md](./CONTRIBUTING.vi.md#gửi-pull-request)**.

@@ -16,7 +16,7 @@ export const SDK_SCRIPT_TAG = '<script src="/sdk/orz-sdk.js"></script>';
 
 export const VALID_CATEGORIES = new Set(['arcade', 'puzzle', 'action', 'strategy', 'casual']);
 export const VALID_STATUSES = new Set(['playable', 'beta', 'coming-soon']);
-export const VALID_SOURCES = new Set(['webgl', 'iframe']);
+export const VALID_SOURCES = new Set(['webgl', 'iframe', 'native']);
 export const VALID_MP_MODES = new Set(['offline', 'online', 'both']);
 export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const HEX_RE = /^#[0-9a-fA-F]{3,8}$/;
@@ -28,6 +28,23 @@ export function titleCaseFromSlug(slug) {
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(' ');
+}
+
+/**
+ * Native entry component: the single `.tsx` file at the folder root, named
+ * after the folder when possible (PascalCase of the slug), else any root .tsx.
+ * Returns a folder-relative path like `SnakeGame.tsx`, or null.
+ */
+export function findNativeEntryComponent(folderPath) {
+  if (!existsSync(folderPath)) return null;
+  const rootFiles = readdirSync(folderPath, { withFileTypes: true })
+    .filter((e) => e.isFile() && /\.tsx$/i.test(e.name))
+    .map((e) => e.name)
+    .sort((a, b) => a.localeCompare(b));
+  if (rootFiles.length === 0) return null;
+  const folderName = folderPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop() ?? '';
+  const preferred = `${titleCaseFromSlug(folderName).replace(/ /g, '')}.tsx`;
+  return rootFiles.find((name) => name.toLowerCase() === preferred.toLowerCase()) ?? rootFiles[0];
 }
 
 export function walkGameFiles(dir, prefix = '') {
@@ -215,10 +232,17 @@ export function loadDiscoveredGame(folderName, folderPath, options = {}) {
     throw new Error('Missing non-empty "title".');
   }
 
-  const entry =
-    typeof raw.entry === 'string' && raw.entry.trim()
-      ? raw.entry.trim().replace(/^\/+/, '')
-      : 'index.html';
+  // Native games (src/games/<id>/): the payload is a React component, not an
+  // HTML entry. Detected by an explicit `entry:` ending in .tsx/.ts, or by the
+  // caller passing { native: true }.
+  const rawEntry = typeof raw.entry === 'string' && raw.entry.trim() ? raw.entry.trim().replace(/^\/+/, '') : null;
+  const isNative =
+    options.native === true || (rawEntry !== null && /\.(tsx|ts)$/i.test(rawEntry));
+
+  const entry = rawEntry ?? (isNative ? findNativeEntryComponent(folderPath) : 'index.html');
+  if (!entry) {
+    throw new Error('No entry component found (expected one .tsx file at the folder root, or set `entry:`).');
+  }
   const entryFs = join(folderPath, entry);
   const explicitUrl = typeof raw.url === 'string' && raw.url.trim() ? raw.url.trim() : null;
   if (!explicitUrl && !existsSync(entryFs)) {
@@ -238,7 +262,11 @@ export function loadDiscoveredGame(folderName, folderPath, options = {}) {
   const status =
     typeof raw.status === 'string' && VALID_STATUSES.has(raw.status) ? raw.status : 'playable';
   const source =
-    typeof raw.source === 'string' && VALID_SOURCES.has(raw.source) ? raw.source : 'webgl';
+    typeof raw.source === 'string' && VALID_SOURCES.has(raw.source)
+      ? raw.source
+      : isNative
+        ? 'native'
+        : 'webgl';
 
   // Accept BOTH shorthand top-level `mode: offline | online | both` AND nested `multiplayer: { mode, showInviteBar }`!
   const rawMp = raw.multiplayer && typeof raw.multiplayer === 'object' ? raw.multiplayer : null;
@@ -293,6 +321,35 @@ export function loadDiscoveredGame(folderName, folderPath, options = {}) {
   const controls = normalizeControls(raw.controls);
   const injectSdk = raw.injectSdk !== false;
 
+  // Optional minimum play-window size (px). Values are floors: the stage still
+  // shrinks to fit smaller screens. Absent dimension = default stage sizing.
+  const winRaw =
+    raw.window && typeof raw.window === 'object' && !Array.isArray(raw.window) ? raw.window : null;
+  const winDim = (v) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 240 ? Math.round(v) : undefined;
+  const windowSize = winRaw
+    ? {
+        ...(winDim(winRaw.width) !== undefined ? { width: winDim(winRaw.width) } : {}),
+        ...(winDim(winRaw.height) !== undefined ? { height: winDim(winRaw.height) } : {}),
+      }
+    : undefined;
+
+  // Per-game music playlist: catalog ids only (deduped, max 4). Existence in
+  // the runtime catalog is re-checked by the audio engine, so a typo degrades
+  // to the hub soundtrack instead of breaking the game.
+  const musicPlaylist = (() => {
+    if (!Array.isArray(raw.music)) return undefined;
+    const out = [];
+    for (const item of raw.music) {
+      if (typeof item !== 'string') continue;
+      const id = item.trim();
+      if (!SLUG_RE.test(id) || out.includes(id)) continue;
+      out.push(id);
+      if (out.length >= 4) break;
+    }
+    return out.length > 0 ? out : undefined;
+  })();
+
   const manifest = {
     id,
     title,
@@ -306,7 +363,8 @@ export function loadDiscoveredGame(folderName, folderPath, options = {}) {
     supportsTouch: typeof raw.supportsTouch === 'boolean' ? raw.supportsTouch : true,
     status,
     source,
-    url: explicitUrl ?? `/games/${folderName}/${entry}`,
+    // Native games have no embed URL; the component is loaded lazily instead.
+    ...(isNative && !explicitUrl ? {} : { url: explicitUrl ?? `/games/${folderName}/${entry}` }),
     engine,
     ...(typeof raw.muteBackgroundMusic === 'boolean'
       ? { muteBackgroundMusic: raw.muteBackgroundMusic }
@@ -314,6 +372,8 @@ export function loadDiscoveredGame(folderName, folderPath, options = {}) {
     ...(typeof raw.aspectRatio === 'string' && raw.aspectRatio.trim()
       ? { aspectRatio: raw.aspectRatio.trim() }
       : {}),
+    ...(windowSize && Object.keys(windowSize).length > 0 ? { window: windowSize } : {}),
+    ...(musicPlaylist ? { music: musicPlaylist } : {}),
     ...(readmeDoc ? { readme: readmeDoc.content } : {}),
     multiplayer: {
       mode: mpMode,
@@ -362,6 +422,43 @@ export function scanDiscoveredGames(publicGamesDir) {
     } catch (err) {
       console.warn(
         `[orz-games] Skipping "${entry.name}":`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+  return results;
+}
+
+/**
+ * Native games live in `src/games/<id>/` with a `config.yml` beside their
+ * React component. Same loader, same defaults — only the payload differs
+ * (a `.tsx` entry instead of an exported `index.html`).
+ */
+export function scanNativeGames(srcGamesDir) {
+  if (!existsSync(srcGamesDir)) return [];
+  const entries = readdirSync(srcGamesDir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const results = [];
+  const seenIds = new Set();
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
+    const folderPath = join(srcGamesDir, entry.name);
+    if (!findManifestFile(folderPath)) continue;
+
+    try {
+      const loaded = loadDiscoveredGame(entry.name, folderPath, { native: true });
+      if (!loaded) continue;
+      if (seenIds.has(loaded.manifest.id)) {
+        console.warn(`[orz-games] Skipping duplicate native game id "${loaded.manifest.id}" in "${entry.name}".`);
+        continue;
+      }
+      seenIds.add(loaded.manifest.id);
+      results.push(loaded);
+    } catch (err) {
+      console.warn(
+        `[orz-games] Skipping native game "${entry.name}":`,
         err instanceof Error ? err.message : err,
       );
     }
