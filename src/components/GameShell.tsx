@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { GameExtraStat, GameMeta } from '@/games/types';
 import { createGameStorage } from '@/lib/storage';
+import { SimpleMarkdown } from './SimpleMarkdown';
 import './GameShell.css';
 
 const uiStorage = createGameStorage('ui');
@@ -93,7 +94,11 @@ export function GameShell({ game, score, highScore, extraStats = [], onRestart, 
         </section>
       </div>
 
-      <p className="game-shell-description">{game.description}</p>
+      {game.readme ? (
+        <SimpleMarkdown content={game.readme} />
+      ) : (
+        <p className="game-shell-description">{game.description}</p>
+      )}
     </main>
   );
 }

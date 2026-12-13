@@ -1,182 +1,19 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join, normalize, resolve } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
+import {
+  injectSdkIntoHtml,
+  MANIFEST_CANDIDATES,
+  README_CANDIDATES,
+  scanDiscoveredGames,
+  type LoadedDiscoveredGame,
+} from './orz-manifest.mjs';
 
 const VIRTUAL_MODULE_ID = 'virtual:orz-external-games';
 const RESOLVED_VIRTUAL_ID = `\0${VIRTUAL_MODULE_ID}`;
-const MANIFEST_FILENAME = 'orz-game.json';
 
-const VALID_CATEGORIES = new Set(['arcade', 'puzzle', 'action', 'strategy', 'casual']);
-const VALID_STATUSES = new Set(['playable', 'beta', 'coming-soon']);
-const VALID_SOURCES = new Set(['webgl', 'iframe']);
-const VALID_MP_MODES = new Set(['offline', 'online', 'both']);
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-export interface DiscoveredGameManifest {
-  id: string;
-  title: string;
-  tagline: string;
-  description: string;
-  category: 'arcade' | 'puzzle' | 'action' | 'strategy' | 'casual';
-  tags: string[];
-  accentColor: string;
-  icon: string;
-  controls: Array<{ keys: string; action: string }>;
-  supportsTouch?: boolean;
-  status?: 'playable' | 'beta' | 'coming-soon';
-  source: 'webgl' | 'iframe';
-  url: string;
-  engine?: string;
-  muteBackgroundMusic?: boolean;
-  aspectRatio?: string;
-  multiplayer?: {
-    mode: 'offline' | 'online' | 'both';
-    showInviteBar?: boolean;
-    maxPlayers?: number;
-  };
-}
-
-function normalizeManifest(
-  raw: Record<string, unknown>,
-  folderName: string,
-  folderPath: string,
-): DiscoveredGameManifest | null {
-  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : folderName;
-  if (!SLUG_RE.test(id)) {
-    console.warn(`[orz-games] Skipping "${folderName}/${MANIFEST_FILENAME}": invalid kebab-case id "${id}".`);
-    return null;
-  }
-
-  const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : null;
-  if (!title) {
-    console.warn(`[orz-games] Skipping "${folderName}/${MANIFEST_FILENAME}": missing "title".`);
-    return null;
-  }
-
-  const entryRaw = typeof raw.entry === 'string' && raw.entry.trim() ? raw.entry.trim().replace(/^\/+/, '') : 'index.html';
-  const entryFs = join(folderPath, entryRaw);
-  const explicitUrl = typeof raw.url === 'string' && raw.url.trim() ? raw.url.trim() : null;
-  if (!explicitUrl && !existsSync(entryFs)) {
-    console.warn(`[orz-games] Skipping "${folderName}/${MANIFEST_FILENAME}": entry file "${entryRaw}" not found.`);
-    return null;
-  }
-
-  const url = explicitUrl ?? `/games/${folderName}/${entryRaw}`;
-  const category =
-    typeof raw.category === 'string' && VALID_CATEGORIES.has(raw.category)
-      ? (raw.category as DiscoveredGameManifest['category'])
-      : 'casual';
-  const status =
-    typeof raw.status === 'string' && VALID_STATUSES.has(raw.status)
-      ? (raw.status as DiscoveredGameManifest['status'])
-      : 'playable';
-  const source =
-    typeof raw.source === 'string' && VALID_SOURCES.has(raw.source)
-      ? (raw.source as DiscoveredGameManifest['source'])
-      : 'webgl';
-
-  const tags = Array.isArray(raw.tags)
-    ? raw.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).map((t) => t.trim())
-    : ['webgl'];
-
-  const controls = Array.isArray(raw.controls)
-    ? raw.controls
-        .filter(
-          (c): c is { keys: string; action: string } =>
-            Boolean(c && typeof c === 'object' && typeof (c as Record<string, unknown>).keys === 'string' && typeof (c as Record<string, unknown>).action === 'string'),
-        )
-        .map((c) => ({ keys: c.keys.trim(), action: c.action.trim() }))
-    : [];
-
-  let multiplayer: DiscoveredGameManifest['multiplayer'];
-  if (raw.multiplayer && typeof raw.multiplayer === 'object') {
-    const mp = raw.multiplayer as Record<string, unknown>;
-    const mode = typeof mp.mode === 'string' && VALID_MP_MODES.has(mp.mode)
-      ? (mp.mode as 'offline' | 'online' | 'both')
-      : 'offline';
-    multiplayer = {
-      mode,
-      showInviteBar: typeof mp.showInviteBar === 'boolean' ? mp.showInviteBar : mode !== 'offline',
-      ...(typeof mp.maxPlayers === 'number' && Number.isFinite(mp.maxPlayers) && mp.maxPlayers >= 2
-        ? { maxPlayers: Math.round(mp.maxPlayers) }
-        : {}),
-    };
-  }
-
-  return {
-    id,
-    title,
-    tagline:
-      typeof raw.tagline === 'string' && raw.tagline.trim()
-        ? raw.tagline.trim()
-        : 'WebGL game hosted on ORZ Games.',
-    description:
-      typeof raw.description === 'string' && raw.description.trim()
-        ? raw.description.trim()
-        : typeof raw.tagline === 'string' && raw.tagline.trim()
-          ? raw.tagline.trim()
-          : `${title} — exported WebGL build.`,
-    category,
-    tags,
-    accentColor:
-      typeof raw.accentColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(raw.accentColor.trim())
-        ? raw.accentColor.trim()
-        : '#38bdf8',
-    icon: typeof raw.icon === 'string' && raw.icon.trim() ? raw.icon.trim() : '🎮',
-    controls,
-    supportsTouch: typeof raw.supportsTouch === 'boolean' ? raw.supportsTouch : true,
-    status,
-    source,
-    url,
-    ...(typeof raw.engine === 'string' && raw.engine.trim() ? { engine: raw.engine.trim() } : {}),
-    ...(typeof raw.muteBackgroundMusic === 'boolean'
-      ? { muteBackgroundMusic: raw.muteBackgroundMusic }
-      : {}),
-    ...(typeof raw.aspectRatio === 'string' && raw.aspectRatio.trim()
-      ? { aspectRatio: raw.aspectRatio.trim() }
-      : {}),
-    ...(multiplayer ? { multiplayer } : {}),
-  };
-}
-
-function scanExternalManifests(publicGamesDir: string): DiscoveredGameManifest[] {
-  if (!existsSync(publicGamesDir)) return [];
-  const entries = readdirSync(publicGamesDir, { withFileTypes: true }).sort((a, b) =>
-    a.name.localeCompare(b.name),
-  );
-  const results: DiscoveredGameManifest[] = [];
-  const seenIds = new Set<string>();
-
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
-    const folderPath = join(publicGamesDir, entry.name);
-    const manifestPath = join(folderPath, MANIFEST_FILENAME);
-    if (!existsSync(manifestPath)) continue;
-
-    try {
-      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        console.warn(`[orz-games] Skipping "${entry.name}/${MANIFEST_FILENAME}": root must be a JSON object.`);
-        continue;
-      }
-      const manifest = normalizeManifest(parsed as Record<string, unknown>, entry.name, folderPath);
-      if (!manifest) continue;
-      if (seenIds.has(manifest.id)) {
-        console.warn(`[orz-games] Skipping duplicate game id "${manifest.id}" in "${entry.name}".`);
-        continue;
-      }
-      seenIds.add(manifest.id);
-      results.push(manifest);
-    } catch (err) {
-      console.warn(
-        `[orz-games] Failed to parse "${entry.name}/${MANIFEST_FILENAME}":`,
-        err instanceof Error ? err.message : err,
-      );
-    }
-  }
-  return results;
-}
+const WATCHED_FILES = new Set([...MANIFEST_CANDIDATES, ...README_CANDIDATES]);
 
 function innerMimeType(pathWithoutEncoding: string): string | null {
   const lower = pathWithoutEncoding.toLowerCase();
@@ -195,9 +32,14 @@ function innerMimeType(pathWithoutEncoding: string): string | null {
  * Mirrors production Nginx `/games/` behavior inside `vite dev` & `vite preview`:
  * - Cross-Origin Isolation headers (COOP/COEP) so Godot 4 & Unity WASM threads work locally.
  * - Proper `Content-Encoding` + inner `Content-Type` for Unity `.br` / `.gz` WebGL outputs.
+ * - Auto-injects `<script src="/sdk/orz-sdk.js"></script>` into discovered games' entry HTML
+ *   so contributors never have to manually modify their exported `index.html`.
  * - Real 404 for missing game assets instead of SPA index.html fallback.
  */
-function createGamesHeadersMiddleware(publicGamesDir: string) {
+function createGamesMiddleware(
+  publicGamesDir: string,
+  getDiscovered: () => LoadedDiscoveredGame[],
+) {
   const resolvedRoot = resolve(publicGamesDir);
 
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
@@ -241,7 +83,21 @@ function createGamesHeadersMiddleware(publicGamesDir: string) {
       return;
     }
 
+    // Auto-inject `/sdk/orz-sdk.js` into discovered games' HTML entry point on the fly.
     const lower = targetFile.toLowerCase();
+    if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+      const match = getDiscovered().find(
+        (g) => g.injectSdk && !g.explicitUrl && resolve(g.entryFs) === targetFile,
+      );
+      if (match) {
+        const { html } = injectSdkIntoHtml(readFileSync(targetFile, 'utf8'));
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.end(html);
+        return;
+      }
+    }
+
     if (lower.endsWith('.br')) {
       res.setHeader('Content-Encoding', 'br');
       const mime = innerMimeType(lower.slice(0, -3));
@@ -260,14 +116,26 @@ function createGamesHeadersMiddleware(publicGamesDir: string) {
 
 export function orzGamesPlugin(): Plugin {
   let rootDir = process.cwd();
+  let outDir = 'dist';
+  let cachedGames: LoadedDiscoveredGame[] | null = null;
 
   const publicGamesDir = () => join(rootDir, 'public', 'games');
+
+  const getDiscovered = (): LoadedDiscoveredGame[] => {
+    const cached = cachedGames;
+    if (cached) return cached;
+    const fresh = scanDiscoveredGames(publicGamesDir());
+    cachedGames = fresh;
+    return fresh;
+  };
 
   return {
     name: 'orz-games-webgl-plugin',
 
     configResolved(config) {
       rootDir = config.root;
+      outDir = config.build.outDir || 'dist';
+      cachedGames = null;
     },
 
     resolveId(id) {
@@ -277,16 +145,22 @@ export function orzGamesPlugin(): Plugin {
 
     load(id) {
       if (id !== RESOLVED_VIRTUAL_ID) return null;
-      const manifests = scanExternalManifests(publicGamesDir());
+      const games = scanDiscoveredGames(publicGamesDir());
+      cachedGames = games;
+      const manifests = games.map((g) => g.manifest);
       return `export const DISCOVERED_EXTERNAL_GAMES = ${JSON.stringify(manifests, null, 2)};\n`;
     },
 
     configureServer(server) {
       const gamesDir = publicGamesDir();
-      server.middlewares.use(createGamesHeadersMiddleware(gamesDir));
+      server.middlewares.use(createGamesMiddleware(gamesDir, getDiscovered));
 
       const invalidate = (filePath: string) => {
-        if (!filePath.endsWith(MANIFEST_FILENAME)) return;
+        const resolved = resolve(filePath);
+        if (!resolved.startsWith(resolve(gamesDir))) return;
+        const name = basename(resolved);
+        if (!WATCHED_FILES.has(name) && !name.toLowerCase().endsWith('.md')) return;
+        cachedGames = null;
         const mod = server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_ID);
         if (mod) {
           server.moduleGraph.invalidateModule(mod);
@@ -300,7 +174,25 @@ export function orzGamesPlugin(): Plugin {
     },
 
     configurePreviewServer(server) {
-      server.middlewares.use(createGamesHeadersMiddleware(publicGamesDir()));
+      server.middlewares.use(createGamesMiddleware(publicGamesDir(), getDiscovered));
+    },
+
+    closeBundle() {
+      // During production build, automatically inject `/sdk/orz-sdk.js` into `dist/games/<folder>/<entry>`
+      // so contributors never need to manually edit Unity/Godot exported HTML files.
+      const distGamesRoot = resolve(rootDir, outDir, 'games');
+      if (!existsSync(distGamesRoot)) return;
+      const games = scanDiscoveredGames(publicGamesDir());
+      for (const game of games) {
+        if (!game.injectSdk || game.explicitUrl) continue;
+        const distEntry = join(distGamesRoot, game.folderName, game.entry);
+        if (!existsSync(distEntry)) continue;
+        const raw = readFileSync(distEntry, 'utf8');
+        const { html, injected } = injectSdkIntoHtml(raw);
+        if (injected) {
+          writeFileSync(distEntry, html, 'utf8');
+        }
+      }
     },
   };
 }

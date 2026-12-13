@@ -1,77 +1,50 @@
 # Hosting Exported WebGL Games (Unity / Godot / HTML5)
 
-Every folder in `public/games/<game-id>/` containing an **`orz-game.json`** manifest is **automatically discovered** by Vite — no edits to `src/games/registry.ts` or `src/games/external.ts` are needed (zero PR merge conflicts!).
+Every folder in `public/games/<game-id>/` containing a **`config.yml`** (plus an optional **`README.md`**) is **automatically discovered** by Vite — no React code, no edits to `index.html`, `registry.ts`, or `external.ts` required!
 
-## Quick Start (1 Command)
-
-Export your game (Godot: **Export → Web**, Unity: **Build → WebGL**), then run:
-
-```bash
-# Offline game
-npm run game:import -- --src /path/to/export --id my-game --title "My Game" --mode offline
-
-# Online 1v1 (or Solo + Online 1v1)
-npm run game:import -- --src /path/to/export --id my-game --title "My Game" --mode both
-```
-
-This automatically:
-1. Copies the build into `public/games/my-game/`.
-2. Detects `Unity`, `Godot`, or `HTML5` and warns on Unity compression pitfalls.
-3. Injects `<script src="/sdk/orz-sdk.js"></script>` into `index.html`.
-4. Generates `public/games/my-game/orz-game.json`.
-
-Then validate and test locally:
-
-```bash
-npm run game:validate
-npm run dev
-```
-
-Your game is live at `/play/my-game` — and both `vite dev` and production Nginx automatically serve `/games/` with `COOP`/`COEP` headers (`SharedArrayBuffer` / WASM threads ready!).
-
-## Folder Layout
+## Drop-In Folder Layout (Just 2 Files!)
 
 ```text
 public/games/my-game/
-├── orz-game.json     <- auto-discovered game manifest (required)
-├── index.html        <- entry point (loads /sdk/orz-sdk.js)
+├── config.yml        <- game title, category, mode, controls (required)
+├── README.md         <- Markdown description / how to play (optional — rendered under the game!)
+├── index.html        <- entry point (/sdk/orz-sdk.js is auto-injected!)
 ├── index.js / Build/ <- engine loader + scripts
 ├── *.wasm            <- WebAssembly binary
 └── *.pck / *.data    <- packed game assets
 ```
 
-## Example `orz-game.json`
+### Example `config.yml`
 
-```json
-{
-  "id": "my-game",
-  "title": "My Game",
-  "tagline": "One-sentence hook for the card.",
-  "description": "Longer description shown beneath the game stage.",
-  "category": "arcade",
-  "tags": ["godot", "webgl", "multiplayer"],
-  "accentColor": "#38bdf8",
-  "icon": "🚀",
-  "engine": "Godot",
-  "source": "webgl",
-  "entry": "index.html",
-  "status": "playable",
-  "supportsTouch": true,
-  "muteBackgroundMusic": true,
-  "controls": [
-    { "keys": "WASD", "action": "Move" }
-  ],
-  "multiplayer": {
-    "mode": "both",
-    "showInviteBar": true
-  }
-}
+```yaml
+title: My Game
+tagline: One-sentence hook for the Hub card.
+category: arcade     # arcade | puzzle | action | strategy | casual
+mode: offline        # offline | online | both
+icon: 🚀
+accentColor: "#38bdf8"
+supportsTouch: true
+controls:
+  - keys: WASD
+    action: Move
 ```
 
-## Native Engine Plugins
+*(Only `title` is required — `id`, `engine`, `entry`, and `tags` are auto-detected! `config.yaml` and `orz-game.json` are also supported.)*
 
-- **Godot 4:** `plugins/godot/addons/orz_sdk/` (`OrzSDK` autoload for Offline + Online 1v1)
+## Optional 1-Command CLI
+
+```bash
+npm run game:import -- --src /path/to/export --id my-game --title "My Game" --mode both
+npm run game:validate
+npm run dev
+```
+
+Your game is live at `/play/my-game` with `COOP`/`COEP` headers enabled automatically for WASM threads (`SharedArrayBuffer`).
+
+## Native Engine Plugins (Offline + Online 1v1)
+
+- **Godot 4:** `plugins/godot/addons/orz_sdk/` (`OrzSDK` autoload)
 - **Unity WebGL:** `plugins/unity/OrzGamesSDK/` (`OrzSDK.cs` + `.jslib` + `ORZ` WebGL Template)
-- **HTML5 / JS / TS:** `/sdk/orz-sdk.js` + `plugins/sdk/orz-sdk.d.ts`
+- **HTML5 / JS / TS:** `/sdk/orz-sdk.js` (auto-injected!) + `plugins/sdk/orz-sdk.d.ts`
 
-See `public/games/example-webgl/` for a complete live demo of both Offline and Online 1v1 SDK features.
+See `public/games/example-webgl/` for a live working sample of `config.yml` + `README.md` + Offline & Online 1v1 SDK.

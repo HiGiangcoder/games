@@ -57,6 +57,8 @@ export interface GameMeta {
   muteBackgroundMusic?: boolean;
   /** Optional CSS aspect ratio hint for embedded builds (e.g. `"16 / 9"`). */
   aspectRatio?: string;
+  /** Optional Markdown guide/description loaded from `public/games/<id>/README.md`. */
+  readme?: string;
   /**
    * Optional multiplayer declaration for embedded WebGL games using the ORZ SDK:
    * - `offline`: single-player / local only (no online room bar).

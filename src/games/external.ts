@@ -5,10 +5,9 @@ import type { GameMeta } from './types';
  * HTTPS domain).
  *
  * For Unity / Godot / HTML5 WebGL exports hosted inside this repo, you do NOT
- * need to edit this file anymore! Simply drop your build into
- * `public/games/<your-game-id>/` with an `orz-game.json` manifest (or run
- * `npm run game:import -- --src <export-dir> --id <your-game-id>`), and Vite
- * auto-discovers it with zero merge conflicts.
+ * need to edit this file! Simply drop your build into
+ * `public/games/<your-game-id>/` with a `config.yml` (+ optional `README.md`),
+ * and Vite auto-discovers it and injects `/sdk/orz-sdk.js` automatically.
  *
  * See `plugins/README.md` and `public/games/README.md` for full guides.
  */

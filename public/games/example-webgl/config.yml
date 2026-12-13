@@ -1,0 +1,14 @@
+title: Example WebGL Game
+tagline: Drop-in Unity/Godot/HTML5 demo — offline score/save & live 1v1 P2P.
+category: casual
+engine: HTML5 (SDK sample)
+mode: both # offline | online | both
+icon: 🧪
+accentColor: "#a855f7"
+supportsTouch: true
+tags: [webgl, sdk, demo, multiplayer]
+controls:
+  - keys: Click / Tap
+    action: Add +10 points (syncs live in 1v1)
+  - keys: R
+    action: Reset round score

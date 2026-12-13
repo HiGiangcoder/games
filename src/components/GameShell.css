@@ -116,6 +116,90 @@
   font-size: 0.9rem;
 }
 
+.game-shell-readme {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.56);
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.game-shell-readme h3,
+.game-shell-readme h4,
+.game-shell-readme h5 {
+  margin: 4px 0 0;
+  color: var(--text-primary);
+  font-size: 0.98rem;
+}
+
+.game-shell-readme h4 {
+  font-size: 0.92rem;
+}
+
+.game-shell-readme h5 {
+  font-size: 0.88rem;
+}
+
+.game-shell-readme p {
+  margin: 0;
+}
+
+.game-shell-readme ul,
+.game-shell-readme ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.game-shell-readme code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+}
+
+.game-shell-readme pre {
+  margin: 2px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(6, 11, 28, 0.86);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+
+.game-shell-readme pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.game-shell-readme blockquote {
+  margin: 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent-primary);
+  background: rgba(56, 189, 248, 0.08);
+  border-radius: 0 6px 6px 0;
+}
+
+.game-shell-readme a {
+  color: var(--accent-primary);
+  text-decoration: underline;
+}
+
+.game-shell-readme hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 4px 0;
+}
+
 @media (max-width: 640px) {
   .game-shell {
     padding-top: 12px;

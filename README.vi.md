@@ -9,11 +9,11 @@ Nền tảng web game mô-đun xây dựng với **Vite 6 + React 19 + TypeScrip
 - **Kho game tích hợp sẵn:** Astral Arcana, Neon Snake (Solo + Online đấu chung sân Shared Arena & Mirror Race), Battleship (đặt thuyền cổ điển & tự vẽ dáng 8 hướng), Othello, Block Stack, Minesweeper, Tic-Tac-Toe và Echo Voyager.
 - **Chơi mạng 1v1 độ trễ thấp:** Tích hợp sẵn link mời, gửi lời mời qua Chat, bảo vệ vai trò Host/Guest khi vào lại phòng, lưu trạng thái SQLite và truyền gói tin ~25ms qua **WebRTC P2P DataChannel** (tự fallback SSE relay).
 - **Cộng đồng & Chat:** Tài khoản người chơi, thanh taskbar **Friends / Recent / Online**, chat 1-1 & nhóm (gửi ảnh/file mã hóa tới 100 MB), voice chat WebRTC (lọc ồn + chỉnh âm lượng từng người 0%–200%) và chia sẻ màn hình kèm âm thanh hệ thống.
-- **Plugin WebGL cho Unity & Godot 4:** Bộ SDK cài sẵn + công cụ CLI 1 lệnh (`npm run game:import`) giúp người đóng góp đưa game **Offline** hoặc **Online 1v1** lên web mà không cần viết React và không bị xung đột merge. Xem chi tiết tại **[Hướng dẫn Đóng góp](./CONTRIBUTING.vi.md#cách-thêm-game-mới)**.
+- **Đóng góp game Unity & Godot 4 cực đơn giản:** Chỉ cần bỏ thư mục WebGL export vào `public/games/<game-id>/` kèm file **`config.yml`** và (tùy chọn) **`README.md`** — Vite sẽ tự nhận diện game, hiển thị Markdown hướng dẫn, tự nhúng SDK Offline + Online 1v1 (`/sdk/orz-sdk.js`) và tự gắn header `COOP`/`COEP`! Xem **[Hướng dẫn Đóng góp](./CONTRIBUTING.vi.md#cách-nhanh-nhất-thêm-game-unity--godot--html5-webgl-chỉ-2-file)**.
 
 ## Kiến trúc dự án
 
-Các game native nằm tách biệt trong `src/games/<game-id>/` (lazy-load qua `src/games/registry.ts`). Các bản export WebGL từ Unity/Godot/HTML5 nằm trong `public/games/<game-id>/` và được **tự động nhận diện** qua `orz-game.json` bởi `scripts/vite-orz-games-plugin.ts`.
+Các game native nằm tách biệt trong `src/games/<game-id>/` (lazy-load qua `src/games/registry.ts`). Các bản export WebGL từ Unity/Godot/HTML5 nằm trong `public/games/<game-id>/` và được **tự động nhận diện** qua `config.yml` (+ `README.md` tùy chọn) bởi `scripts/vite-orz-games-plugin.ts`.
 
 ```text
 ├── .github/workflows/deploy.yml  # Build Docker image -> GHCR -> SSH deploy lên VPS
@@ -22,14 +22,16 @@ Các game native nằm tách biệt trong `src/games/<game-id>/` (lazy-load qua 
 ├── docker-compose.yml            # Chạy games-web (127.0.0.1:8067:80) + orz-api nội bộ
 ├── plugins/                      # SDK sẵn cho contributor (Godot 4 addon, Unity UPM package, khai báo TS)
 ├── public/
-│   ├── sdk/orz-sdk.js            # SDK trình duyệt dùng chung cho Offline & Online 1v1 (/sdk/orz-sdk.js)
-│   └── games/                    # Thư mục game WebGL export (tự nhận diện qua orz-game.json)
+│   ├── sdk/orz-sdk.js            # SDK trình duyệt dùng chung cho Offline & Online 1v1 (tự động nhúng)
+│   └── games/                    # Thư mục game WebGL export (chỉ cần thêm config.yml + README.md!)
 ├── scripts/
-│   ├── vite-orz-games-plugin.ts  # Tự quét public/games/*/orz-game.json + bật header COOP/COEP khi dev
-│   └── orz-game-cli.mjs          # CLI cho `npm run game:import` & `npm run game:validate`
+│   ├── simple-yaml.mjs           # Bộ parse YAML không phụ thuộc ngoài cho config.yml
+│   ├── orz-manifest.mjs          # Bộ đọc config.yml + README.md & tự nhận diện engine
+│   ├── vite-orz-games-plugin.ts  # Tự quét game, tự nhúng SDK, bật header COOP/COEP
+│   └── orz-game-cli.mjs          # CLI tùy chọn cho `npm run game:import` & `npm run game:validate`
 ├── server/                       # Backend tự chủ Node 22 + node:sqlite (auth, chat, friends, matches, SSE)
 └── src/
-    ├── components/               # Header, GameCard, GameShell, InvitePanel, ChatDock, ErrorBoundary
+    ├── components/               # Header, GameCard, GameShell, SimpleMarkdown, InvitePanel, ChatDock
     ├── games/
     │   ├── types.ts              # Giao diện kiểu GameMeta / GameComponentProps / GameDefinition
     │   ├── registry.ts           # Hợp nhất game native + game WebGL tự nhận diện + external.ts
@@ -56,33 +58,29 @@ npm run dev:api
 
 Các lệnh thường dùng:
 
-- `npm run dev` — Khởi chạy Vite dev server (`http://localhost:5173`) kèm header WebGL `/games/` và proxy `/api`, `/realtime`
+- `npm run dev` — Khởi chạy Vite dev server (`http://localhost:5173`) kèm header WebGL `/games/`, tự nhúng SDK và proxy `/api`, `/realtime`
 - `npm run dev:api` — Chạy backend tự chủ nội bộ (`http://127.0.0.1:4100`)
-- `npm run game:import -- --src <thư-mục> --id <slug> --mode offline|online|both` — Import bản export Unity/Godot/HTML5
-- `npm run game:validate` — Kiểm tra toàn bộ manifest `public/games/*/orz-game.json` và cảnh báo build
+- `npm run game:import -- --src <thư-mục> --id <slug> --mode offline|online|both` — Tùy chọn giúp copy bản export và sinh sẵn `config.yml` + `README.md`
+- `npm run game:validate` — Kiểm tra toàn bộ `public/games/*/config.yml` và cảnh báo build
 - `npm run typecheck` — Kiểm tra TypeScript chặt chẽ (`tsc -b --noEmit`)
 - `npm run build` — Kiểm tra type và build production ra `dist/`
 - `npm run preview` — Xem trước bản production tại `http://127.0.0.1:8067`
 
 ## Mở rộng & Thêm game mới
 
-Bạn muốn đóng góp game mới hoặc đưa game export từ Unity/Godot lên ORZ Games? Xem hướng dẫn chi tiết từng bước tại **[CONTRIBUTING.vi.md](./CONTRIBUTING.vi.md#cách-thêm-game-mới)**!
+Bạn muốn đóng góp game mới hoặc đưa game export từ Unity/Godot lên ORZ Games? Xem hướng dẫn chi tiết tại **[CONTRIBUTING.vi.md](./CONTRIBUTING.vi.md)**!
 
 ### Tóm tắt nhanh
 
-1. **Game WebGL export từ Unity / Godot 4 / HTML5 (Offline & Online 1v1)** — **[Xem hướng dẫn WebGL đầy đủ →](./CONTRIBUTING.vi.md#cách-a--export-webgl-từ-unity--godot-4--html5-offline--online-1v1)**
-   - Cài plugin sẵn tại [`plugins/godot/addons/orz_sdk/`](./plugins/godot/addons/orz_sdk/README.md) (Godot 4) hoặc [`plugins/unity/OrzGamesSDK/`](./plugins/unity/OrzGamesSDK/README.md) (Unity WebGL), hoặc nhúng trực tiếp `/sdk/orz-sdk.js`.
-   - Export bản Web rồi import bằng 1 lệnh duy nhất (không cần sửa `registry.ts` hay `external.ts`):
-     ```bash
-     npm run game:import -- --src /duong-dan/thu-muc-export --id my-game --title "My Game" --mode both
-     npm run game:validate
-     ```
-   - Hỗ trợ **Offline** (điểm HUD, kỷ lục, chỉ số phụ, lưu save bền vững, thông tin người chơi, SFX) và **Online 1v1** (tích hợp sẵn `InvitePanel`, phân quyền `host`/`guest`, lưu trạng thái SQLite, truyền P2P WebRTC ~25ms).
-   - Xem thêm tại [`plugins/README.md`](./plugins/README.md) và demo sống [`public/games/example-webgl/`](./public/games/example-webgl/).
+1. **Game WebGL export từ Unity / Godot 4 / HTML5 (Offline & Online 1v1)** — **[Xem hướng dẫn WebGL đầy đủ →](./CONTRIBUTING.vi.md#cách-nhanh-nhất-thêm-game-unity--godot--html5-webgl-chỉ-2-file)**
+   - Chỉ cần đặt bản export WebGL vào `public/games/<game-id>/` cùng 1 file **`config.yml`** gọn nhẹ và (tùy chọn) **`README.md`** (không cần viết React, không cần sửa `index.html` hay `registry.ts`!).
+   - Đặt `mode: offline`, `mode: online` hoặc `mode: both` trong `config.yml`.
+   - Plugin SDK cài sẵn cho điểm HUD, lưu save và Online 1v1 WebRTC P2P ~25ms: [`plugins/godot/addons/orz_sdk/`](./plugins/godot/addons/orz_sdk/README.md) (Godot 4), [`plugins/unity/OrzGamesSDK/`](./plugins/unity/OrzGamesSDK/README.md) (Unity WebGL) hoặc [`/sdk/orz-sdk.js`](./plugins/README.md).
+   - Mẫu chạy thật: [`public/games/example-webgl/`](./public/games/example-webgl/).
 
-2. **Game Native (React + TypeScript)** — **[Xem hướng dẫn Game Native →](./CONTRIBUTING.vi.md#cách-b--game-native-react--typescript)**
+2. **Game Native (React + TypeScript)** — **[Xem hướng dẫn Game Native →](./CONTRIBUTING.vi.md#cách-b-thêm-game-native-react--typescript)**
    - Tạo thư mục độc lập trong `src/games/<game-id>/` (`meta.ts` + `<GameName>.tsx`) và đăng ký lazy `load()` trong `src/games/registry.ts`.
-   - Tham khảo mẫu sẵn tại [`src/games/_template/README.md`](./src/games/_template/README.md).
+   - Mẫu tham khảo: [`src/games/_template/README.md`](./src/games/_template/README.md).
 
 Xem quy trình gửi PR, quy chuẩn code và checklist kiểm tra tại **[CONTRIBUTING.vi.md](./CONTRIBUTING.vi.md#gửi-pull-request)**.
 

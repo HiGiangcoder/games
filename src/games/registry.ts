@@ -61,7 +61,7 @@ function buildCatalog(): readonly GameDefinition[] {
   return games;
 }
 
-/** All games (built-in + auto-discovered `public/games/<id>/orz-game.json` + manual `external.ts`). */
+/** All games (built-in + auto-discovered `public/games/<id>/config.yml` + manual `external.ts`). */
 export function getAllGames(): readonly GameDefinition[] {
   if (!cachedGames) cachedGames = buildCatalog();
   return cachedGames;
