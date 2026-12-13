@@ -2,8 +2,8 @@
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(6, 11, 28, 0.78);
-  backdrop-filter: blur(14px);
+  background: rgba(6, 11, 28, 0.88);
+  backdrop-filter: blur(10px);
   border-bottom: 1px solid rgba(186, 214, 255, 0.14);
   box-shadow: 0 8px 30px -18px rgba(3, 7, 22, 0.85);
 }
@@ -146,6 +146,21 @@
   color: var(--text-primary);
 }
 
+/* Manual CPU/RAM saver toggle (snowflake) beside Settings. */
+.header-freeze-btn {
+  flex: 0 0 auto;
+  padding: 6px 9px;
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.header-freeze-active {
+  border-color: rgba(125, 211, 252, 0.62);
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  box-shadow: 0 0 12px -3px rgba(125, 211, 252, 0.6);
+}
+
 .header-meta {
   position: relative;
   z-index: 1;
@@ -185,79 +200,6 @@
   white-space: nowrap;
 }
 
-.header-online-pill {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid rgba(52, 211, 153, 0.36);
-  background: rgba(16, 185, 129, 0.12);
-  color: #a7f3d0;
-  font-size: 0.8rem;
-  font-weight: 600;
-  white-space: nowrap;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-}
-
-.header-online-pill:hover {
-  background: rgba(16, 185, 129, 0.22);
-  border-color: rgba(52, 211, 153, 0.65);
-  color: #ecfdf5;
-}
-
-.header-online-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 8px #34d399;
-  animation: header-online-pulse 2.2s ease-in-out infinite;
-}
-
-@keyframes header-online-pulse {
-  0%,
-  100% {
-    opacity: 0.72;
-    transform: scale(0.9);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.18);
-  }
-}
-
-.header-pill {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-subtle);
-  background: rgba(17, 24, 39, 0.8);
-  color: var(--text-secondary);
-  font-size: 0.8rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.header-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent-success);
-  box-shadow: 0 0 8px var(--accent-success);
-}
-
-/* Hide decorative game-count pill earlier when in-game so the header stays spacious. */
-@media (max-width: 1180px) {
-  .site-header-in-game .header-pill {
-    display: none;
-  }
-}
-
 @media (max-width: 960px) {
   .site-header-in-game .site-header-inner {
     flex-wrap: wrap;
@@ -275,10 +217,6 @@
 }
 
 @media (max-width: 720px) {
-  .header-pill {
-    display: none;
-  }
-
   .site-header-inner {
     flex-wrap: wrap;
     row-gap: 8px;
@@ -299,6 +237,7 @@
   }
 
   .header-settings-btn,
+  .header-freeze-btn,
   .header-auth-btn {
     padding: 6px 9px;
     font-size: 0.8rem;

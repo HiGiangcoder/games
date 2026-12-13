@@ -42,7 +42,7 @@ const TINY_STARS: TinyStar[] = (() => {
   return list;
 })();
 
-/** Field of tiny twinkling stars rendered below the game cards on the hub. */
+/** Field of tiny stars rendered below the game cards on the hub. */
 export function StarfieldFooter() {
   return (
     <section className="sky-starfield-band" aria-hidden="true">
@@ -90,8 +90,6 @@ export function StarfieldFooter() {
               top: `${star.y}%`,
               width: `${star.size}px`,
               height: `${star.size}px`,
-              animationDuration: `${star.duration}s`,
-              animationDelay: `${star.delay}s`,
             }}
           />
         ),

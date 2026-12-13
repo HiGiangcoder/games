@@ -271,3 +271,45 @@ html::-webkit-scrollbar-thumb:active {
   width: 0;
   height: 0;
 }
+
+/* ---------------------------------------------------------------------------
+   Hub rest state ("open tab, use no CPU")
+   Decorative motion only runs while `body.orz-ambient-on` is set by the ambient
+   governor (a few seconds after real input). Idle = looping animations are
+   removed or paused, so the compositor and main thread stay quiet and those
+   elements release their compositor layers.
+--------------------------------------------------------------------------- */
+body:not(.orz-ambient-on) .sky-ambient-sparkle,
+body:not(.orz-ambient-on) .sky-sparkle,
+body:not(.orz-ambient-on) .sky-meteor-streak,
+body:not(.orz-ambient-on) .gsh-emblem-orbit {
+  animation: none;
+}
+
+/* Layers that must keep their in-flight progress are paused instead. */
+body:not(.orz-ambient-on) .gsh-pill-progress,
+body:not(.orz-ambient-on) .zodiac-track {
+  animation-play-state: paused;
+}
+
+body:not(.orz-ambient-on) .sky-meteors {
+  display: none;
+}
+
+/* Manual CPU & RAM saver: decorative loops are hard-stopped even if a stray
+   input event would otherwise wake the ambient governor. */
+body.orz-freeze .sky-ambient-sparkle,
+body.orz-freeze .sky-sparkle,
+body.orz-freeze .sky-meteor-streak,
+body.orz-freeze .gsh-emblem-orbit {
+  animation: none;
+}
+
+body.orz-freeze .zodiac-track,
+body.orz-freeze .gsh-pill-progress {
+  animation-play-state: paused;
+}
+
+body.orz-freeze .sky-meteors {
+  display: none;
+}

@@ -14,6 +14,9 @@
   );
   overflow: hidden;
   pointer-events: none;
+  /* Below the fold: skip rendering until it scrolls near the viewport. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
 }
 
 .sky-constellation-lines {
@@ -26,9 +29,6 @@
 .sky-tiny-star {
   position: absolute;
   border-radius: 50%;
-  animation-name: sky-tiny-twinkle;
-  animation-timing-function: ease-in-out;
-  animation-iteration-count: infinite;
 }
 
 .sky-tiny-star-white {
@@ -80,18 +80,6 @@
   filter: drop-shadow(0 0 5px rgba(186, 230, 253, 0.92));
 }
 
-@keyframes sky-tiny-twinkle {
-  0%,
-  100% {
-    opacity: 0.2;
-    transform: scale(0.75);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.25);
-  }
-}
-
 @keyframes sky-sparkle-pulse {
   0%,
   100% {
@@ -111,7 +99,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sky-tiny-star,
   .sky-sparkle {
     animation: none;
     opacity: 0.72;

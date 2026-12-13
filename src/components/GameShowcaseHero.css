@@ -93,8 +93,7 @@
   padding: 4px 11px;
   border-radius: 999px;
   border: 1px solid rgba(186, 230, 253, 0.42);
-  background: rgba(14, 28, 62, 0.68);
-  backdrop-filter: blur(8px);
+  background: rgba(14, 28, 62, 0.9);
   color: #e0f2fe;
   font-size: 0.72rem;
   font-weight: 700;
@@ -158,8 +157,7 @@
   padding: 0;
   border-radius: 50%;
   border: 1px solid rgba(186, 214, 255, 0.28);
-  background: rgba(9, 17, 40, 0.72);
-  backdrop-filter: blur(6px);
+  background: rgba(9, 17, 40, 0.9);
   color: var(--text-primary);
   font-size: 1.05rem;
   line-height: 1;
@@ -201,7 +199,6 @@
   width: 100%;
   height: 100%;
   min-width: 0;
-  will-change: transform, opacity;
 }
 
 /* Entering slide glides smoothly into place on GPU compositor (zero text repaint/snap) */
@@ -472,8 +469,7 @@
   padding: 6px 11px;
   border-radius: 999px;
   border: 1px solid rgba(186, 214, 255, 0.16);
-  background: rgba(7, 14, 34, 0.62);
-  backdrop-filter: blur(6px);
+  background: rgba(7, 14, 34, 0.88);
   color: var(--text-secondary);
   font-size: 0.76rem;
   font-weight: 600;

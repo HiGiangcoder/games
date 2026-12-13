@@ -1,4 +1,5 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useState, type CSSProperties } from 'react';
+import { isAmbientActive, subscribeAmbient } from '@/lib/ambientMotion';
 import './SkyBackdrop.css';
 
 interface AmbientStar {
@@ -60,6 +61,46 @@ const AMBIENT_STARS: AmbientStar[] = (() => {
 })();
 
 /**
+ * Static star layer, memoized so meteor state updates never re-render the
+ * ~200 spans. Plain stars have no animation at all: they are painted once and
+ * never promoted to their own compositor layer.
+ */
+const AmbientStarfield = memo(function AmbientStarfield() {
+  return (
+    <div className="sky-ambient-stars">
+      {AMBIENT_STARS.map((star) =>
+        star.sparkle ? (
+          <span
+            key={star.id}
+            className={`sky-ambient-sparkle sky-ambient-sparkle-${star.tone}`}
+            style={{
+              left: `${star.x}%`,
+              top: `${star.y}%`,
+              width: `${star.size}px`,
+              height: `${star.size}px`,
+              animationDuration: `${star.duration}s`,
+              animationDelay: `${star.delay}s`,
+            }}
+          />
+        ) : (
+          <span
+            key={star.id}
+            className={`sky-ambient-star sky-ambient-star-${star.tone}`}
+            style={{
+              left: `${star.x}%`,
+              top: `${star.y}%`,
+              width: `${star.size}px`,
+              height: `${star.size}px`,
+              opacity: star.opacity,
+            }}
+          />
+        ),
+      )}
+    </div>
+  );
+});
+
+/**
  * Fixed night-sky atmosphere with dense blue-white stars and organic meteor
  * showers that ebb and flow between calm lone streaks, medium bursts, and
  * continuous shooting-star storms.
@@ -77,6 +118,8 @@ export function SkyBackdrop() {
 
     let disposed = false;
     let nextId = 1;
+    let ambientActive = isAmbientActive();
+    let showering = false;
     const timers = new Set<number>();
 
     const trackTimeout = (fn: () => void, ms: number) => {
@@ -88,7 +131,7 @@ export function SkyBackdrop() {
     };
 
     const spawnMeteor = (baseAngle: number, intense = false) => {
-      if (document.hidden) return;
+      if (document.hidden || !ambientActive) return;
       const id = nextId++;
       const durationMs = Math.round(intense ? 780 + Math.random() * 560 : 950 + Math.random() * 650);
       const meteor: ShootingStar = {
@@ -102,7 +145,7 @@ export function SkyBackdrop() {
         thickness: (intense ? 1.5 : 1.2) + Math.random() * 1.1,
         bright: intense ? Math.random() > 0.35 : Math.random() > 0.65,
       };
-      setMeteors((prev) => [...prev.slice(-22), meteor]);
+      setMeteors((prev) => [...prev.slice(-9), meteor]);
       trackTimeout(() => {
         setMeteors((prev) => prev.filter((item) => item.id !== id));
       }, durationMs + 140);
@@ -114,6 +157,7 @@ export function SkyBackdrop() {
 
     const runNextPhase = (delayMs: number) => {
       trackTimeout(() => {
+        if (!ambientActive) return;
         const phase = phaseOrder[phaseIndex % phaseOrder.length];
         phaseIndex += 1;
         const sharedAngle = 132 + (Math.random() - 0.5) * 16;
@@ -128,8 +172,8 @@ export function SkyBackdrop() {
           }
           runNextPhase(cursor + 1200 + Math.random() * 1800);
         } else if (phase === 'burst') {
-          // Medium shower: lively cluster of 5–8 meteors streaking across ~2.5s.
-          const count = 5 + Math.floor(Math.random() * 4);
+          // Medium shower: lively cluster of 4–7 meteors streaking across ~2s.
+          const count = 4 + Math.floor(Math.random() * 4);
           let cursor = 0;
           for (let i = 0; i < count; i++) {
             trackTimeout(() => spawnMeteor(sharedAngle, true), cursor);
@@ -148,18 +192,38 @@ export function SkyBackdrop() {
                 trackTimeout(() => spawnMeteor(sharedAngle, true), 90 + Math.random() * 140);
               }
             }, offset);
-            cursor += 260 + Math.random() * 320;
+            cursor += 340 + Math.random() * 380;
           }
           runNextPhase(stormDuration + 2800 + Math.random() * 2800);
         }
       }, delayMs);
     };
 
-    // Start shortly after entering the page so the sky immediately comes alive.
-    runNextPhase(1200);
+    const startShower = () => {
+      if (disposed || showering || !ambientActive) return;
+      showering = true;
+      runNextPhase(600);
+    };
+
+    const stopShower = () => {
+      showering = false;
+      for (const id of timers) window.clearTimeout(id);
+      timers.clear();
+      setMeteors((prev) => (prev.length === 0 ? prev : []));
+    };
+
+    // No timers, no DOM churn and no paint work while the hub is idle: showers
+    // exist only during the short grace window after real user input.
+    const unsubscribeAmbient = subscribeAmbient((next) => {
+      ambientActive = next;
+      if (next) startShower();
+      else stopShower();
+    });
+    if (ambientActive) startShower();
 
     return () => {
       disposed = true;
+      unsubscribeAmbient();
       for (const id of timers) window.clearTimeout(id);
       timers.clear();
     };
@@ -169,38 +233,7 @@ export function SkyBackdrop() {
     <div className="sky-backdrop" aria-hidden="true">
       <div className="sky-nebula sky-nebula-top" />
       <div className="sky-nebula sky-nebula-horizon" />
-      <div className="sky-ambient-stars">
-        {AMBIENT_STARS.map((star) =>
-          star.sparkle ? (
-            <span
-              key={star.id}
-              className={`sky-ambient-sparkle sky-ambient-sparkle-${star.tone}`}
-              style={{
-                left: `${star.x}%`,
-                top: `${star.y}%`,
-                width: `${star.size}px`,
-                height: `${star.size}px`,
-                animationDuration: `${star.duration}s`,
-                animationDelay: `${star.delay}s`,
-              }}
-            />
-          ) : (
-            <span
-              key={star.id}
-              className={`sky-ambient-star sky-ambient-star-${star.tone}`}
-              style={{
-                left: `${star.x}%`,
-                top: `${star.y}%`,
-                width: `${star.size}px`,
-                height: `${star.size}px`,
-                opacity: star.opacity,
-                animationDuration: `${star.duration}s`,
-                animationDelay: `${star.delay}s`,
-              }}
-            />
-          ),
-        )}
-      </div>
+      <AmbientStarfield />
 
       {/* Dynamic blue-white meteor showers */}
       <div className="sky-meteors">

@@ -1,0 +1,24 @@
+title: "Fishing Island"
+tagline: "Cast a line on a quiet island — hear your neighbours, hunt rare fish & relics."
+description: "A cozy 3D fishing island for up to 16 players. Wander the beach and lake, cast your line, sell your catch for coins, and upgrade your rod, line, hook and bait to reach deeper water and rarer creatures. Chat bubbles and spatial voice make nearby anglers feel truly close."
+category: casual
+window:
+  width: 1200
+  height: 680
+music: [cozy-puzzle-title, cozy-puzzle-in-game-2]
+engine: "Three.js"
+icon: "🎣"
+accentColor: "#38bdf8"
+supportsTouch: false
+tags: [fishing, cozy, multiplayer, voice, 3d]
+controls:
+  - keys: "WASD / Arrows"
+    action: "Walk around the island"
+  - keys: "Space / Click"
+    action: "Cast, hook & reel"
+  - keys: "Shift"
+    action: "Reel back in"
+  - keys: "Enter"
+    action: "Chat"
+  - keys: "B"
+    action: "Sell all at the stall"

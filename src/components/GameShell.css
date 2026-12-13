@@ -89,8 +89,7 @@
   padding: clamp(16px, 2vw, 40px);
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
-  background: radial-gradient(circle at 50% 0%, rgba(22, 37, 76, 0.72), rgba(6, 11, 28, 0.94));
-  backdrop-filter: blur(8px);
+  background: radial-gradient(circle at 50% 0%, rgba(22, 37, 76, 0.86), rgba(6, 11, 28, 0.97));
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }

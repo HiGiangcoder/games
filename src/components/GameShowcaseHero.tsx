@@ -12,11 +12,12 @@ import {
 import { Link } from 'react-router-dom';
 import { CATEGORY_LABELS, getAllGames } from '@/games/registry';
 import type { GameDefinition } from '@/games/types';
+import { isAmbientActive, subscribeAmbient } from '@/lib/ambientMotion';
 import './GameShowcaseHero.css';
 
 const AUTO_ADVANCE_MS = 4500;
 const TRANSITION_MS = 420;
-const FRAME_INTERVAL_MS = 35; // ~28fps: silky star twinkle & drift with minimal CPU/GPU load
+const FRAME_INTERVAL_MS = 48; // ~21fps: enough for slow twinkle/drift, much lighter on CPU/GPU
 
 interface TwinkleStar {
   x: number;
@@ -211,9 +212,9 @@ function bakeMilkyWayBackdrop(width: number, height: number): {
     return { backdrop: offscreen, twinkleStars, dustMotes };
   }
 
-  // 1. Render velvety domain-warped fBm Milky Way onto a compact buffer (~340x112) then upscale smoothly
-  const nw = Math.min(340, Math.max(120, Math.round(width * 0.42)));
-  const nh = Math.min(130, Math.max(56, Math.round(height * 0.42)));
+  // 1. Render velvety domain-warped fBm Milky Way onto a compact buffer (~300x112) then upscale smoothly
+  const nw = Math.min(300, Math.max(120, Math.round(width * 0.36)));
+  const nh = Math.min(112, Math.max(56, Math.round(height * 0.36)));
   const nebCanvas = document.createElement('canvas');
   nebCanvas.width = nw;
   nebCanvas.height = nh;
@@ -428,6 +429,8 @@ function MilkyWayCanvas() {
     let lastDrawAt = 0;
     let lastFrameAt = performance.now();
     let disposed = false;
+    let inView = typeof IntersectionObserver === 'undefined';
+    let ambientActive = isAmbientActive();
 
     const meteor: MicroMeteor = {
       active: false,
@@ -471,12 +474,12 @@ function MilkyWayCanvas() {
       canvas.height = height;
       baked = bakeMilkyWayBackdrop(width, height);
       lastDrawAt = 0;
-      if (reducedMotion) drawStaticOnly();
+      if (reducedMotion || !ambientActive) drawStaticOnly();
     };
 
     const drawFrame = (now: number) => {
       rafId = 0;
-      if (disposed || document.hidden || reducedMotion) return;
+      if (disposed || document.hidden || reducedMotion || !inView) return;
 
       if (now - lastDrawAt < FRAME_INTERVAL_MS && lastDrawAt > 0) {
         rafId = window.requestAnimationFrame(drawFrame);
@@ -565,11 +568,12 @@ function MilkyWayCanvas() {
       }
 
       ctx.globalAlpha = 1;
-      rafId = window.requestAnimationFrame(drawFrame);
+      if (ambientActive) rafId = window.requestAnimationFrame(drawFrame);
     };
 
     const startLoop = () => {
-      if (disposed || reducedMotion || document.hidden || rafId !== 0) return;
+      if (disposed || reducedMotion || document.hidden || !inView || !ambientActive || rafId !== 0)
+        return;
       lastFrameAt = performance.now();
       lastDrawAt = 0;
       rafId = window.requestAnimationFrame(drawFrame);
@@ -587,23 +591,55 @@ function MilkyWayCanvas() {
     };
 
     resize();
-    if (reducedMotion) drawStaticOnly();
-    else startLoop();
+    drawStaticOnly();
+    if (!reducedMotion) startLoop();
 
-    const observer =
+    // Ambient motion is frozen at rest: draw one static frame and stop the loop.
+    const unsubscribeAmbient = subscribeAmbient((next) => {
+      ambientActive = next;
+      if (next) {
+        startLoop();
+      } else if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    });
+
+    const resizeObserver =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
             resize();
             if (!reducedMotion) startLoop();
           })
         : null;
-    observer?.observe(canvas);
+    resizeObserver?.observe(canvas);
+
+    // Stop rendering entirely while the hero is scrolled out of view.
+    const viewObserver =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              inView = Boolean(entries[0]?.isIntersecting);
+              if (inView) {
+                startLoop();
+              } else if (rafId !== 0) {
+                window.cancelAnimationFrame(rafId);
+                rafId = 0;
+              }
+            },
+            { rootMargin: '160px' },
+          )
+        : null;
+    viewObserver?.observe(canvas);
+
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       disposed = true;
+      unsubscribeAmbient();
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
-      observer?.disconnect();
+      resizeObserver?.disconnect();
+      viewObserver?.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
@@ -706,8 +742,11 @@ export function GameShowcaseHero() {
   const [tabHidden, setTabHidden] = useState(
     () => typeof document !== 'undefined' && document.hidden,
   );
+  const [ambientActive, setAmbientActive] = useState(isAmbientActive);
 
-  const paused = hoverPaused || focusPaused || tabHidden;
+  // Auto-rotation is part of the ambient show: it stops as soon as the hub
+  // goes quiet, so an idle tab performs zero carousel work.
+  const paused = hoverPaused || focusPaused || tabHidden || !ambientActive;
   const count = games.length;
   const safeIndex = count > 0 ? slideState.currentIndex % count : 0;
   const activeGame = games[safeIndex];
@@ -726,6 +765,8 @@ export function GameShowcaseHero() {
     document.addEventListener('visibilitychange', onVisChange);
     return () => document.removeEventListener('visibilitychange', onVisChange);
   }, []);
+
+  useEffect(() => subscribeAmbient(setAmbientActive), []);
 
   const transitionTo = useCallback(
     (targetIndex: number, explicitDir?: 1 | -1) => {

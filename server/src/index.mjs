@@ -15,6 +15,7 @@ import {
   normalizeTimestamp,
   nowIso,
   uid,
+  safeJson,
   ENCRYPTED_BODY_PLACEHOLDER,
   messageAad,
   attachmentAad,
@@ -51,6 +52,7 @@ import {
   httpError,
 } from './auth.mjs';
 import { RealtimeHub } from './realtime.mjs';
+import { catchValue, UPGRADE_PRICES, BAIT_PACKS, CREATURE_PRICES } from './fishingData.mjs';
 
 const PORT = Number(process.env.PORT || 4000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -321,6 +323,86 @@ function findProfileByUsername(username) {
   return findUserByUsername(db, username);
 }
 
+// ── Fishing islands (host-run worlds, in-memory) ─────────────────────────────
+// The "common island" is always open; private islands exist while their host's
+// tab publishes heartbeats. If the host's tab goes away, every member is
+// dropped (see islandTicker below) — and the host leaving explicitly closes it.
+const COMMON_ISLAND_ID = 'orzy';
+const ISLAND_MAX = 16;
+const ISLAND_MEMBER_TTL_MS = 22_000;
+const islands = new Map(); // islandId -> Map<userId, {username, role, seenAt}>
+/** fishId claim map for contested catches: `${islandId}:${fishId}` -> {owner, at} */
+const activeFights = new Map();
+const FIGHT_CLAIM_TTL_MS = 30_000;
+
+function ensureIsland(islandId) {
+  let m = islands.get(islandId);
+  if (!m) {
+    m = new Map();
+    islands.set(islandId, m);
+  }
+  return m;
+}
+
+function pruneIsland(islandId, now = Date.now()) {
+  const m = islands.get(islandId);
+  if (!m) return;
+  for (const [uid, entry] of [...m.entries()]) {
+    if (now - entry.seenAt > ISLAND_MEMBER_TTL_MS) m.delete(uid);
+  }
+}
+
+function touchIslandMember(islandId, userId, username, role) {
+  const m = ensureIsland(islandId);
+  if (m.size >= ISLAND_MAX && !m.has(userId)) {
+    throw httpError(409, 'This island is full (16 players). Try the common island.');
+  }
+  pruneIsland(islandId);
+  m.set(userId, { username, role: role === 'host' ? 'host' : 'guest', seenAt: Date.now() });
+}
+
+/** Returns true when a tab still declares itself host for this island. */
+function islandHostPresent(islandId, exceptUserId = null) {
+  const m = islands.get(islandId);
+  if (!m) return false;
+  pruneIsland(islandId);
+  for (const [uid, entry] of m.entries()) {
+    if (uid === exceptUserId) continue;
+    if (entry.role === 'host') return true;
+  }
+  return false;
+}
+
+/** Removes a member; returns true if that member was the host. */
+function removeIslandMember(islandId, userId) {
+  const m = islands.get(islandId);
+  if (!m) return false;
+  const entry = m.get(userId);
+  if (!entry) return false;
+  m.delete(userId);
+  return entry.role === 'host';
+}
+
+function listIslands() {
+  const out = [];
+  for (const [islandId, m] of islands.entries()) {
+    pruneIsland(islandId);
+    if (islandId === COMMON_ISLAND_ID || m.size > 0) {
+      out.push({ id: islandId, count: m.size, capacity: ISLAND_MAX });
+    }
+  }
+  return out;
+}
+
+function closeIsland(islandId, reason) {
+  const m = islands.get(islandId);
+  if (!m || m.size === 0) return;
+  const members = [...m.values()].map((e) => e.username);
+  m.clear();
+  hub.publish(`island:${islandId}`, 'island-closed', { islandId, reason, members });
+}
+
+
 function escapeLike(value) {
   return String(value).replace(/[\\%_]/g, '\\$&');
 }
@@ -373,6 +455,13 @@ function canSubscribeTopic(topic, user) {
   }
 
   if (topic.startsWith('echo-coop:') || topic.startsWith('echo-duel:')) {
+    const roomId = topic.slice(topic.indexOf(':') + 1);
+    return SAFE_ROOM_ID_RE.test(roomId);
+  }
+
+  // Fishing islands are public worlds for signed-in players (guests use the
+  // local realtime fallback in the client).
+  if (topic.startsWith('island:') || topic.startsWith('voice-island:')) {
     const roomId = topic.slice(topic.indexOf(':') + 1);
     return SAFE_ROOM_ID_RE.test(roomId);
   }
@@ -440,7 +529,9 @@ function canPublishTopic(topic, user) {
     topic.startsWith('echo-coop:') ||
     topic.startsWith('echo-duel:') ||
     topic.startsWith('match-p2p:') ||
-    topic.startsWith('match-live:')
+    topic.startsWith('match-live:') ||
+    topic.startsWith('island:') ||
+    topic.startsWith('voice-island:')
   ) {
     const roomId = topic.slice(topic.indexOf(':') + 1);
     if (!SAFE_ROOM_ID_RE.test(roomId)) {
@@ -1193,6 +1284,201 @@ async function handleChat(req, res, pathname, method, url) {
     }
 
     throw httpError(404, 'Unknown friends endpoint.');
+  }
+
+  // ── Fishing Island: server profile + islands ─────────────────────────────
+  if (pathname.startsWith('/api/fishing')) {
+    const user = requireUser(req);
+    const myId = String(user.id || '');
+
+    const profileOf = (userId) => {
+      let row = db.prepare('SELECT * FROM fishing_profiles WHERE user_id = ?').get(userId);
+      if (!row) {
+        db.prepare(
+          `INSERT OR IGNORE INTO fishing_profiles (user_id, updated_at) VALUES (?, ?)`,
+        ).run(userId, nowIso());
+        row = db.prepare('SELECT * FROM fishing_profiles WHERE user_id = ?').get(userId);
+      }
+      return row;
+    };
+
+    const profilePayload = (userId) => {
+      const row = profileOf(userId);
+      return {
+        coins: row.coins,
+        inventory: {
+          rodTier: row.rod_tier,
+          lineTier: row.line_tier,
+          hookTier: row.hook_tier,
+          baitId: row.bait_id,
+          baitStock: row.bait_stock,
+        },
+        dex: safeJson(row.dex_json, []),
+        showcase: safeJson(row.showcase_json, []),
+        appearance: safeJson(row.appearance_json, {}),
+      };
+    };
+
+    // Islands are hosted by a live tab: membership = who has published a
+    // recent heartbeat for that island. Host leave -> everyone is dropped.
+    if (pathname === '/api/fishing/islands') {
+      if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+      sendJson(res, 200, { commonId: COMMON_ISLAND_ID, capacity: ISLAND_MAX, islands: listIslands() });
+      return true;
+    }
+
+    if (pathname === '/api/fishing/heartbeat') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      const body = await readJson(req);
+      const islandId = String(body.islandId || '').trim();
+      if (!SAFE_ROOM_ID_RE.test(islandId)) throw httpError(400, 'Invalid island id.');
+      const role = body.role === 'host' ? 'host' : 'guest';
+      touchIslandMember(islandId, myId, user.username, role);
+      sendJson(res, 200, { islandId });
+      return true;
+    }
+
+    if (pathname === '/api/fishing/leave') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      const body = await readJson(req);
+      const islandId = String(body.islandId || '').trim();
+      if (!SAFE_ROOM_ID_RE.test(islandId)) throw httpError(400, 'Invalid island id.');
+      const wasHost = removeIslandMember(islandId, myId);
+      if (wasHost) closeIsland(islandId, 'The host left the island.');
+      sendJson(res, 200, { ok: true, closed: wasHost });
+      return true;
+    }
+
+    if (pathname === '/api/fishing/profile') {
+      if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+      sendJson(res, 200, profilePayload(myId));
+      return true;
+    }
+
+    if (pathname === '/api/fishing/sell') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      enforceRateLimit(`fish-sell:${myId}`, 60, 60 * 1000, 'Selling too quickly. Slow down.');
+      const body = await readJson(req);
+      const items = Array.isArray(body.catches) ? body.catches.slice(0, 60) : [];
+      let total = 0;
+      let accepted = 0;
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const id = typeof item.creatureId === 'string' ? item.creatureId : '';
+        if (!CREATURE_PRICES[id]) continue;
+        total += catchValue(id, item.weightKg);
+        accepted += 1;
+      }
+      if (accepted === 0) throw httpError(400, 'No valid catches to sell.');
+      const row = profileOf(myId);
+      db.prepare(
+        `UPDATE fishing_profiles SET coins = coins + ?, updated_at = ? WHERE user_id = ?`,
+      ).run(total, nowIso(), myId);
+      logAccess({ user, eventType: 'fishing_sell', req, metadata: { accepted, total } });
+      sendJson(res, 200, { ...profilePayload(myId), earned: total, sold: accepted });
+      return true;
+    }
+
+    if (pathname === '/api/fishing/buy') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      enforceRateLimit(`fish-buy:${myId}`, 60, 60 * 1000, 'Buying too quickly. Slow down.');
+      const body = await readJson(req);
+      const item = typeof body.item === 'string' ? body.item : '';
+      const row = profileOf(myId);
+
+      const apply = (cost, mutate) => {
+        if (row.coins < cost) throw httpError(402, `Not enough coins (need ${cost}).`);
+        db.prepare(
+          `UPDATE fishing_profiles SET coins = coins - ?, updated_at = ? WHERE user_id = ?`,
+        ).run(cost, nowIso(), myId);
+        mutate(row);
+        logAccess({ user, eventType: 'fishing_buy', req, metadata: { item, cost } });
+        sendJson(res, 200, profilePayload(myId));
+      };
+
+      if (item === 'bait') {
+        const baitId = typeof body.baitId === 'string' ? body.baitId : '';
+        const pack = BAIT_PACKS[baitId];
+        if (!pack) throw httpError(400, 'Unknown bait pack.');
+        apply(pack.price, (r) => {
+          db.prepare(
+            `UPDATE fishing_profiles SET bait_id = ?, bait_stock = bait_stock + ? WHERE user_id = ?`,
+          ).run(baitId, pack.casts, myId);
+          void r;
+        });
+        return true;
+      }
+
+      if (item === 'rod' || item === 'line' || item === 'hook') {
+        const col = `${item}_tier`;
+        const current = row[col];
+        if (current >= 4) throw httpError(409, 'Already at max tier.');
+        const price = UPGRADE_PRICES[current + 1];
+        if (!Number.isFinite(price)) throw httpError(400, 'Unknown tier.');
+        apply(price, () => {
+          db.prepare(
+            `UPDATE fishing_profiles SET ${col} = ? WHERE user_id = ?`,
+          ).run(current + 1, myId);
+        });
+        return true;
+      }
+
+      throw httpError(400, 'Unknown item.');
+    }
+
+    if (pathname === '/api/fishing/appearance') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      const body = await readJson(req);
+      const app = body.appearance && typeof body.appearance === 'object' ? body.appearance : {};
+      const clean = {};
+      for (const key of ['skin', 'hair', 'hairColor', 'shirt', 'pants', 'hat']) {
+        const v = Number(app[key]);
+        if (Number.isFinite(v) && v >= 0 && v < 100) clean[key] = Math.round(v);
+      }
+      db.prepare(
+        `UPDATE fishing_profiles SET appearance_json = ?, updated_at = ? WHERE user_id = ?`,
+      ).run(JSON.stringify(clean), nowIso(), myId);
+      sendJson(res, 200, profilePayload(myId));
+      return true;
+    }
+
+    // Showcase = relic ids the player keeps on the island shelf (max 6).
+    if (pathname === '/api/fishing/showcase') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      const body = await readJson(req);
+      const raw = Array.isArray(body.showcase) ? body.showcase : [];
+      const clean = [];
+      for (const id of raw) {
+        if (typeof id === 'string' && CREATURE_PRICES[id] && !clean.includes(id)) clean.push(id);
+        if (clean.length >= 6) break;
+      }
+      db.prepare(
+        `UPDATE fishing_profiles SET showcase_json = ?, updated_at = ? WHERE user_id = ?`,
+      ).run(JSON.stringify(clean), nowIso(), myId);
+      sendJson(res, 200, profilePayload(myId));
+      return true;
+    }
+
+    // Catch log: append newly caught species to the server fishdex (validated).
+    if (pathname === '/api/fishing/catch-log') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      enforceRateLimit(`fish-catch:${myId}`, 120, 60 * 1000, 'Catching too quickly. Slow down.');
+      const body = await readJson(req);
+      const id = typeof body.creatureId === 'string' ? body.creatureId : '';
+      if (!CREATURE_PRICES[id]) throw httpError(400, 'Unknown creature.');
+      const row = profileOf(myId);
+      const dex = safeJson(row.dex_json, []);
+      if (!dex.includes(id)) {
+        dex.push(id);
+        db.prepare(
+          `UPDATE fishing_profiles SET dex_json = ?, updated_at = ? WHERE user_id = ?`,
+        ).run(JSON.stringify(dex.slice(-200)), nowIso(), myId);
+      }
+      sendJson(res, 200, profilePayload(myId));
+      return true;
+    }
+
+    throw httpError(404, 'Unknown fishing endpoint.');
   }
 
   if (pathname === '/api/chat/attachments/init') {
@@ -2135,6 +2421,28 @@ async function handleRealtimePublish(req, res, pathname, method) {
   if (!check.allowed) {
     throw httpError(check.status || 403, check.message || 'Forbidden realtime topic.');
   }
+
+  // Fishing: when several anglers hook the same fish, the server decides who
+  // keeps it — first claim wins, everyone else just sees "this spot is busy".
+  if (topic.startsWith('island:') && eventName === 'fight-start') {
+    const islandId = topic.slice('island:'.length);
+    const fishId = String(body.payload?.fishId ?? '');
+    if (!fishId || fishId.length > 80) throw httpError(400, 'fight-start requires a fishId.');
+    const claimer = user ? String(user.id) : `ip:${ip}`;
+    const key = `${islandId}:${fishId}`;
+    const now = Date.now();
+    const existing = activeFights.get(key);
+    if (existing && now - existing.at < FIGHT_CLAIM_TTL_MS) {
+      hub.publish(topic, 'fight-result', { fishId, winner: existing.owner, accepted: existing.owner === claimer });
+      sendJson(res, 202, { ok: true, accepted: existing.owner === claimer });
+      return true;
+    }
+    activeFights.set(key, { owner: claimer, at: now });
+    hub.publish(topic, 'fight-result', { fishId, winner: claimer, accepted: true });
+    sendJson(res, 202, { ok: true, accepted: true });
+    return true;
+  }
+
   hub.publish(topic, eventName, body.payload ?? null);
   sendJson(res, 202, { ok: true });
   return true;
@@ -2162,11 +2470,37 @@ const maintenanceTimer = setInterval(() => {
     pruneExpiredSessions(db);
     cleanupPendingUploads();
     cleanupRateLimits();
+    // Host-run fishing islands collapse when the host's tab stops heartbeating.
+    for (const islandId of [...islands.keys()]) {
+      if (islandId === COMMON_ISLAND_ID) continue;
+      pruneIsland(islandId);
+      if (!islandHostPresent(islandId)) {
+        closeIsland(islandId, 'The host left the island.');
+      }
+    }
   } catch {
     // Periodic maintenance errors must not crash the server.
   }
 }, 15 * 60 * 1000);
 maintenanceTimer.unref?.();
+
+// Faster sweep for host islands so members are kicked within ~25s of a closed tab.
+const islandTicker = setInterval(() => {
+  try {
+    for (const islandId of [...islands.keys()]) {
+      if (islandId === COMMON_ISLAND_ID) continue;
+      pruneIsland(islandId);
+      if (!islandHostPresent(islandId)) closeIsland(islandId, 'The host left the island.');
+    }
+    const cutoff = Date.now() - FIGHT_CLAIM_TTL_MS;
+    for (const [key, entry] of [...activeFights.entries()]) {
+      if (entry.at < cutoff) activeFights.delete(key);
+    }
+  } catch {
+    // ignore
+  }
+}, 10 * 1000);
+islandTicker.unref?.();
 
 const server = createServer(async (req, res) => {
   try {

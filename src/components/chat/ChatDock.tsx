@@ -19,6 +19,7 @@ import { FriendAction, GroupFriendAction } from '@/components/chat/FriendAction'
 import { friendStatusOf, type FriendBundle, type FriendStatus } from '@/lib/friends';
 import { getGameById } from '@/games/registry';
 import { playSfx } from '@/lib/audioAssets';
+import { isAmbientActive, subscribeAmbient } from '@/lib/ambientMotion';
 import {
   CHAT_ATTACHMENT_MAX_BYTES,
   REPORT_REASON_OPTIONS,
@@ -387,7 +388,7 @@ const MOON_BEAM_SPECS: ReadonlyArray<{
 
 const MOON_BEAM_REVEAL_ORDER = [6, 3, 9, 1, 11, 5, 8, 2, 10, 4, 7, 0, 12] as const;
 const MOON_FADE_CLEANUP_MS = 1280;
-const MOON_FRAME_INTERVAL_MS = 33; // ~30fps: silky for slow 5.4s-9.6s breathing light with low CPU/GPU
+const MOON_FRAME_INTERVAL_MS = 50; // ~20fps is plenty for slow breathing beams and much cheaper to blend
 
 let cachedMoonBeamSprites: { pale: HTMLCanvasElement; warm: HTMLCanvasElement } | null = null;
 
@@ -528,12 +529,13 @@ function MoonRaysBackdrop({
     let rafId = 0;
     let lastDrawAt = 0;
     let disposed = false;
+    let ambientActive = isAmbientActive();
 
     const resize = () => {
       vw = Math.max(1, window.innerWidth);
       vh = Math.max(1, window.innerHeight);
-      // Soft backing buffer capped at 960px longest side (~2 MB VRAM even on 4K Retina!).
-      scale = Math.min(0.75, Math.max(0.35, 960 / Math.max(vw, vh, 1)));
+      // Soft backing buffer capped at 760px longest side (~1.2 MB VRAM even on 4K Retina!).
+      scale = Math.min(0.75, Math.max(0.35, 760 / Math.max(vw, vh, 1)));
       const targetW = Math.max(1, Math.round(vw * scale));
       const targetH = Math.max(1, Math.round(vh * scale));
       if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -635,7 +637,8 @@ function MoonRaysBackdrop({
 
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
-      rafId = window.requestAnimationFrame(drawFrame);
+      // At rest we keep the last painted frame and stop requesting frames.
+      if (ambientActive) rafId = window.requestAnimationFrame(drawFrame);
     };
 
     const wakeLoop = () => {
@@ -644,6 +647,18 @@ function MoonRaysBackdrop({
       rafId = window.requestAnimationFrame(drawFrame);
     };
     wakeLoopRef.current = wakeLoop;
+
+    // One static frame renders on demand; continuous pulsing only while the
+    // ambient governor is active.
+    const unsubscribeAmbient = subscribeAmbient((next) => {
+      ambientActive = next;
+      if (next) {
+        if (layersRef.current.length > 0) wakeLoop();
+      } else if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    });
 
     const onVisibility = () => {
       if (document.hidden) {
@@ -669,6 +684,7 @@ function MoonRaysBackdrop({
     return () => {
       disposed = true;
       wakeLoopRef.current = null;
+      unsubscribeAmbient();
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onVisibility);

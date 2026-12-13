@@ -856,7 +856,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (!me || !isOnlineEnabled) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
-    }, 10_000);
+    }, 20_000);
     return () => window.clearInterval(timer);
   }, [me, refresh]);
 

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { GAMES, getGameById } from '@/games/registry';
+import { getGameById } from '@/games/registry';
 import { getAuthUsername, getProfile, signOutUser, subscribeAuth, subscribeProfile } from '@/lib/auth';
-import { getPresenceSnapshot, subscribePresence } from '@/lib/presence';
+import { isFreezeMode, setFreezeMode, subscribeFreezeMode } from '@/lib/ambientMotion';
 import { createGameStorage } from '@/lib/storage';
 import { AuthModal } from '@/components/AuthModal';
 import { GameSettingsMenu } from '@/components/GameSettingsMenu';
@@ -27,7 +27,6 @@ function parseGameSlug(pathname: string): string | undefined {
 }
 
 export function Header() {
-  const playableCount = GAMES.filter((g) => (g.status ?? 'playable') !== 'coming-soon').length;
   const location = useLocation();
   const navigate = useNavigate();
   const inGame = location.pathname.startsWith('/play/');
@@ -42,16 +41,13 @@ export function Header() {
   const [controlsOpen, setControlsOpen] = useState<boolean>(() => defaultControlsVisible());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [gameMenuOpen, setGameMenuOpen] = useState(false);
-  const [onlineCount, setOnlineCount] = useState<number>(() => getPresenceSnapshot().totalOnline);
+  const [freezeMode, setFreezeModeState] = useState<boolean>(() => isFreezeMode());
 
   useEffect(() => subscribeAuth(setUser), []);
   useEffect(() => {
     if (location.pathname !== '/settings') prevPathRef.current = location.pathname;
   }, [location.pathname]);
-  useEffect(
-    () => subscribePresence((snap) => setOnlineCount(snap.totalOnline)),
-    [],
-  );
+  useEffect(() => subscribeFreezeMode(setFreezeModeState), []);
   useEffect(
     () =>
       subscribeProfile((profile) => {
@@ -169,6 +165,16 @@ export function Header() {
           </div>
 
           <div className="header-meta">
+            {isAdmin && (
+              <NavLink
+                to="/admin"
+                className={({ isActive }) => `btn btn-ghost header-settings-btn ${isActive ? 'header-settings-active' : ''}`}
+                aria-label="Admin"
+                draggable={false}
+              >
+                🛡 Admin
+              </NavLink>
+            )}
             <NavLink
               to="/settings"
               className={({ isActive }) => `btn btn-ghost header-settings-btn ${isActive ? 'header-settings-active' : ''}`}
@@ -184,29 +190,22 @@ export function Header() {
             >
               ⚙ Settings
             </NavLink>
-            {isAdmin && (
-              <NavLink
-                to="/admin"
-                className={({ isActive }) => `btn btn-ghost header-settings-btn ${isActive ? 'header-settings-active' : ''}`}
-                aria-label="Admin"
-                draggable={false}
-              >
-                🛡 Admin
-              </NavLink>
-            )}
             <button
               type="button"
-              className="header-online-pill"
-              title="See active players & open chat recommendations"
-              onClick={() => window.dispatchEvent(new Event('orz:open-active-chat'))}
+              className={`btn btn-ghost header-freeze-btn ${freezeMode ? 'header-freeze-active' : ''}`}
+              aria-pressed={freezeMode}
+              aria-label={
+                freezeMode ? 'Turn off CPU & RAM saver mode' : 'Turn on CPU & RAM saver mode'
+              }
+              title={
+                freezeMode
+                  ? 'CPU & RAM saver: ON — all ambient animation is frozen'
+                  : 'CPU & RAM saver: OFF — ambient animation runs only while you interact'
+              }
+              onClick={() => setFreezeMode(!freezeMode)}
             >
-              <span className="header-online-dot" aria-hidden="true" />
-              <span>{onlineCount} Online</span>
+              <span aria-hidden="true">❄️</span>
             </button>
-            <span className="header-pill">
-              <span className="header-dot" aria-hidden="true" />
-              {playableCount} {playableCount === 1 ? 'Game' : 'Games'} Ready
-            </span>
             {user ? (
               <>
                 <Link

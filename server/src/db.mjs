@@ -202,6 +202,20 @@ export function openDatabase(path) {
     CREATE INDEX IF NOT EXISTS friendships_addressee_idx
       ON friendships (addressee_id, status);
 
+    CREATE TABLE IF NOT EXISTS fishing_profiles (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      coins INTEGER NOT NULL DEFAULT 0,
+      rod_tier INTEGER NOT NULL DEFAULT 0 CHECK (rod_tier BETWEEN 0 AND 4),
+      line_tier INTEGER NOT NULL DEFAULT 0 CHECK (line_tier BETWEEN 0 AND 4),
+      hook_tier INTEGER NOT NULL DEFAULT 0 CHECK (hook_tier BETWEEN 0 AND 4),
+      bait_id TEXT NOT NULL DEFAULT 'lure',
+      bait_stock INTEGER NOT NULL DEFAULT 0,
+      appearance_json TEXT NOT NULL DEFAULT '{}',
+      dex_json TEXT NOT NULL DEFAULT '[]',
+      showcase_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS data_requests (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,

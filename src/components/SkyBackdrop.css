@@ -13,10 +13,11 @@
     linear-gradient(180deg, #030612 0%, #070d24 44%, #0c1738 82%, #11214a 100%);
 }
 
+/* Nebula gradients already fade to transparent, so no runtime blur pass (and
+   no extra full-size raster texture) is needed. */
 .sky-nebula {
   position: absolute;
   border-radius: 50%;
-  filter: blur(72px);
 }
 
 .sky-nebula-top {
@@ -43,9 +44,6 @@
 .sky-ambient-star {
   position: absolute;
   border-radius: 50%;
-  animation-name: sky-star-twinkle;
-  animation-timing-function: ease-in-out;
-  animation-iteration-count: infinite;
 }
 
 .sky-ambient-star-white {
@@ -157,18 +155,6 @@
     0 0 18px 4px rgba(125, 211, 252, 0.85);
 }
 
-@keyframes sky-star-twinkle {
-  0%,
-  100% {
-    opacity: 0.22;
-    transform: scale(0.8);
-  }
-  50% {
-    opacity: 0.96;
-    transform: scale(1.2);
-  }
-}
-
 @keyframes sky-sparkle-twinkle {
   0%,
   100% {
@@ -200,7 +186,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sky-ambient-star,
   .sky-ambient-sparkle {
     animation: none;
   }

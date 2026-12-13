@@ -38,7 +38,7 @@ export interface PresenceSelfPayload {
 
 const presenceStorage = createGameStorage('presence');
 const LOCAL_TABS_KEY = 'active-tabs';
-const LOCAL_HEARTBEAT_MS = 5000;
+const LOCAL_HEARTBEAT_MS = 10_000;
 const LOCAL_STALE_MS = 16_000;
 const MAX_PRESENCE_AVATAR_LEN = 320;
 
@@ -109,6 +109,21 @@ let currentSelf: OnlineUserEntry = {
 let snapshot: PresenceSnapshot = { totalOnline: 1, onlineUsers: [] };
 const listeners = new Set<(next: PresenceSnapshot) => void>();
 
+/**
+ * Skip React re-renders when a presence heartbeat returns identical data.
+ * `updatedAt` is deliberately excluded: it changes on every heartbeat even
+ * though nothing the UI shows has changed.
+ */
+function presenceSignature(next: PresenceSnapshot): string {
+  let sig = `${next.totalOnline}#`;
+  for (const user of next.onlineUsers) {
+    sig += `${user.tabId}|${user.username}|${user.displayName}|${user.userId}|${user.avatar}|${user.route}|${user.activity};`;
+  }
+  return sig;
+}
+
+let lastSignature = '';
+
 let started = false;
 let realtimeUnsubscribe: (() => void) | null = null;
 let backendHeartbeatTimer: number | null = null;
@@ -117,6 +132,9 @@ let heartbeatTimer: number | null = null;
 let unloadBound = false;
 
 function emitSnapshot(next: PresenceSnapshot): void {
+  const signature = presenceSignature(next);
+  if (signature === lastSignature) return;
+  lastSignature = signature;
   snapshot = next;
   for (const listener of listeners) listener(next);
 }

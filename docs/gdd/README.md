@@ -16,6 +16,7 @@
 | 3 | **Neon Snake** | `snake` | `src/games/snake/` | [neon-snake-redesign.md](./neon-snake-redesign.md) | Độ khó & Map Classic, Bonus Orb, 1v1 Dual-Arena Sabotage & Shared Arena (Online + Local) |
 | 4 | **Battleship** | `battleship` | `src/games/battleship/` | [battleship-redesign.md](./battleship-redesign.md) | Flow `Ready → Setup → OK → Turn Battle`, AI 3 cấp xác suất, **Chế độ Tự Chọn Dạng Thuyền (8-hướng)** |
 | 5 | **Othello** | `othelo` | `src/games/othelo/` | [othello-redesign.md](./othello-redesign.md) | Chuẩn luật WOF (Pass đúng luật), AI 4 cấp Minimax/Alpha-Beta, Handicap, 1v1 Online/Local & Flip Animation |
+| 6 | **FISHING ISLAND** (đang thiết kế) | `fishing-island` | `src/games/fishing-island/` | [fishing-island-gdd.md](./fishing-island-gdd.md) | **Game 3D đầu tiên:** đảo chung 16 người + đảo riêng theo mã, câu cá gacha theo chất lượng cần/dây/móc/mồi (mồi giả mặc định vĩnh viễn), bán cá/cua/cổ vật đổi Xu, chat bong bóng trên đầu + **spatial voice theo khoảng cách**, tùy chọn nhân vật |
 
 ---
 

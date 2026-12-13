@@ -29,7 +29,6 @@
   display: flex;
   align-items: flex-end;
   width: max-content;
-  will-change: transform;
   animation: zodiac-scroll-ltr 88s linear infinite;
 }
 
@@ -59,8 +58,10 @@
   overflow: visible;
 }
 
+/* Star glow is baked in: animating each of ~200 circles forced constant
+   compositing. The track slide alone keeps the marquee alive cheaply. */
 .zodiac-star-node {
-  animation: zodiac-star-twinkle 3.6s ease-in-out infinite;
+  opacity: 0.92;
 }
 
 .zodiac-name {
@@ -95,7 +96,6 @@
     opacity: 1;
   }
 }
-
 @media (max-width: 640px) {
   .zodiac-track-group {
     gap: 20px;
@@ -123,9 +123,5 @@
   .zodiac-track {
     animation: none;
     transform: translateX(0);
-  }
-
-  .zodiac-star-node {
-    animation: none;
   }
 }

@@ -6,8 +6,9 @@
   padding: 20px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
-  background: linear-gradient(180deg, rgba(14, 24, 54, 0.92), rgba(8, 15, 36, 0.96));
-  backdrop-filter: blur(10px);
+  /* Near-opaque already: skipping backdrop-filter avoids re-blurring the whole
+     card every time the animated sky behind it repaints. */
+  background: linear-gradient(180deg, rgba(14, 24, 54, 0.96), rgba(8, 15, 36, 0.98));
   box-shadow:
     var(--shadow-card),
     inset 0 1px 0 rgba(226, 238, 255, 0.08);

@@ -326,13 +326,7 @@ function ConstellationGraphic({ constellation }: { constellation: ZodiacConstell
 
       {/* Luminous blue-white star-dots: soft cyan-blue halo + ice-blue ring + pure white core */}
       {coords.map((pt, idx) => (
-        <g
-          key={idx}
-          className="zodiac-star-node"
-          style={{
-            animationDelay: `${((idx * 0.7 + constellation.name.length * 0.3) % 4).toFixed(2)}s`,
-          }}
-        >
+        <g key={idx} className="zodiac-star-node">
           <circle cx={pt.cx} cy={pt.cy} r={pt.r * 4.2} fill="url(#orz-constellation-star-glow)" />
           <circle cx={pt.cx} cy={pt.cy} r={pt.r} fill="#bae6fd" fillOpacity="0.95" />
           <circle cx={pt.cx} cy={pt.cy} r={pt.r * 0.6} fill="#ffffff" />

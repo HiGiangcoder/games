@@ -1,19 +1,27 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
 import { Header } from '@/components/Header';
 import { SkyBackdrop } from '@/components/SkyBackdrop';
-import { ChatDock } from '@/components/chat/ChatDock';
-import { ChatProvider } from '@/components/chat/ChatProvider';
 import { GamePage } from '@/pages/GamePage';
 import { HomePage } from '@/pages/HomePage';
-import { SettingsPage } from '@/pages/SettingsPage';
-import { PrivacyPage } from '@/pages/PrivacyPage';
-import { AdminPage } from '@/pages/AdminPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
+import { initAmbientMotion } from '@/lib/ambientMotion';
 import { startMusic } from '@/lib/audioAssets';
 import { getCurrentUserId, getProfile, initAuth, resolveUserId, subscribeProfile } from '@/lib/auth';
 import { getGameById } from '@/games/registry';
 import { startPresence, stopPresence, updatePresence } from '@/lib/presence';
+
+/** Chat is its own chunk: the hub renders without waiting for its large bundle. */
+const ChatRoot = lazy(() => import('@/components/chat/ChatRoot'));
+
+/** Secondary pages are route-split so they never weigh down first paint. */
+const SettingsPage = lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
+const PrivacyPage = lazy(() =>
+  import('@/pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })),
+);
+const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })));
 
 function describeActivity(pathname: string): string {
   if (pathname.startsWith('/play/')) {
@@ -33,6 +41,10 @@ function describeActivity(pathname: string): string {
 
 function AppShell() {
   const location = useLocation();
+
+  // Keep the decorative sky completely idle until the visitor actually
+  // interacts, then let it run for a short grace period.
+  useEffect(() => initAmbientMotion(), []);
 
   // Music context is driven by GamePage (hub vs per-game playlist); the only
   // shell-level job left is unlocking playback on the first user gesture.
@@ -101,15 +113,25 @@ function AppShell() {
     <>
       <SkyBackdrop />
       <Header />
-      <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/play/:gameId" element={<GamePage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="/privacy" element={<PrivacyPage />} />
-        <Route path="/admin" element={<AdminPage />} />
-        <Route path="*" element={<NotFoundPage />} />
-      </Routes>
-      <ChatDock />
+      <Suspense
+        fallback={
+          <div className="container" style={{ padding: '48px 0', color: 'var(--text-secondary)' }}>
+            Loading…
+          </div>
+        }
+      >
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/play/:gameId" element={<GamePage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/privacy" element={<PrivacyPage />} />
+          <Route path="/admin" element={<AdminPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </Suspense>
+      <Suspense fallback={null}>
+        <ChatRoot />
+      </Suspense>
       {location.pathname === '/' && (
         <footer className="site-footer">
           <div className="container site-footer-inner">
@@ -132,9 +154,7 @@ function AppShell() {
 export function App() {
   return (
     <BrowserRouter>
-      <ChatProvider>
-        <AppShell />
-      </ChatProvider>
+      <AppShell />
     </BrowserRouter>
   );
 }
