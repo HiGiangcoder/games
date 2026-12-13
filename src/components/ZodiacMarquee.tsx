@@ -15,7 +15,7 @@ interface ZodiacConstellation {
 
 /**
  * All 12 Zodiac star constellations rendered as glowing star-dots + golden
- * connecting lines (inspired by Constellation Canvas in example/static/app.js).
+ * connecting lines.
  * Coordinates are normalized within [0..1] inside each constellation box.
  */
 const ZODIAC_CONSTELLATIONS: ZodiacConstellation[] = [

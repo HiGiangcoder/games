@@ -101,7 +101,7 @@ MOBILE (<= 860px)
 
 ## 4. Kiến trúc Chế độ 1v1 & Đồng bộ Realtime chung
 
-Cả 3 game dùng chung hạ tầng multiplayer sẵn có tại `src/lib/multiplayer.ts`, `src/components/InvitePanel.tsx`, và bảng `public.matches` trong `supabase/schema.sql` (kèm fallback localStorage khi chạy offline không có Supabase).
+Cả 3 game dùng chung hạ tầng multiplayer sẵn có tại `src/lib/multiplayer.ts`, `src/components/InvitePanel.tsx`, và bảng `matches` trong `server/src/db.mjs` (kèm fallback localStorage khi chạy offline).
 
 ### 4.1. Luồng vòng đời trận đấu 1v1 chuẩn (Shared Match State Machine)
 
@@ -140,7 +140,7 @@ Bên cạnh **1v1 Online**, người chơi có thể chọn nhanh **1v1 Local** 
 
 ## 5. Hệ thống Chat 1-1 Toàn Cục (Direct Message System)
 
-> **Mã nguồn nền tảng:** `src/lib/chat.ts`, `src/components/chat/ChatProvider.tsx`, `src/components/chat/ChatDock.tsx`, `src/components/chat/ChatTrigger.tsx`, bảng `public.chat_messages` trong `supabase/schema.sql`.
+> **Mã nguồn nền tảng:** `src/lib/chat.ts`, `src/components/chat/ChatProvider.tsx`, `src/components/chat/ChatDock.tsx`, `src/components/chat/ChatTrigger.tsx`, bảng `chat_messages` trong `server/src/db.mjs`.
 
 Chat 1-1 hoạt động xuyên suốt mọi trang (từ trang chủ Hub cho tới khi đang ở trong phòng chơi Snake, Battleship, Othello), thiết kế theo phong cách **tối giản, nổi gọn ở cạnh phải** để không che khuất bàn cờ.
 

@@ -357,7 +357,7 @@ interface BattleshipMatchState {
 ```
 
 ### 7.2. Cơ chế Bảo mật Vị trí Tàu (Anti-Peek Fog of War)
-Vì `matches.state` mặc định đọc được bởi cả 2 client trong `supabase/schema.sql`, tài liệu thiết kế 2 tầng triển khai rõ ràng:
+Vì `matches.state` mặc định đọc được bởi cả 2 client (lưu tại cột `state_json` trong `server/src/db.mjs`), tài liệu thiết kế 2 tầng triển khai rõ ràng:
 - **Tầng 1 (Tương thích ngay lập tức với schema hiện tại + không cần sửa DB):**
   - Ở pha `setup` và `battle`, tọa độ tàu đầy đủ chỉ lưu ở biến state/storage riêng của chủ nhân (`host`/`guest`) hoặc mã hóa kèm salt riêng + gửi **Commit Hash `SHA-256(fleetJson + salt)`** lên `matches.state`.
   - Khi P1 bắn ô `(x, y)`, P1 ghi `pendingShot: { x, y, seq }` lên `matches.state` (hoặc broadcast); client của P2 nhận sự kiện và tự động trả lời `{ result: 'miss' | 'hit' | 'sunk', sunkShip? }`.
