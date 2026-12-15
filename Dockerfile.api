@@ -1,10 +1,15 @@
 FROM node:22-alpine
 
 # LaTeX compilation for the Cloud workspace (pdflatex + xelatex).
+# Alpine ships TeX Live as "collections" (no hyphen in the names), so the
+# packages are texlive-latexrecommended / texlive-xetex (NOT
+# texlive-latex-recommended). fontconfig + DejaVu give xelatex/fontspec a
+# Vietnamese-capable system font.
 RUN apk add --no-cache \
-      texlive-latex-recommended \
-      texlive-fonts-recommended \
+      texlive-latexrecommended \
       texlive-xetex \
+      fontconfig \
+      font-dejavu \
   && rm -rf /var/cache/apk/*
 
 WORKDIR /app
