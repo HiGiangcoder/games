@@ -236,6 +236,8 @@ function errorMessage(err: unknown): string {
 const TEX_SCAFFOLD = `\\documentclass{article}
 \\begin{document}
 
+Hello NTG! Start writing your LaTeX document here.
+
 \\end{document}
 `;
 const MD_SCAFFOLD = '# Title\n\nStart writing here.\n';

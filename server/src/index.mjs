@@ -2289,7 +2289,9 @@ async function runCloudLatex(file, engine) {
       engine,
       error: result.timedOut
         ? 'Compilation timed out after 60 seconds.'
-        : 'LaTeX compilation failed.',
+        : result.code === 0
+          ? 'Tài liệu không tạo ra trang PDF nào (nội dung đang trống). Thêm nội dung giữa \\begin{document} và \\end{document} rồi compile lại.'
+          : 'LaTeX compilation failed.',
       log: trimmed || 'No compiler log was produced.',
     };
   } finally {
