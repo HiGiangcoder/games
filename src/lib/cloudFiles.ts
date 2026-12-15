@@ -1,4 +1,4 @@
-import { backendFetch, backendFetchOrNull } from '@/lib/backend';
+import { backendFetch, backendFetchOrNull, backendUrl } from '@/lib/backend';
 
 export type CloudFileKind = 'tex' | 'md' | 'image' | 'other';
 export type CloudFileSource = 'latex' | 'markdown' | 'upload';
@@ -206,6 +206,38 @@ export async function compileCloudFile(id: string, engine: LatexEngine): Promise
     method: 'POST',
     body: JSON.stringify({ engine }),
   });
+}
+
+/**
+ * Fetch the compiled PDF through the authenticated fetch path and return
+ * an object URL for use in an <iframe src>. The raw /pdf endpoint sends
+ * `X-Frame-Options: DENY` (and nginx adds its own `SAMEORIGIN` header on
+ * proxied replies), so letting an iframe navigate straight to it would
+ * be blocked by the browser. A blob URL created by this origin is never
+ * frame-blocked.
+ */
+export async function fetchCloudPdfObjectUrl(
+  id: string,
+  engine: LatexEngine,
+  version: string | number,
+): Promise<string> {
+  const params = new URLSearchParams({ engine, v: String(version) });
+  const response = await fetch(
+    backendUrl(`/api/cloud/files/${encodeURIComponent(id)}/pdf?${params.toString()}`),
+    { credentials: 'same-origin' },
+  );
+  if (!response.ok) {
+    let message = `Không tải được PDF (${response.status}).`;
+    try {
+      const parsed = (await response.json()) as { error?: string };
+      if (parsed?.error) message = parsed.error;
+    } catch {
+      // Keep the generic message.
+    }
+    throw new Error(message);
+  }
+  const blob = await response.blob();
+  return URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
 }
 
 /** URL of the compiled PDF, cache-busted by the file's updatedAt stamp. */

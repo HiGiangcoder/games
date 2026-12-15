@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -26,7 +27,7 @@ import {
   uploadCloudFile,
   cloudRawUrl,
   compileCloudFile,
-  cloudPdfUrl,
+  fetchCloudPdfObjectUrl,
   type LatexEngine,
   type LatexCompileResult,
   type CloudFileDoc,
@@ -233,6 +234,24 @@ function errorMessage(err: unknown): string {
   return 'Something went wrong.';
 }
 
+/** Append `-2`, `-3`, … until the name is free inside the folder. */
+function nextAvailableName(base: string, ext: string, taken: string[]): string {
+  const lower = new Set(taken.map((name) => name.toLowerCase()));
+  let candidate = `${base}${ext}`;
+  let index = 2;
+  while (lower.has(candidate.toLowerCase())) {
+    candidate = `${base}-${index}${ext}`;
+    index += 1;
+  }
+  return candidate;
+}
+
+function splitFileName(name: string): { base: string; ext: string } {
+  const match = /^(.*?)(\.[^.]+)?$/.exec(name);
+  const base = (match?.[1] || name).trim() || 'file';
+  return { base, ext: match?.[2] ?? '' };
+}
+
 const TEX_SCAFFOLD = `\\documentclass{article}
 \\begin{document}
 
@@ -340,7 +359,21 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   );
   const [compiling, setCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<LatexCompileResult | null>(null);
-  const [compilePdfUrl, setCompilePdfUrl] = useState<string | null>(null);
+  const [compilePdfUrl, setCompilePdfUrlState] = useState<string | null>(null);
+  const compilePdfUrlRef = useRef<string | null>(null);
+  const setCompilePdfUrl = useCallback((url: string | null) => {
+    if (compilePdfUrlRef.current && compilePdfUrlRef.current !== url) {
+      URL.revokeObjectURL(compilePdfUrlRef.current);
+    }
+    compilePdfUrlRef.current = url;
+    setCompilePdfUrlState(url);
+  }, []);
+  useEffect(
+    () => () => {
+      if (compilePdfUrlRef.current) URL.revokeObjectURL(compilePdfUrlRef.current);
+    },
+    [],
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareTargetScope, setShareTargetScope] = useState<'file' | 'folder'>('file');
@@ -348,6 +381,10 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   const [folderLinkInput, setFolderLinkInput] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [fileMenu, setFileMenu] = useState<{ file: CloudFileMeta; x: number; y: number } | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const renameCancelRef = useRef(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const savedSnapshotRef = useRef<{ name: string; source: string }>({ name: '', source: '' });
 
@@ -652,14 +689,16 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       const result = await compileCloudFile(target.id, latexEngine);
       setCompileResult(result);
       if (result.ok) {
-        const fresh = await getCloudFile(target.id).catch(() => null);
-        if (fresh) {
-          setCurrentFile(fresh);
-          savedSnapshotRef.current = { name: fresh.name, source: fresh.content ?? source };
-        }
-        setCompilePdfUrl(
-          cloudPdfUrl(target.id, latexEngine, fresh?.updatedAt ?? target.updatedAt),
+        // Load the PDF bytes through fetch and display them from a blob
+        // URL: pointing the <iframe> straight at /pdf gets blocked by the
+        // API's X-Frame-Options header ("refused to connect"), while a
+        // same-origin blob is never frame-blocked.
+        const objectUrl = await fetchCloudPdfObjectUrl(
+          target.id,
+          latexEngine,
+          target.updatedAt,
         );
+        setCompilePdfUrl(objectUrl);
         setSavedAt(new Date().toLocaleTimeString());
       }
       await loadTree();
@@ -741,10 +780,14 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   const handleCreateFile = useCallback(async () => {
     setSaveError(null);
     try {
+      const ext = kind === 'latex' ? '.tex' : '.md';
+      const base =
+        kind === 'latex' ? 'main' : currentFolder?.template === 'md-project' ? 'main' : 'note';
+      const name = nextAvailableName(base, ext, filesInCurrent.map((f) => f.name));
       const doc = await createCloudFile({
         rootKey: effectiveRootKey,
         folderId: currentFolder?.id ?? null,
-        name: kind === 'latex' ? 'main.tex' : 'note.md',
+        name,
         source: kind,
         content: meta.scaffold,
       });
@@ -752,13 +795,23 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       setFileName(doc.name);
       setSource(doc.content ?? meta.scaffold);
       savedSnapshotRef.current = { name: doc.name, source: doc.content ?? meta.scaffold };
+      setCompilePdfUrl(null);
+      setCompileResult(null);
       if (kind === 'markdown') navigate(`/markdown/${doc.id}`);
       else if (doc.folderId) navigate(`/latex/${doc.folderId}`);
       await loadTree();
     } catch (err) {
       setSaveError(errorMessage(err));
     }
-  }, [currentFolder, effectiveRootKey, kind, loadTree, meta.scaffold, navigate]);
+  }, [
+    currentFolder,
+    effectiveRootKey,
+    filesInCurrent,
+    kind,
+    loadTree,
+    meta.scaffold,
+    navigate,
+  ]);
 
   const handleDeleteFolder = useCallback(
     async (folder: CloudFolderMeta) => {
@@ -808,6 +861,104 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     },
     [currentFile, kind, meta.scaffold, loadTree],
   );
+
+  const openFileMenu = useCallback((event: ReactMouseEvent, file: CloudFileMeta) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setFileMenu({ file, x: event.clientX, y: event.clientY });
+  }, []);
+
+  const startRename = useCallback((file: CloudFileMeta) => {
+    setFileMenu(null);
+    setSaveError(null);
+    setRenamingId(file.id);
+    setRenameValue(file.name);
+  }, []);
+
+  const cancelRename = useCallback(() => {
+    renameCancelRef.current = false;
+    setRenamingId(null);
+    setRenameValue('');
+  }, []);
+
+  const commitRename = useCallback(
+    async (file: CloudFileMeta) => {
+      const next = renameValue.trim();
+      if (!next || next === file.name) {
+        cancelRename();
+        return;
+      }
+      const clash = filesInCurrent.some(
+        (f) => f.id !== file.id && f.name.toLowerCase() === next.toLowerCase(),
+      );
+      if (clash) {
+        setSaveError(`Đã có file tên "${next}" trong thư mục này.`);
+        return;
+      }
+      setSaveError(null);
+      try {
+        const saved = await saveCloudFile(file.id, { name: next });
+        if (currentFile?.id === file.id) {
+          setCurrentFile(saved);
+          setFileName(saved.name);
+          savedSnapshotRef.current = { ...savedSnapshotRef.current, name: saved.name };
+        }
+        cancelRename();
+        await loadTree();
+      } catch (err) {
+        setSaveError(errorMessage(err));
+      }
+    },
+    [cancelRename, currentFile, filesInCurrent, loadTree, renameValue],
+  );
+
+  const handleDuplicateFile = useCallback(
+    async (file: CloudFileMeta) => {
+      setFileMenu(null);
+      if (file.kind !== 'tex' && file.kind !== 'md') return;
+      setSaveError(null);
+      try {
+        const doc = await getCloudFile(file.id);
+        const { base, ext } = splitFileName(file.name);
+        const name = nextAvailableName(`${base} copy`, ext, filesInCurrent.map((f) => f.name));
+        await createCloudFile({
+          rootKey: file.rootKey,
+          folderId: file.folderId,
+          name,
+          source: file.source,
+          content: doc.content ?? '',
+        });
+        setNotice(`Đã nhân bản ${file.name} → ${name}.`);
+        await loadTree();
+      } catch (err) {
+        setSaveError(errorMessage(err));
+      }
+    },
+    [filesInCurrent, loadTree],
+  );
+
+  useEffect(() => {
+    if (!fileMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.ws-file-menu')) return;
+      setFileMenu(null);
+    };
+    const onViewportChange = () => setFileMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setFileMenu(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('scroll', onViewportChange, { passive: true, capture: true });
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('scroll', onViewportChange, { capture: true });
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [fileMenu]);
 
   const handleUpload = useCallback(
     async (list: FileList | null) => {
@@ -1003,17 +1154,13 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
             <aside className="ws-sidebar" aria-label="Sidebar">
               <div className="ws-sidebar-heading">Tệp &amp; thư mục</div>
               <>
-                <div className="ws-doc-name-wrap ws-doc-name-wrap-sidebar">
-                  <label className="ws-sidebar-label" htmlFor="ws-doc-name-input">Tên file</label>
-                  <input
-                    id="ws-doc-name-input"
-                    className="ws-doc-name"
-                    type="text"
-                    value={fileName}
-                    onChange={(e) => setFileName(e.target.value)}
-                    aria-label="Document name"
-                    placeholder={kind === 'latex' ? 'main.tex' : 'note.md'}
-                  />
+                <div className="ws-doc-status">
+                  <span
+                    className="ws-doc-status-name"
+                    title={currentFile?.name || fileName || 'Chưa mở tài liệu'}
+                  >
+                    {currentFile?.name || fileName || 'Chưa mở tài liệu'}
+                  </span>
                   <span className={`ws-dirty ${isDirty ? 'is-dirty' : ''}`} aria-live="polite">
                     {isDirty ? '● Chưa lưu' : savedAt ? `✓ Đã lưu ${savedAt}` : '✓ Sẵn sàng'}
                   </span>
@@ -1045,9 +1192,6 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                     Dán link (<code>/latex/...</code>, <code>/markdown/p/...</code>) hoặc nhập đường dẫn. Thư mục chưa có sẽ tự được tạo.
                   </p>
                 </div>
-                <button type="button" className="btn" onClick={() => void handleCreateFile()}>
-                  {meta.newFileLabel}
-                </button>
                 <button type="button" className="btn" onClick={() => uploadInputRef.current?.click()}>
                   ↑ Tải tài nguyên lên
                 </button>
@@ -1074,28 +1218,107 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                   {renderTreeBranch(null, 0)}
                 </div>
 
-                <div className="ws-files-head">Tài nguyên trong thư mục này</div>
+                <div className="ws-files-head">
+                  <span>Tài nguyên trong thư mục này</span>
+                  <button
+                    type="button"
+                    className="ws-files-add"
+                    title={`Tạo file mới (${kind === 'latex' ? 'main.tex' : 'note.md'})`}
+                    aria-label="Tạo file mới"
+                    onClick={() => void handleCreateFile()}
+                  >
+                    ＋
+                  </button>
+                </div>
                 <ul className="ws-files">
                   {filesInCurrent.filter(kindVisible).map((file) => (
-                    <li key={file.id} className={`ws-file-row ${currentFile?.id === file.id ? 'is-current' : ''}`}>
-                      <button type="button" className="ws-file-open" onClick={() => void openFile(file)}>
-                        {file.kind === 'image' ? '🖼️' : file.kind === 'tex' ? '📄' : '📝'} {file.name}
-                      </button>
-                      <button
-                        type="button"
-                        className="ws-file-del"
-                        title="Delete file"
-                        onClick={() => void handleDeleteFile(file)}
-                      >
-                        ✕
-                      </button>
+                    <li
+                      key={file.id}
+                      className={`ws-file-row ${currentFile?.id === file.id ? 'is-current' : ''}`}
+                      onContextMenu={(event) => openFileMenu(event, file)}
+                    >
+                      {renamingId === file.id ? (
+                        <input
+                          className="ws-file-rename"
+                          value={renameValue}
+                          autoFocus
+                          aria-label={`Đổi tên ${file.name}`}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onBlur={() => {
+                            if (renameCancelRef.current) {
+                              cancelRename();
+                              return;
+                            }
+                            void commitRename(file);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              e.currentTarget.blur();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              renameCancelRef.current = true;
+                              e.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="ws-file-open"
+                            onClick={() => void openFile(file)}
+                          >
+                            {file.kind === 'image' ? '🖼️' : file.kind === 'tex' ? '📄' : '📝'} {file.name}
+                          </button>
+                          <button
+                            type="button"
+                            className="ws-file-del"
+                            title="Delete file"
+                            onClick={() => void handleDeleteFile(file)}
+                          >
+                            ✕
+                          </button>
+                        </>
+                      )}
                     </li>
                   ))}
                   {filesInCurrent.filter((f) => !kindVisible(f)).map((file) => (
-                    <li key={file.id} className="ws-file-row">
-                      <a className="ws-file-open" href={cloudRawUrl(file.id)} target="_blank" rel="noreferrer">
-                        {file.kind === 'image' ? '🖼️' : '📦'} {file.name}
-                      </a>
+                    <li
+                      key={file.id}
+                      className="ws-file-row"
+                      onContextMenu={(event) => openFileMenu(event, file)}
+                    >
+                      {renamingId === file.id ? (
+                        <input
+                          className="ws-file-rename"
+                          value={renameValue}
+                          autoFocus
+                          aria-label={`Đổi tên ${file.name}`}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onBlur={() => {
+                            if (renameCancelRef.current) {
+                              cancelRename();
+                              return;
+                            }
+                            void commitRename(file);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              e.currentTarget.blur();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              renameCancelRef.current = true;
+                              e.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      ) : (
+                        <a className="ws-file-open" href={cloudRawUrl(file.id)} target="_blank" rel="noreferrer">
+                          {file.kind === 'image' ? '🖼️' : '📦'} {file.name}
+                        </a>
+                      )}
                       <button
                         type="button"
                         className="ws-file-copy"
@@ -1121,6 +1344,64 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                   ))}
                   {filesInCurrent.length === 0 && <li className="ws-files-empty">Chưa có file nào ở đây.</li>}
                 </ul>
+
+                {fileMenu && (
+                  <div
+                    className="ws-file-menu"
+                    role="menu"
+                    aria-label={`Tuỳ chọn cho ${fileMenu.file.name}`}
+                    style={{
+                      left: Math.min(fileMenu.x, Math.max(8, window.innerWidth - 208)),
+                      top: Math.min(fileMenu.y, Math.max(8, window.innerHeight - 190)),
+                    }}
+                  >
+                    <div className="ws-file-menu-title" title={fileMenu.file.name}>
+                      {fileMenu.file.name}
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => startRename(fileMenu.file)}
+                    >
+                      ✎ Đổi tên
+                    </button>
+                    {(fileMenu.file.kind === 'tex' || fileMenu.file.kind === 'md') && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleDuplicateFile(fileMenu.file)}
+                      >
+                        ⧉ Nhân bản
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const target = fileMenu.file;
+                        setFileMenu(null);
+                        void navigator.clipboard
+                          ?.writeText(`${window.location.origin}${cloudRawUrl(target.id)}`)
+                          .then(() => setNotice(`Đã copy URL của ${target.name}.`))
+                          .catch(() => undefined);
+                      }}
+                    >
+                      🔗 Copy URL
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="is-danger"
+                      onClick={() => {
+                        const target = fileMenu.file;
+                        setFileMenu(null);
+                        void handleDeleteFile(target);
+                      }}
+                    >
+                      🗑 Xóa
+                    </button>
+                  </div>
+                )}
 
                 <p className="ws-quota-mini">
                   {usedGb.toFixed(2)} GB / {quotaGb.toFixed(2)} GB

@@ -489,6 +489,10 @@
 
 .ws-files-head {
   margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -560,6 +564,98 @@
 
 .ws-file-copy:hover {
   color: var(--accent-primary, #38bdf8);
+}
+
+.ws-file-rename {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(125, 211, 252, 0.6);
+  background: var(--bg-base, #070b14);
+  color: var(--text-primary);
+  font-size: 0.86rem;
+}
+
+.ws-file-rename:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.2);
+}
+
+.ws-files-add {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ws-files-add:hover {
+  color: var(--text-primary);
+  border-color: rgba(125, 211, 252, 0.5);
+}
+
+/* Right-click actions for a resource row. */
+.ws-file-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 190px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong, #334155);
+  background: rgba(12, 20, 40, 0.98);
+  box-shadow: 0 18px 40px -12px rgba(2, 6, 23, 0.9);
+  backdrop-filter: blur(8px);
+}
+
+.ws-file-menu-title {
+  padding: 4px 8px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ws-file-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-file-menu button:hover {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.ws-file-menu button.is-danger {
+  color: #fca5a5;
+}
+
+.ws-file-menu button.is-danger:hover {
+  background: rgba(248, 113, 113, 0.16);
 }
 
 .ws-files-empty {

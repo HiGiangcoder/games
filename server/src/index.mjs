@@ -2674,12 +2674,22 @@ async function handleCloud(req, res, pathname, method, url) {
           await writeFile(cachePath, pdf, { mode: 0o600 }).catch(() => undefined);
         }
       }
+      // Do NOT spread SECURITY_HEADERS here: it carries
+      // 'X-Frame-Options: DENY', which makes the browser refuse to embed
+      // this PDF in the workspace <iframe> ("refused to connect").
+      // The PDF is user-generated content, so it must also stay out of
+      // any 'sandbox' CSP. Same-origin framing is allowed instead.
       res.writeHead(200, {
-        ...SECURITY_HEADERS,
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Permissions-Policy': 'geolocation=(), payment=(), usb=()',
         'Content-Type': 'application/pdf',
         'Content-Length': pdf.length,
         'Content-Disposition': `inline; filename="${asciiFallbackFilename(file.name.replace(/\.tex$/i, '.pdf'))}"`,
-        'Content-Security-Policy': 'sandbox',
+        // PDF viewers may run JS/plugins; blocking in-frame navigation to
+        // other origins keeps a malicious .tex from escaping the frame.
+        'Content-Security-Policy': "frame-ancestors 'self'; default-src 'none'; sandbox",
         'Cache-Control': 'private, max-age=300',
       });
       res.end(pdf);
@@ -2734,6 +2744,15 @@ async function handleCloud(req, res, pathname, method, url) {
       if (typeof body.name === 'string' && body.name.trim()) {
         updates.push('name = ?', 'kind = ?');
         const nextName = sanitizeCloudName(body.name, file.name);
+        const clash = db
+          .prepare(
+            `SELECT id FROM cloud_files
+             WHERE user_id = ? AND id != ? AND root_key = ?
+               AND ${file.folder_id ? 'folder_id = ?' : 'folder_id IS NULL'}
+               AND lower(name) = lower(?)`,
+          )
+          .get(...(file.folder_id ? [user.id, id, file.root_key, file.folder_id, nextName] : [user.id, id, file.root_key, nextName]));
+        if (clash) throw httpError(409, `Đã có file tên "${nextName}" trong thư mục này.`);
         values.push(nextName, cloudFileKind(nextName));
       }
       if (updates.length === 0) throw httpError(400, 'Nothing to update.');
