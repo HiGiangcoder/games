@@ -7,6 +7,9 @@ import {
   deleteCloudFolder,
   getCloudRoots,
   getCloudTree,
+  revokeCloudShare,
+  shareCloudFile,
+  shareCloudFolder,
   uploadCloudFile,
   type CloudFileMeta,
   type CloudFolderMeta,
@@ -108,11 +111,133 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+function extOf(name: string): string {
+  return name.split('.').pop()?.toLowerCase() ?? '';
+}
+
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'ogv', 'mov']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac']);
+const TEXT_EXTS = new Set([
+  'txt', 'log', 'json', 'csv', 'html', 'css', 'js', 'ts', 'yml', 'yaml', 'xml',
+]);
+
 function fileIcon(file: CloudFileMeta): string {
+  const ext = extOf(file.name);
   if (file.source === 'latex') return '📄';
   if (file.source === 'markdown') return '📝';
-  if (file.kind === 'image') return '🖼️';
+  if (file.kind === 'image' || ext === 'svg') return '🖼️';
+  if (VIDEO_EXTS.has(ext)) return '🎬';
+  if (AUDIO_EXTS.has(ext)) return '🎵';
+  if (ext === 'pdf') return '📕';
+  if (TEXT_EXTS.has(ext)) return '📃';
   return '📦';
+}
+
+type ShareTarget =
+  | { type: 'file'; file: CloudFileMeta }
+  | { type: 'folder'; folder: CloudFolderMeta };
+
+function shareOf(target: ShareTarget) {
+  return target.type === 'file' ? target.file.share : target.folder.share;
+}
+
+function shareFullUrl(token: string): string {
+  return `${window.location.origin}/s/${token}`;
+}
+
+function CloudViewer({ file, onClose }: { file: CloudFileMeta; onClose: () => void }) {
+  const ext = extOf(file.name);
+  const [text, setText] = useState<string | null>(null);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    if (TEXT_EXTS.has(ext) || file.kind === 'tex' || file.kind === 'md') {
+      void fetch(cloudRawUrl(file.id))
+        .then((r) => r.text())
+        .then((body) => {
+          if (!cancelled) setText(body);
+        })
+        .catch(() => {
+          if (!cancelled) setError('Không tải được nội dung file.');
+        });
+    } else if (ext === 'pdf') {
+      void fetch(cloudRawUrl(file.id))
+        .then((r) => r.blob())
+        .then((blob) => {
+          objectUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+          if (!cancelled) setPdfUrl(objectUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setError('Không tải được PDF.');
+        });
+    }
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file.id]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const raw = cloudRawUrl(file.id);
+
+  return (
+    <div className="cloud-viewer-backdrop" role="dialog" aria-modal="true" aria-label={file.name} onClick={onClose}>
+      <div className="cloud-viewer" onClick={(e) => e.stopPropagation()}>
+        <div className="cloud-viewer-head">
+          <strong title={file.name}>{file.name}</strong>
+          <span className="cloud-viewer-actions">
+            <a className="btn" href={`${raw}?download=1`} download={file.name}>
+              Tải xuống
+            </a>
+            <button type="button" className="btn" onClick={onClose} aria-label="Đóng">
+              ✕
+            </button>
+          </span>
+        </div>
+        <div className="cloud-viewer-body">
+          {file.kind === 'image' || ext === 'svg' ? (
+            <img className="cloud-viewer-media" src={raw} alt={file.name} />
+          ) : VIDEO_EXTS.has(ext) ? (
+            <video className="cloud-viewer-media" src={raw} controls playsInline preload="metadata" />
+          ) : AUDIO_EXTS.has(ext) ? (
+            <audio className="cloud-viewer-audio" src={raw} controls preload="metadata" />
+          ) : ext === 'pdf' ? (
+            pdfUrl ? (
+              <iframe className="cloud-viewer-pdf" title={file.name} src={pdfUrl} />
+            ) : error ? (
+              <p className="cloud-viewer-note">{error}</p>
+            ) : (
+              <p className="cloud-viewer-note">Đang tải PDF…</p>
+            )
+          ) : TEXT_EXTS.has(ext) || file.kind === 'tex' || file.kind === 'md' ? (
+            text == null ? (
+              <p className="cloud-viewer-note">{error ?? 'Đang tải…'}</p>
+            ) : (
+              <pre className="cloud-viewer-text">{text}</pre>
+            )
+          ) : (
+            <div className="cloud-viewer-note">
+              <p>Không xem trực tiếp được loại file này.</p>
+              <a className="btn" href={`${raw}?download=1`} download={file.name}>
+                Tải xuống {file.name}
+              </a>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -136,6 +261,11 @@ export default function CloudPage() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [dragOver, setDragOver] = useState(false);
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const [sharePermission, setSharePermission] = useState<'view' | 'edit'>('view');
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [viewFile, setViewFile] = useState<CloudFileMeta | null>(null);
 
   useEffect(() => {
     document.title = 'Cloud Storage — ORZ Games';
@@ -271,6 +401,66 @@ export default function CloudPage() {
     }
   };
 
+  const openSharePanel = (target: ShareTarget) => {
+    setError(null);
+    setShareNotice(null);
+    const existing = shareOf(target);
+    setSharePermission(existing?.permission ?? 'view');
+    setShareTarget(target);
+  };
+
+  const applyShareMeta = (target: ShareTarget, share: { token: string; permission: 'view' | 'edit' } | null) => {
+    if (target.type === 'file') {
+      setFiles((prev) => prev.map((f) => (f.id === target.file.id ? { ...f, share } : f)));
+    } else {
+      setNodes((prev) => prev.map((n) => (n.id === target.folder.id ? { ...n, share } : n)));
+    }
+  };
+
+  const createShare = async () => {
+    if (!shareTarget) return;
+    setShareBusy(true);
+    setShareNotice(null);
+    setError(null);
+    try {
+      const result =
+        shareTarget.type === 'file'
+          ? await shareCloudFile(shareTarget.file.id, sharePermission)
+          : await shareCloudFolder(shareTarget.folder.id, sharePermission);
+      const fullUrl = shareFullUrl(result.token);
+      applyShareMeta(shareTarget, { token: result.token, permission: result.permission });
+      try {
+        await navigator.clipboard.writeText(fullUrl);
+        setShareNotice(`Đã copy link chia sẻ: ${fullUrl}`);
+      } catch {
+        setShareNotice(`Đã tạo link nhưng trình duyệt chặn tự copy. Copy tay: ${fullUrl}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Tạo link chia sẻ thất bại.');
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const revokeShare = async () => {
+    if (!shareTarget) return;
+    const current = shareOf(shareTarget);
+    if (!current) return;
+    if (!window.confirm('Tắt chia sẻ? Link hiện tại sẽ ngừng hoạt động.')) return;
+    setShareBusy(true);
+    setShareNotice(null);
+    setError(null);
+    try {
+      await revokeCloudShare(current.token);
+      applyShareMeta(shareTarget, null);
+      setShareNotice('Đã tắt chia sẻ. Link cũ sẽ không mở được nữa.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Tắt chia sẻ thất bại.');
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
   const openFile = (file: CloudFileMeta) => {
     if (file.kind === 'tex' && file.folderId) {
       navigate(`/latex/${file.folderId}`);
@@ -279,9 +469,10 @@ export default function CloudPage() {
       if (folder?.template === 'md-project') navigate(`/markdown/p/${folder.id}`);
       else navigate(`/markdown/${file.id}`);
     } else {
-      window.open(cloudRawUrl(file.id), '_blank', 'noopener');
+      setViewFile(file);
     }
   };
+
 
   return (
     <main className="cloud-page">
@@ -451,6 +642,14 @@ export default function CloudPage() {
                     </button>
                     <button
                       type="button"
+                      className="btn cloud-row-share"
+                      title={folder.share ? `Đang chia sẻ (${folder.share.permission === 'edit' ? 'sửa' : 'chỉ xem'})` : 'Chia sẻ thư mục'}
+                      onClick={() => openSharePanel({ type: 'folder', folder })}
+                    >
+                      {folder.share ? '🔗 Đã share' : '📤 Share'}
+                    </button>
+                    <button
+                      type="button"
                       className="btn cloud-folder-del"
                       title="Delete folder"
                       onClick={() => void deleteFolder(folder.id)}
@@ -468,6 +667,19 @@ export default function CloudPage() {
                     <span className="cloud-file-source">
                       {file.source === 'latex' ? 'LaTeX' : file.source === 'markdown' ? 'Markdown' : 'Upload'}
                     </span>
+                    {file.share && (
+                      <span className="cloud-file-shared" title={`Đang chia sẻ: ${file.share.permission === 'edit' ? 'được sửa' : 'chỉ xem'}`}>
+                        🔗 {file.share.permission === 'edit' ? 'sửa' : 'xem'}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="btn cloud-row-share"
+                      title={file.share ? 'Quản lý chia sẻ file này' : 'Chia sẻ file này'}
+                      onClick={() => openSharePanel({ type: 'file', file })}
+                    >
+                      📤 Share
+                    </button>
                     <button
                       type="button"
                       className="btn cloud-file-del"
@@ -483,6 +695,85 @@ export default function CloudPage() {
           </div>
         </section>
       </div>
+
+      {shareTarget && (
+        <section className="cloud-share-panel" aria-label="Chia sẻ">
+          <div className="cloud-share-head">
+            <strong>
+              Chia sẻ {shareTarget.type === 'file' ? `file ${shareTarget.file.name}` : `thư mục ${shareTarget.folder.name}`}
+            </strong>
+            <button type="button" className="btn" onClick={() => setShareTarget(null)} aria-label="Đóng panel chia sẻ">
+              ✕
+            </button>
+          </div>
+          <label className="cloud-share-perm">
+            <input
+              type="radio"
+              name="cloud-share-perm"
+              checked={sharePermission === 'view'}
+              onChange={() => setSharePermission('view')}
+            />{' '}
+            👁 Chỉ xem (không cần đăng nhập)
+          </label>
+          <label className="cloud-share-perm">
+            <input
+              type="radio"
+              name="cloud-share-perm"
+              checked={sharePermission === 'edit'}
+              onChange={() => setSharePermission('edit')}
+            />{' '}
+            ✏️ Được sửa (cần đăng nhập khi lưu)
+          </label>
+          {shareOf(shareTarget) ? (
+            <>
+              <input
+                className="cloud-share-url"
+                readOnly
+                value={shareFullUrl(shareOf(shareTarget)!.token)}
+                onFocus={(e) => e.target.select()}
+                aria-label="Link chia sẻ"
+              />
+              <p className="cloud-share-note">
+                Đang ở quyền: {shareOf(shareTarget)!.permission === 'edit' ? 'được sửa' : 'chỉ xem'}.
+                Bấm Tạo &amp; share ở quyền khác sẽ giữ nguyên link, chỉ đổi quyền.
+              </p>
+              <span className="cloud-share-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={shareBusy}
+                  onClick={() => {
+                    const url = shareFullUrl(shareOf(shareTarget)!.token);
+                    void navigator.clipboard
+                      ?.writeText(url)
+                      .then(() => setShareNotice(`Đã copy link chia sẻ: ${url}`))
+                      .catch(() => setShareNotice(`Trình duyệt chặn tự copy. Copy tay: ${url}`));
+                  }}
+                >
+                  Copy link
+                </button>
+                <button type="button" className="btn" disabled={shareBusy} onClick={() => void createShare()}>
+                  {shareBusy ? 'Đang xử lý…' : 'Áp dụng quyền đã chọn'}
+                </button>
+                <button type="button" className="btn cloud-share-off" disabled={shareBusy} onClick={() => void revokeShare()}>
+                  Tắt chia sẻ
+                </button>
+              </span>
+            </>
+          ) : (
+            <button type="button" className="btn btn-primary" disabled={shareBusy} onClick={() => void createShare()}>
+              {shareBusy ? 'Đang tạo…' : 'Tạo & share (tự copy link)'}
+            </button>
+          )}
+          {shareNotice && (
+            <p className="cloud-share-notice" role="status">
+              {shareNotice}
+            </p>
+          )}
+        </section>
+      )}
+
+      {viewFile && <CloudViewer file={viewFile} onClose={() => setViewFile(null)} />}
     </main>
   );
 }

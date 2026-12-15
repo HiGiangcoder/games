@@ -113,10 +113,14 @@ function AppShell() {
     };
   }, []);
 
+  // A share link is a minimal document page: no site header, sky
+  // backdrop, chat dock, or footer. Recipients see only the shared render.
+  const isSharePage = location.pathname.startsWith('/s/');
+
   return (
     <>
-      <SkyBackdrop />
-      <Header />
+      {!isSharePage && <SkyBackdrop />}
+      {!isSharePage && <Header />}
       <Suspense
         fallback={
           <div className="container" style={{ padding: '48px 0', color: 'var(--text-secondary)' }}>
@@ -140,9 +144,11 @@ function AppShell() {
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </Suspense>
-      <Suspense fallback={null}>
-        <ChatRoot />
-      </Suspense>
+      {!isSharePage && (
+        <Suspense fallback={null}>
+          <ChatRoot />
+        </Suspense>
+      )}
       {location.pathname === '/' && (
         <footer className="site-footer">
           <div className="container site-footer-inner">

@@ -233,3 +233,50 @@
     flex: 0 0 auto;
   }
 }
+
+
+.share-page-minimal {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 16px 16px 40px;
+  min-height: 100dvh;
+}
+
+.share-pdf-frame {
+  width: 100%;
+  height: min(78dvh, 900px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: #fff;
+}
+
+.share-video {
+  width: 100%;
+  max-height: 70dvh;
+  border-radius: var(--radius-sm);
+  background: #000;
+}
+
+.share-audio {
+  width: 100%;
+}
+
+.share-text-body {
+  margin: 0;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(2, 6, 23, 0.85);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.86rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 70dvh;
+  overflow: auto;
+}
+
+.share-file-view .md-preview,
+.share-file-single .md-preview {
+  max-width: none;
+}

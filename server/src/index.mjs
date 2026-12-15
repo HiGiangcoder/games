@@ -2222,6 +2222,321 @@ function safeCloudLatexName(name, fallback = 'main.tex') {
   return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : fallback;
 }
 
+/** `main.tex`/`note.md` -> `main.pdf`/`note.pdf` (same folder, same base name). */
+function pdfNameFor(name) {
+  const clean = sanitizeCloudName(name, 'document.pdf');
+  const replaced = clean.replace(/\.(tex|md|markdown)$/i, '.pdf');
+  const withExt = replaced === clean ? `${clean}.pdf` : replaced;
+  return withExt === '.pdf' ? 'document.pdf' : withExt;
+}
+
+function findSiblingByName(sourceFile, name) {
+  return db
+    .prepare(
+      `SELECT * FROM cloud_files
+       WHERE user_id = ? AND root_key = ?
+         AND ${sourceFile.folder_id ? 'folder_id = ?' : 'folder_id IS NULL'}
+         AND lower(name) = lower(?)`,
+    )
+    .all(
+      ...(sourceFile.folder_id
+        ? [sourceFile.user_id, sourceFile.root_key, sourceFile.folder_id, name]
+        : [sourceFile.user_id, sourceFile.root_key, name]),
+    )
+    .find((row) => row.id !== sourceFile.id);
+}
+
+/**
+ * Persist a freshly rendered PDF as a real cloud file next to its source
+ * document (same folder/root, base name swapped to .pdf). An existing
+ * sibling PDF is overwritten in place so re-compiles do not pile up copies.
+ * Returns the mapped file meta, or null when it cannot be stored (quota,
+ * missing disk) — callers treat storage as best-effort so a quota error
+ * never turns a successful compile into a failure.
+ */
+async function storePdfBesideSource(sourceFile, pdf) {
+  const owner = findUserById(db, sourceFile.user_id);
+  const rootRow = owner ? cloudRootByKey(sourceFile.root_key) : null;
+  if (!owner || !rootRow) return null;
+  let targetName = pdfNameFor(sourceFile.name);
+  let existing = findSiblingByName(sourceFile, targetName);
+  if (existing && existing.content != null) {
+    // A text document already owns that name; pick the next free -2, -3, ...
+    let n = 2;
+    let candidate = targetName;
+    while (findSiblingByName(sourceFile, candidate)) {
+      candidate = targetName.replace(/\.pdf$/i, `-${n}.pdf`);
+      n += 1;
+    }
+    targetName = candidate;
+    existing = null;
+  }
+  const delta = pdf.length - (existing ? Number(existing.size_bytes) || 0 : 0);
+  if (delta > 0) assertCloudQuota(owner.id, owner, delta);
+  const dir = join(rootRow.path, owner.id);
+  mkdirSync(dir, { recursive: true });
+  if (existing) {
+    const path = cloudBinaryPath(rootRow, owner.id, existing.id);
+    await writeFile(path, pdf, { mode: 0o600 });
+    db.prepare(
+      `UPDATE cloud_files
+       SET content = NULL, storage_path = ?, size_bytes = ?, kind = 'other', source = 'upload', updated_at = ?
+       WHERE id = ?`,
+    ).run(path, pdf.length, nowIso(), existing.id);
+    return mapCloudFile(db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(existing.id));
+  }
+  const id = uid('cfile');
+  const path = join(dir, id);
+  await writeFile(path, pdf, { mode: 0o600 });
+  db.prepare(
+    `INSERT INTO cloud_files (id, user_id, folder_id, root_key, name, kind, source, content, storage_path, size_bytes)
+     VALUES (?, ?, ?, ?, ?, 'other', 'upload', NULL, ?, ?)`,
+  ).run(id, owner.id, sourceFile.folder_id ?? null, sourceFile.root_key, targetName, path, pdf.length);
+  return mapCloudFile(db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id));
+}
+
+function escapeLatexText(text) {
+  return String(text)
+    .replace(/\\/g, '\\textbackslash{}')
+    .replace(/&/g, '\\&')
+    .replace(/%/g, '\\%')
+    .replace(/\$/g, '\\$')
+    .replace(/#/g, '\\#')
+    .replace(/_/g, '\\_')
+    .replace(/\{/g, '\\{')
+    .replace(/\}/g, '\\}')
+    .replace(/~/g, '\\textasciitilde{}')
+    .replace(/\^/g, '\\textasciicircum{}');
+}
+
+/** Inline Markdown (links, emphasis, code, $math$) -> LaTeX fragment. */
+function inlineMdToLatex(text) {
+  const stash = [];
+  const put = (value) => {
+    const token = '\uE000' + stash.length + '\uE001';
+    stash.push(value);
+    return token;
+  };
+  let s = String(text);
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_m, g) => put('\\[' + g + '\\]'));
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_m, g) => put('\\[' + g + '\\]'));
+  s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_m, g) => put('\\(' + g + '\\)'));
+  s = s.replace(/\$([^$\n]+?)\$/g, (m, g) =>
+    /^\s|\s$/.test(g) ? m : put('\\(' + g + '\\)'),
+  );
+  s = s.replace(/`([^`\n]+)`/g, (_m, g) => put('\\texttt{' + escapeLatexText(g) + '}'));
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt) =>
+    put(alt ? '\\textit{' + escapeLatexText(alt) + '}' : ''),
+  );
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, url) =>
+    put(
+      '\\href{' +
+        String(url).replace(/[#%{}]/g, (c) => '\\' + c) +
+        '}{' +
+        escapeLatexText(label) +
+        '}',
+    ),
+  );
+  s = escapeLatexText(s);
+  s = s
+    .replace(/\*\*([^*]+)\*\*/g, '\\textbf{$1}')
+    .replace(/__([^_]+)__/g, '\\textbf{$1}')
+    .replace(/\*([^\n*]+)\*/g, '\\textit{$1}')
+    .replace(/\\_([^\n_]+)\\_/g, '\\textit{$1}')
+    .replace(/~~([^~]+)~~/g, '$1');
+  return s.replace(/\uE000(\d+)\uE001/g, (m, i) => stash[Number(i)] ?? m);
+}
+
+/**
+ * Render a Markdown document to a print-ready LaTeX body (headings,
+ * paragraphs, lists, fenced/indented code, quotes, tables as stacked
+ * rows, math passed through). Deliberately a small, safe subset: the
+ * server has TeX Live but no headless browser / wkhtmltopdf, and adding
+ * a new native dependency just for Markdown export is not worth it.
+ */
+function markdownToLatexBody(markdown) {
+  const lines = String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let para = [];
+  let listType = null;
+  const flushPara = () => {
+    if (para.length) {
+      out.push(`${inlineMdToLatex(para.join(' '))}\n`);
+      para = [];
+    }
+  };
+  const closeList = () => {
+    if (listType) {
+      out.push(listType === 'enumerate' ? '\\end{enumerate}' : '\\end{itemize}', '');
+      listType = null;
+    }
+  };
+  const isSeparatorRow = (line) => /^\s*\|?[\s:|-]+\|?\s*$/.test(line) && line.includes('-');
+  const splitCells = (line) =>
+    line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const fence = line.match(/^\s*(```+|~~~+)/);
+    if (fence) {
+      flushPara();
+      closeList();
+      const marker = fence[1][0];
+      const code = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith(marker.repeat(3))) {
+        code.push(lines[i]);
+        i += 1;
+      }
+      out.push(
+        '\\begin{verbatim}',
+        ...code.map((c) => c.replace(/\\end\{verbatim\}/g, '')),
+        '\\end{verbatim}',
+        '',
+      );
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      flushPara();
+      closeList();
+      const level = heading[1].length;
+      const cmd =
+        level === 1 ? 'section*' : level === 2 ? 'subsection*' : level === 3 ? 'subsubsection*' : 'paragraph*';
+      out.push(`\\${cmd}{${inlineMdToLatex(heading[2].trim())}}`, '');
+      continue;
+    }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      flushPara();
+      closeList();
+      out.push('\\bigskip\\noindent\\rule{\\textwidth}{0.4pt}\\bigskip', '');
+      continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length && isSeparatorRow(lines[i + 1])) {
+      flushPara();
+      closeList();
+      const rows = [splitCells(line)];
+      i += 2;
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+        rows.push(splitCells(lines[i]));
+        i += 1;
+      }
+      i -= 1;
+      rows.forEach((cells, rowIndex) => {
+        const rendered = cells.map((c) => inlineMdToLatex(c));
+        out.push(rowIndex === 0 ? `\\textbf{${rendered.join(' | ')}}` : rendered.join(' | '), '');
+      });
+      continue;
+    }
+    const unordered = line.match(/^\s*[-*+]\s+(.*)$/);
+    const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (unordered || ordered) {
+      flushPara();
+      const wanted = ordered ? 'enumerate' : 'itemize';
+      if (listType !== wanted) {
+        closeList();
+        out.push(`\\begin{${wanted}}`);
+        listType = wanted;
+      }
+      const item = (unordered?.[1] ?? ordered?.[1] ?? '').replace(/^\[[ xX]\]\s+/, '');
+      out.push(`\\item ${inlineMdToLatex(item)}`);
+      continue;
+    }
+    if (!line.trim()) {
+      flushPara();
+      closeList();
+      continue;
+    }
+    closeList();
+    para.push(line.trim().replace(/^>\s?/, ''));
+  }
+  flushPara();
+  closeList();
+  return out.join('\n');
+}
+
+async function runCloudMarkdownPdf(file) {
+  const workdir = await mkdtemp(join(tmpdir(), 'orz-mdpdf-'));
+  try {
+    const title = file.name.replace(/\.(md|markdown)$/i, '') || 'document';
+    const preamble = [
+      '\\documentclass[11pt]{article}',
+      '\\usepackage[margin=2.2cm]{geometry}',
+      '\\usepackage[colorlinks=true,urlcolor=blue]{hyperref}',
+      '\\usepackage{xcolor}',
+      '\\usepackage{graphicx}',
+    ].join('\n');
+    const xeFontLines = [
+      '\\usepackage{fontspec}',
+      '\\setmainfont{DejaVu Serif}',
+      '\\setsansfont{DejaVu Sans}',
+      '\\setmonofont{DejaVu Sans Mono}',
+    ].join('\n');
+    const body = markdownToLatexBody(file.content ?? '');
+    const makeDoc = (fontLines) =>
+      `${preamble}\n${fontLines}\n\\title{${escapeLatexText(title)}}\n\\author{}\n\\date{}\n\\begin{document}\n\\maketitle\n${body}\n\\end{document}\n`;
+
+    await writeFile(join(workdir, 'main.tex'), makeDoc(xeFontLines), 'utf8');
+    const xeArgs = ['-interaction=nonstopmode', '-halt-on-error', '-output-directory=' + workdir, 'main.tex'];
+    let result = await runCloudProcess('xelatex', xeArgs, workdir);
+    if (result.code !== 0) {
+      // Fall back to pdflatex (no fontspec) where xelatex/fonts are absent.
+      await writeFile(join(workdir, 'main.tex'), makeDoc('\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}'), 'utf8');
+      result = await runCloudProcess('pdflatex', xeArgs, workdir);
+    }
+    const pdfPath = join(workdir, 'main.pdf');
+    if (result.code === 0 && existsSync(pdfPath)) {
+      return { ok: true, pdf: await readFile(pdfPath) };
+    }
+    let log = '';
+    const logPath = join(workdir, 'main.log');
+    if (existsSync(logPath)) {
+      try {
+        log = readFileSync(logPath, 'utf8');
+      } catch {
+        log = '';
+      }
+    }
+    const combined = [log, result.stdout, result.stderr].filter(Boolean).join('\n');
+    return {
+      ok: false,
+      error: result.timedOut ? 'Export timed out after 60 seconds.' : 'Không xuất được PDF từ Markdown.',
+      log: combined.length > CLOUD_LATEX_LOG_MAX_CHARS ? combined.slice(-CLOUD_LATEX_LOG_MAX_CHARS) : combined || 'No compiler log was produced.',
+    };
+  } finally {
+    await rm(workdir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Fresh-enough sibling PDF bytes for a .tex file, or null. */
+async function siblingPdfBuffer(file) {
+  const sibling = findSiblingByName(file, pdfNameFor(file.name));
+  if (!sibling || sibling.content != null) return null;
+  const siblingMs = Date.parse(sibling.updated_at || '');
+  const sourceMs = Date.parse(file.updated_at || '');
+  if (Number.isFinite(siblingMs) && Number.isFinite(sourceMs) && siblingMs < sourceMs) return null;
+  const rootRow = cloudRootByKey(sibling.root_key);
+  if (!rootRow) return null;
+  const path = cloudBinaryPath(rootRow, sibling.user_id, sibling.id);
+  if (!existsSync(path)) return null;
+  return readFile(path);
+}
+
+function sendPdfBuffer(res, pdf, filename) {
+  res.writeHead(200, {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'geolocation=(), payment=(), usb=()',
+    'Content-Type': 'application/pdf',
+    'Content-Length': pdf.length,
+    'Content-Disposition': `inline; filename="${asciiFallbackFilename(filename)}"`,
+    'Content-Security-Policy': "frame-ancestors 'self'; default-src 'none'; sandbox",
+    'Cache-Control': 'private, max-age=300',
+  });
+  res.end(pdf);
+}
+
 async function runCloudLatex(file, engine) {
   const workdir = await mkdtemp(join(tmpdir(), 'orz-latex-'));
   try {
@@ -2301,7 +2616,7 @@ async function runCloudLatex(file, engine) {
 
 async function handleCloud(req, res, pathname, method, url) {
   // ---- public share view (no auth required) -------------------------------
-  const shareViewMatch = pathname.match(/^\/api\/cloud\/shares\/([^/]+)$/);
+  const shareViewMatch = pathname.match(/^\/api\/cloud\/shares\/([^/]+)(\/pdf)?$/);
   if (shareViewMatch && (method === 'GET' || method === 'PUT')) {
     const token = decodeURIComponent(shareViewMatch[1]);
     if (!SHARE_TOKEN_RE.test(token)) throw httpError(400, 'Invalid share link.');
@@ -2309,7 +2624,7 @@ async function handleCloud(req, res, pathname, method, url) {
       .prepare('SELECT * FROM cloud_shares WHERE token = ? AND revoked_at IS NULL')
       .get(token);
     if (!share) throw httpError(404, 'This share link is no longer active.');
-    if (method === 'GET') {
+    if (method === 'GET' && !pathname.endsWith('/pdf')) {
       const payload = { permission: share.permission, token };
       if (share.folder_id) {
         const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(share.folder_id);
@@ -2346,6 +2661,35 @@ async function handleCloud(req, res, pathname, method, url) {
         throw httpError(404, 'This share link is no longer active.');
       }
       sendJson(res, 200, payload);
+      return true;
+    }
+    if (method === 'GET' && pathname.endsWith('/pdf')) {
+      // Rendered PDF for a .tex file inside this share (view or edit link).
+      const fileId = url.searchParams.get('id') || '';
+      if (!CLOUD_ID_RE.test(fileId)) throw httpError(400, 'Invalid file id.');
+      if (!assertShareInScope(share, fileId)) {
+        throw httpError(403, 'This file is not part of the shared folder.');
+      }
+      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(fileId);
+      if (!file || file.kind !== 'tex' || file.content == null) {
+        throw httpError(404, 'No rendered PDF for this file.');
+      }
+      const engine = url.searchParams.get('engine') === 'xelatex' ? 'xelatex' : 'pdflatex';
+      let pdf = await siblingPdfBuffer(file).catch(() => null);
+      if (!pdf) {
+        const result = await runCloudLatex(file, engine);
+        if (!result.ok) {
+          sendJson(res, 422, { ok: false, engine, error: result.error, log: result.log });
+          return true;
+        }
+        pdf = result.pdf;
+        try {
+          await storePdfBesideSource(file, pdf);
+        } catch {
+          // Best-effort; the preview below still works.
+        }
+      }
+      sendPdfBuffer(res, pdf, pdfNameFor(file.name));
       return true;
     }
     // PUT: editing through a share link requires being signed in.
@@ -2536,7 +2880,7 @@ async function handleCloud(req, res, pathname, method, url) {
     return true;
   }
 
-  const fileMatch = pathname.match(/^\/api\/cloud\/files\/([^/]+)(\/(raw|share|compile|pdf))?$/);
+  const fileMatch = pathname.match(/^\/api\/cloud\/files\/([^/]+)(\/(raw|share|compile|pdf|export-pdf))?$/);
   if (fileMatch) {
     const id = decodeURIComponent(fileMatch[1]);
     if (!CLOUD_ID_RE.test(id)) throw httpError(400, 'Invalid file id.');
@@ -2583,22 +2927,51 @@ async function handleCloud(req, res, pathname, method, url) {
         throw httpError(404, 'File is missing on disk.');
       }
       const ext = file.name.split('.').pop()?.toLowerCase() || '';
-      const inlineImage =
-        url.searchParams.get('download') !== '1' &&
-        ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(ext);
       const mimes = {
         png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
         webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', avif: 'image/avif',
+        pdf: 'application/pdf',
+        mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime',
+        mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4',
+        flac: 'audio/flac',
+        txt: 'text/plain; charset=utf-8', log: 'text/plain; charset=utf-8',
+        json: 'application/json; charset=utf-8',
+        html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8',
+        js: 'text/javascript; charset=utf-8', csv: 'text/csv; charset=utf-8',
       };
-      res.writeHead(200, {
+      const inline = url.searchParams.get('download') !== '1' && Boolean(mimes[ext]);
+      // Honour a single byte-range so <video>/<audio> can seek instead of
+      // having to download the whole file first.
+      let start = 0;
+      let end = fileInfo.size - 1;
+      const range = req.headers.range;
+      const rangeMatch = typeof range === 'string' ? range.match(/^bytes=(\d*)-(\d*)$/) : null;
+      if (rangeMatch && fileInfo.size > 0) {
+        if (rangeMatch[1]) start = Number(rangeMatch[1]);
+        if (rangeMatch[2]) end = Number(rangeMatch[2]);
+        if (rangeMatch[1] && !rangeMatch[2] && start > 0) end = fileInfo.size - 1;
+        if (!rangeMatch[1] && rangeMatch[2]) {
+          const suffix = Number(rangeMatch[2]);
+          start = Math.max(0, fileInfo.size - suffix);
+          end = fileInfo.size - 1;
+        }
+        start = Math.max(0, Math.min(start, fileInfo.size - 1));
+        end = Math.max(start, Math.min(end, fileInfo.size - 1));
+      }
+      res.writeHead(rangeMatch ? 206 : 200, {
         ...SECURITY_HEADERS,
-        'Content-Type': inlineImage ? mimes[ext] : 'application/octet-stream',
-        'Content-Length': fileInfo.size,
-        'Content-Disposition': `${inlineImage ? 'inline' : 'attachment'}; filename="${asciiFallbackFilename(file.name)}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+        'Content-Type': inline ? mimes[ext] : 'application/octet-stream',
+        'Content-Length': end - start + 1,
+        ...(rangeMatch ? { 'Content-Range': `bytes ${start}-${end}/${fileInfo.size}` } : {}),
+        'Accept-Ranges': 'bytes',
+        'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${asciiFallbackFilename(file.name)}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
         'Content-Security-Policy': 'sandbox',
         'Cache-Control': 'private, max-age=300',
       });
-      const stream = createReadStream(filePath);
+      const stream = createReadStream(
+        filePath,
+        fileInfo.size > 0 ? { start, end } : undefined,
+      );
       stream.on('error', () => {
         if (!res.destroyed) res.destroy();
       });
@@ -2637,7 +3010,45 @@ async function handleCloud(req, res, pathname, method, url) {
         mkdirSync(dir, { recursive: true });
         await writeFile(join(dir, `${id}.pdf`), result.pdf, { mode: 0o600 }).catch(() => undefined);
       }
-      sendJson(res, 200, { ok: true, engine });
+      // A successful compile also leaves a real PDF file beside the .tex
+      // source (same folder/root, same base name) so it shows up in the
+      // workspace sidebar and in Cloud like any uploaded file. Storage is
+      // best-effort: a quota error must not fail an otherwise good build.
+      let pdfFile = null;
+      try {
+        pdfFile = await storePdfBesideSource(file, result.pdf);
+      } catch {
+        pdfFile = null;
+      }
+      sendJson(res, 200, { ok: true, engine, pdfFile });
+      return true;
+    }
+
+    if (sub === 'export-pdf') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+      if (file.kind !== 'md' || file.content == null) {
+        throw httpError(400, 'Only .md documents can be exported to PDF.');
+      }
+      enforceRateLimit(
+        `cloud-markdown-export:${user.id}`,
+        12,
+        5 * 60 * 1000,
+        'Too many PDF exports in a short time. Please wait a few minutes.',
+      );
+      const result = await runCloudMarkdownPdf(file);
+      if (!result.ok) {
+        sendJson(res, 200, { ok: false, error: result.error, log: result.log });
+        return true;
+      }
+      let pdfFile = null;
+      try {
+        pdfFile = await storePdfBesideSource(file, result.pdf);
+      } catch {
+        pdfFile = null;
+      }
+      sendJson(res, 200, { ok: true, pdfFile });
       return true;
     }
 
@@ -2651,7 +3062,8 @@ async function handleCloud(req, res, pathname, method, url) {
       const engine = url.searchParams.get('engine') === 'xelatex' ? 'xelatex' : 'pdflatex';
       const rootRow = cloudRootByKey(file.root_key);
       const cachePath = rootRow ? join(rootRow.path, file.user_id, `${id}.pdf`) : null;
-      let pdf = null;
+      let pdf = await siblingPdfBuffer(file).catch(() => null);
+      if (!pdf) {
       if (cachePath && existsSync(cachePath)) {
         try {
           const cacheStat = await stat(cachePath);
@@ -2673,6 +3085,12 @@ async function handleCloud(req, res, pathname, method, url) {
         if (cachePath) {
           await writeFile(cachePath, pdf, { mode: 0o600 }).catch(() => undefined);
         }
+        try {
+          await storePdfBesideSource(file, pdf);
+        } catch {
+          // Preview already succeeded; the sibling file is best-effort.
+        }
+      }
       }
       // Do NOT spread SECURITY_HEADERS here: it carries
       // 'X-Frame-Options: DENY', which makes the browser refuse to embed

@@ -198,6 +198,58 @@ export interface LatexCompileResult {
   engine: LatexEngine;
   log?: string;
   error?: string;
+  pdfFile?: CloudFileMeta | null;
+}
+
+export interface MarkdownExportResult {
+  ok: boolean;
+  error?: string;
+  log?: string;
+  pdfFile?: CloudFileMeta | null;
+}
+
+/** Export a .md file to a real .pdf stored beside the source. */
+export async function exportMarkdownPdf(id: string): Promise<MarkdownExportResult> {
+  return backendFetch<MarkdownExportResult>(`/api/cloud/files/${encodeURIComponent(id)}/export-pdf`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+/** URL of a .tex file's rendered PDF inside a public share (no login). */
+export function sharePdfUrl(token: string, fileId: string, engine: LatexEngine = 'pdflatex'): string {
+  const params = new URLSearchParams({ id: fileId, engine });
+  return `/api/cloud/shares/${encodeURIComponent(token)}/pdf?${params.toString()}`;
+}
+
+async function fetchBlobObjectUrl(path: string, fallback: string): Promise<string> {
+  const response = await fetch(backendUrl(path), { credentials: 'same-origin' });
+  if (!response.ok) {
+    let message = fallback;
+    try {
+      const parsed = (await response.json()) as { error?: string };
+      if (parsed?.error) message = parsed.error;
+    } catch {
+      // Keep the generic message.
+    }
+    throw new Error(message);
+  }
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
+}
+
+/** Fetch a shared .tex PDF as a blob URL (never frame-blocked by headers). */
+export async function fetchSharePdfObjectUrl(
+  token: string,
+  fileId: string,
+  engine: LatexEngine = 'pdflatex',
+): Promise<string> {
+  return fetchBlobObjectUrl(sharePdfUrl(token, fileId, engine), 'Chưa tải được PDF đã chia sẻ.');
+}
+
+/** Fetch any shared file's raw bytes as a blob URL (PDF preview in a share). */
+export async function fetchSharedRawObjectUrl(token: string, fileId: string): Promise<string> {
+  return fetchBlobObjectUrl(cloudRawUrl(fileId, token), 'Chưa tải được file đã chia sẻ.');
 }
 
 /** Compile a .tex file (and its project neighbours) with pdflatex/xelatex. */

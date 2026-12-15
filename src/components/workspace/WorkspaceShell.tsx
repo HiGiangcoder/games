@@ -27,6 +27,7 @@ import {
   uploadCloudFile,
   cloudRawUrl,
   compileCloudFile,
+  exportMarkdownPdf,
   fetchCloudPdfObjectUrl,
   type LatexEngine,
   type LatexCompileResult,
@@ -62,6 +63,8 @@ interface WorkspaceContextValue {
   compileResult: LatexCompileResult | null;
   compilePdfUrl: string | null;
   handleCompile: () => Promise<void>;
+  exportingPdf: boolean;
+  handleExportPdf: () => Promise<void>;
   shareOpen: boolean;
   setShareOpen: (open: boolean) => void;
   shareTargetScope: 'file' | 'folder';
@@ -102,6 +105,8 @@ export function WorkspacePreviewActions() {
     handleRevokeShare,
     currentFolder,
     currentFile,
+    exportingPdf,
+    handleExportPdf,
   } = useWorkspaceCtx();
 
   return (
@@ -112,6 +117,17 @@ export function WorkspacePreviewActions() {
       <button type="button" className="btn ws-action-btn" disabled={busy} onClick={() => void handleSave()} title="Lưu (Ctrl/Cmd+S)">
         {busy ? 'Đang lưu…' : 'Lưu'}
       </button>
+      {kind === 'markdown' && (
+        <button
+          type="button"
+          className="btn ws-action-btn"
+          disabled={busy || exportingPdf}
+          onClick={() => void handleExportPdf()}
+          title="Xuất PDF lưu cạnh file .md này"
+        >
+          {exportingPdf ? 'Đang xuất PDF…' : '⤓ Export PDF'}
+        </button>
+      )}
       {kind === 'latex' && (
         <>
           <select
@@ -216,7 +232,7 @@ export function WorkspacePreviewActions() {
               </>
             ) : (
               <button type="button" className="btn" onClick={() => void handleCreateShare()} disabled={!currentFile && !currentFolder}>
-                Tạo link
+                Tạo &amp; share (tự copy link)
               </button>
             )}
           </div>
@@ -689,6 +705,9 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       const result = await compileCloudFile(target.id, latexEngine);
       setCompileResult(result);
       if (result.ok) {
+        if (result.pdfFile) {
+          setNotice(`Đã biên dịch và lưu ${result.pdfFile.name} cùng thư mục với ${target.name}.`);
+        }
         // Load the PDF bytes through fetch and display them from a blob
         // URL: pointing the <iframe> straight at /pdf gets blocked by the
         // API's X-Frame-Options header ("refused to connect"), while a
@@ -1006,12 +1025,62 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         setSaveError('Hãy mở hoặc lưu một tài liệu trước khi chia sẻ.');
         return;
       }
-      setNotice(`Link chia sẻ: /s/${token}`);
+      const fullUrl = `${window.location.origin}/s/${token}`;
       await loadTree();
+      try {
+        await navigator.clipboard.writeText(fullUrl);
+        setNotice(`Đã copy link chia sẻ: ${fullUrl}`);
+      } catch {
+        setSaveError(`Đã tạo link nhưng trình duyệt chặn tự copy. Copy tay link này: ${fullUrl}`);
+      }
     } catch (err) {
       setSaveError(errorMessage(err));
     }
   }, [currentFile, currentFolder, loadTree, sharePermission, shareTargetScope]);
+
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const handleExportPdf = useCallback(async () => {
+    if (kind !== 'markdown') return;
+    setExportingPdf(true);
+    setSaveError(null);
+    try {
+      // Export what is on screen: persist first, like compile does.
+      let target = currentFile;
+      if (!target) {
+        target = await createCloudFile({
+          rootKey: effectiveRootKey,
+          folderId: currentFolder?.id ?? null,
+          name: fileName.trim() || 'note.md',
+          source: 'markdown',
+          content: source,
+        });
+      } else {
+        target = await saveCloudFile(target.id, {
+          name: fileName.trim() || target.name,
+          content: source,
+        });
+      }
+      setCurrentFile(target);
+      setFileName(target.name);
+      savedSnapshotRef.current = { name: target.name, source: target.content ?? source };
+      const result = await exportMarkdownPdf(target.id);
+      if (result.ok) {
+        setNotice(
+          result.pdfFile
+            ? `Đã xuất ${result.pdfFile.name} cùng vị trí với ${target.name}.`
+            : `Đã xuất PDF cho ${target.name}.`,
+        );
+      } else {
+        setSaveError(result.error || 'Không xuất được PDF.');
+      }
+      await loadTree();
+    } catch (err) {
+      setSaveError(errorMessage(err));
+    } finally {
+      setExportingPdf(false);
+    }
+  }, [kind, currentFile, currentFolder, effectiveRootKey, fileName, source, loadTree]);
 
   const handleRevokeShare = useCallback(async () => {
     const token = (shareTargetScope === 'folder' ? currentFolder?.share : currentFile?.share)?.token;
@@ -1058,6 +1127,8 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       currentShare,
       handleCreateShare,
       handleRevokeShare,
+      exportingPdf,
+      handleExportPdf,
     }),
     [
       kind,
@@ -1085,6 +1156,8 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       currentShare,
       handleCreateShare,
       handleRevokeShare,
+      exportingPdf,
+      handleExportPdf,
     ],
   );
 
