@@ -28,6 +28,39 @@
   min-width: 0;
 }
 
+/* 3-mode switcher (Games / LaTeX / Cloud) beside the brand; hidden in-game. */
+.header-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(186, 214, 255, 0.16);
+  background: rgba(17, 24, 39, 0.8);
+}
+
+.header-mode {
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  user-select: none;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.header-mode:hover {
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.header-mode-active {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.3), rgba(168, 85, 247, 0.24));
+  color: #e0f2fe;
+}
+
 .header-game-title {
   display: inline-flex;
   align-items: center;
@@ -39,6 +72,14 @@
   letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.header-workspace-title {
+  flex: 0 0 auto;
+  padding-right: 10px;
+  margin-right: 2px;
+  border-right: 1px solid rgba(186, 214, 255, 0.18);
+  max-width: 220px;
 }
 
 .header-game-title-text {
@@ -106,7 +147,8 @@
 
 .brand-link {
   display: inline-flex;
-  flex: 0 0 auto;
+  flex: 0 0 148px;
+  width: 148px;
   align-items: center;
   gap: 10px;
   font-weight: 700;
@@ -114,6 +156,14 @@
   letter-spacing: -0.02em;
   white-space: nowrap;
   user-select: none;
+  overflow: hidden;
+}
+
+.brand-text {
+  display: inline-block;
+  width: 96px;
+  flex: 0 0 96px;
+  overflow: hidden;
 }
 
 .brand-mark {
@@ -126,7 +176,11 @@
   background: linear-gradient(135deg, rgba(125, 211, 252, 0.22), rgba(252, 211, 77, 0.2));
   border: 1px solid rgba(252, 211, 77, 0.36);
   box-shadow: 0 0 14px -4px rgba(252, 211, 77, 0.45);
-  font-size: 1.05rem;
+  color: #fef3c7;
+}
+
+.brand-mark svg {
+  display: block;
 }
 
 .brand-accent {
@@ -256,5 +310,10 @@
   .header-game-btn {
     padding: 6px 8px;
     font-size: 0.78rem;
+  }
+
+  .header-mode {
+    padding: 5px 9px;
+    font-size: 0.8rem;
   }
 }

@@ -3,8 +3,11 @@ import { Link } from 'react-router-dom';
 import { getProfile, subscribeProfile, type AuthProfile } from '@/lib/auth';
 import { formatChatPreview } from '@/lib/chat';
 import {
+  createAdminCloudRoot,
+  deleteAdminCloudRoot,
   deleteAdminMessage,
   deleteAdminProfile,
+  fetchAdminCloudRoots,
   fetchAdminDataRequests,
   fetchAdminLogs,
   fetchAdminMessages,
@@ -14,6 +17,9 @@ import {
   resolveAdminReport,
   setAdminUserDisabled,
   setAdminUserRole,
+  setAdminUserStorageQuota,
+  updateAdminCloudRoot,
+  type AdminCloudRoot,
   type AdminDataRequestRow,
   type AdminLogRow,
   type AdminMessageRow,
@@ -38,6 +44,9 @@ export function AdminPage() {
   const [userQuery, setUserQuery] = useState('');
   const [messageQuery, setMessageQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [quotaDrafts, setQuotaDrafts] = useState<Record<string, string>>({});
+  const [cloudRoots, setCloudRoots] = useState<AdminCloudRoot[]>([]);
+  const [rootDraft, setRootDraft] = useState({ key: '', label: '', path: '' });
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -62,6 +71,9 @@ export function AdminPage() {
       setReports(nextReports);
       setDataRequests(nextDataRequests);
       setLogs(nextLogs);
+      fetchAdminCloudRoots()
+        .then(setCloudRoots)
+        .catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load admin data.');
     }
@@ -396,6 +408,7 @@ export function AdminPage() {
                 <th>Trạng thái</th>
                 <th>Đồng ý chính sách</th>
                 <th>Ngày tạo</th>
+                <th>Cloud (GB)</th>
                 <th>Thao tác</th>
               </tr>
             </thead>
@@ -425,6 +438,47 @@ export function AdminPage() {
                     </td>
                     <td>{user.privacyConsentAt ? formatDate(user.privacyConsentAt) : 'Legacy'}</td>
                     <td>{formatDate(user.createdAt)}</td>
+                    <td>
+                      <div className="admin-quota-cell">
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          className="admin-quota-input"
+                          value={quotaDrafts[user.id] ?? String(user.storageQuotaGb ?? 0)}
+                          onChange={(e) =>
+                            setQuotaDrafts((prev) => ({ ...prev, [user.id]: e.target.value }))
+                          }
+                          aria-label={`Cloud quota GB for ${user.username}`}
+                        />
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busy}
+                          onClick={() => {
+                            const gb = Number(quotaDrafts[user.id] ?? user.storageQuotaGb ?? 0);
+                            if (!Number.isFinite(gb) || gb < 0) {
+                              setError('Storage quota must be 0 GB or more.');
+                              return;
+                            }
+                            void runAction(
+                              user.id,
+                              () =>
+                                setAdminUserStorageQuota(user, gb).then(() => {
+                                  setQuotaDrafts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[user.id];
+                                    return next;
+                                  });
+                                }),
+                              `Đã cấp ${gb} GB Cloud cho @${user.username}.`,
+                            );
+                          }}
+                        >
+                          Lưu
+                        </button>
+                      </div>
+                    </td>
                     <td>
                       <div className="admin-actions">
                         {user.isDisabled ? (
@@ -586,6 +640,128 @@ export function AdminPage() {
               {messages.length === 0 && (
                 <tr>
                   <td colSpan={4}>Chưa có tin nhắn nào khớp tìm kiếm.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="admin-card">
+        <div className="admin-card-head">
+          <h2>Ổ cứng Cloud ({cloudRoots.length})</h2>
+          <form
+            className="admin-search"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!rootDraft.key.trim() || !rootDraft.label.trim() || !rootDraft.path.trim()) return;
+              void runAction(
+                'cloud-root-new',
+                async () => {
+                  await createAdminCloudRoot({
+                    key: rootDraft.key.trim(),
+                    label: rootDraft.label.trim(),
+                    path: rootDraft.path.trim(),
+                  });
+                  setRootDraft({ key: '', label: '', path: '' });
+                },
+                'Đã thêm ổ cứng mới.',
+              );
+            }}
+          >
+            <input
+              value={rootDraft.key}
+              onChange={(e) => setRootDraft((d) => ({ ...d, key: e.target.value }))}
+              placeholder="key (vd ssd2)"
+              aria-label="Disk key"
+            />
+            <input
+              value={rootDraft.label}
+              onChange={(e) => setRootDraft((d) => ({ ...d, label: e.target.value }))}
+              placeholder="Nhãn hiển thị"
+              aria-label="Disk label"
+            />
+            <input
+              value={rootDraft.path}
+              onChange={(e) => setRootDraft((d) => ({ ...d, path: e.target.value }))}
+              placeholder="Đường dẫn tuyệt đối (vd /mnt/SSD2/cloud)"
+              aria-label="Disk path"
+              style={{ minWidth: 220 }}
+            />
+            <button type="submit" className="btn" disabled={busyId === 'cloud-root-new'}>
+              Thêm ổ
+            </button>
+          </form>
+        </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>Key</th>
+                <th>Nhãn</th>
+                <th>Đường dẫn</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cloudRoots.map((root) => (
+                <tr key={root.id}>
+                  <td>
+                    <strong>{root.key}</strong>
+                  </td>
+                  <td>{root.label}</td>
+                  <td>
+                    <span className="admin-muted">{root.path}</span>
+                  </td>
+                  <td>
+                    {root.enabled ? (
+                      <span className="admin-badge">Đang dùng</span>
+                    ) : (
+                      <span className="admin-badge admin-badge-disabled">Đã tắt</span>
+                    )}
+                  </td>
+                  <td>
+                    <div className="admin-actions">
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busyId === root.id}
+                          onClick={() =>
+                          void runAction(
+                            root.id,
+                            async () => {
+                              await updateAdminCloudRoot(root.id, { enabled: !root.enabled });
+                            },
+                            root.enabled ? `Đã tắt ổ ${root.key}.` : `Đã bật ổ ${root.key}.`,
+                          )
+                        }
+                      >
+                        {root.enabled ? 'Tắt' : 'Bật'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={busyId === root.id}
+                        onClick={() => {
+                          if (window.confirm(`Xóa ổ "${root.key}"? (chỉ khi ổ trống)`)) {
+                            void runAction(
+                              root.id,
+                              () => deleteAdminCloudRoot(root.id),
+                              `Đã xóa ổ ${root.key}.`,
+                            );
+                          }
+                        }}
+                      >
+                        Xóa
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {cloudRoots.length === 0 && (
+                <tr>
+                  <td colSpan={5}>Chưa có ổ cứng nào.</td>
                 </tr>
               )}
             </tbody>

@@ -19,7 +19,7 @@ import { FriendAction, GroupFriendAction } from '@/components/chat/FriendAction'
 import { friendStatusOf, type FriendBundle, type FriendStatus } from '@/lib/friends';
 import { getGameById } from '@/games/registry';
 import { playSfx } from '@/lib/audioAssets';
-import { isAmbientActive, subscribeAmbient } from '@/lib/ambientMotion';
+import { isAmbientActive, subscribeAmbient, useFreezeMode } from '@/lib/ambientMotion';
 import {
   CHAT_ATTACHMENT_MAX_BYTES,
   REPORT_REASON_OPTIONS,
@@ -2748,6 +2748,8 @@ export function ChatDock() {
   const [suggestions, setSuggestions] = useState<ChatPeer[]>([]);
   const [searchState, setSearchState] = useState<'idle' | 'searching' | 'done'>('idle');
   const [authOpen, setAuthOpen] = useState(false);
+  // CPU & RAM saver: drop the moon light-ray canvas entirely while frozen.
+  const frozen = useFreezeMode();
 
   // Taskbar tab: Friends (left) | Recent (middle) | Online (right)
   const [presence, setPresence] = useState<PresenceSnapshot>(getPresenceSnapshot);
@@ -3413,12 +3415,14 @@ export function ChatDock() {
 
   return (
     <>
-      <MoonRaysBackdrop
-        railTop={railTop}
-        visible={!panelOpen}
-        dragging={railDragging}
-        brightness={moonBrightness}
-      />
+      {!frozen && (
+        <MoonRaysBackdrop
+          railTop={railTop}
+          visible={!panelOpen}
+          dragging={railDragging}
+          brightness={moonBrightness}
+        />
+      )}
 
       <button
         type="button"

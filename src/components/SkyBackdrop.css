@@ -7,7 +7,6 @@
   pointer-events: none;
   overflow: hidden;
   background:
-    radial-gradient(ellipse 90% 55% at 50% -10%, rgba(56, 189, 248, 0.16), transparent 68%),
     radial-gradient(ellipse 65% 48% at 15% 18%, rgba(129, 140, 248, 0.14), transparent 65%),
     radial-gradient(ellipse 55% 45% at 88% 12%, rgba(96, 165, 250, 0.1), transparent 62%),
     linear-gradient(180deg, #030612 0%, #070d24 44%, #0c1738 82%, #11214a 100%);
@@ -18,14 +17,6 @@
 .sky-nebula {
   position: absolute;
   border-radius: 50%;
-}
-
-.sky-nebula-top {
-  top: -14%;
-  left: 22%;
-  width: 56vw;
-  height: 36vh;
-  background: radial-gradient(circle, rgba(96, 165, 250, 0.15), rgba(167, 139, 250, 0.09) 55%, transparent 75%);
 }
 
 .sky-nebula-horizon {

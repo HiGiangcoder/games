@@ -14,12 +14,15 @@
   },
   "dependencies": {
     "@types/three": "^0.187.0",
+    "katex": "^0.19.1",
+    "marked": "^18.4.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.6.0",
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@types/katex": "^0.16.8",
     "@types/node": "^26.6.12",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

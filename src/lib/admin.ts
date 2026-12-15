@@ -11,6 +11,8 @@ export interface AdminUserRow {
   disabledAt: string | null;
   disabledReason: string | null;
   privacyConsentAt: string | null;
+  /** Cloud workspace quota in GB; new accounts start at 0. */
+  storageQuotaGb?: number;
   createdAt: string | null;
   updatedAt: string | null;
 }
@@ -120,6 +122,57 @@ export async function setAdminUserRole(
     method: 'PATCH',
     body: JSON.stringify({ role }),
   });
+}
+
+export async function setAdminUserStorageQuota(target: AdminUserRow, quotaGb: number): Promise<void> {
+  if (!Number.isFinite(quotaGb) || quotaGb < 0) {
+    throw new Error('Storage quota must be 0 GB or more.');
+  }
+  await backendFetch(`/api/admin/users/${encodeURIComponent(target.id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ storageQuotaGb: quotaGb }),
+  });
+}
+
+export interface AdminCloudRoot {
+  id: string;
+  key: string;
+  label: string;
+  path: string;
+  enabled: boolean;
+  createdAt: string | null;
+}
+
+export async function fetchAdminCloudRoots(): Promise<AdminCloudRoot[]> {
+  const data = await backendFetch<{ roots: AdminCloudRoot[] }>('/api/admin/cloud-roots');
+  return data.roots ?? [];
+}
+
+export async function createAdminCloudRoot(body: {
+  key: string;
+  label: string;
+  path: string;
+}): Promise<AdminCloudRoot> {
+  const data = await backendFetch<{ root: AdminCloudRoot }>('/api/admin/cloud-roots', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  return data.root;
+}
+
+export async function updateAdminCloudRoot(
+  id: string,
+  patch: { label?: string; enabled?: boolean; path?: string },
+): Promise<AdminCloudRoot> {
+  const data = await backendFetch<{ root: AdminCloudRoot }>(
+    `/api/admin/cloud-roots/${encodeURIComponent(id)}`,
+    { method: 'PATCH', body: JSON.stringify(patch) },
+  );
+  return data.root;
+}
+
+export async function deleteAdminCloudRoot(id: string): Promise<void> {
+  await backendFetch(`/api/admin/cloud-roots/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export async function deleteAdminProfile(target: AdminUserRow): Promise<void> {

@@ -1,8 +1,10 @@
 import { createServer } from 'node:http';
 import { createHmac } from 'node:crypto';
-import { createReadStream, mkdirSync } from 'node:fs';
-import { appendFile, stat, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFile, copyFile, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import {
   openDatabase,
   publicUser,
@@ -770,6 +772,18 @@ async function handleAuth(req, res, pathname, method) {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
     const user = requireUser(req);
     sendJson(res, 200, { user: profileRowToClient(user) });
+    return true;
+  }
+
+  if (pathname === '/api/cloud/quota') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    // New accounts start at 0 GB; a specific amount is granted by an admin.
+    const user = optionalUser(req);
+    const quotaGb =
+      user && typeof user.storage_quota_gb === 'number' && Number.isFinite(user.storage_quota_gb)
+        ? Math.max(0, user.storage_quota_gb)
+        : 0;
+    sendJson(res, 200, { quotaGb, usedGb: user ? cloudUsedGb(user.id) : 0 });
     return true;
   }
 
@@ -2005,6 +2019,783 @@ async function handleMultiplayer(req, res, pathname, method, url) {
   return false;
 }
 
+// ── Cloud workspace (files, folders, roots, shares) ───────────────────────
+// Text documents (.tex/.md) live in the DB `content` column; uploaded
+// binaries live on disk under the admin-chosen root path. Folder/file names
+// are DB-only metadata (never touched as filesystem paths), so there is no
+// directory-traversal surface — on-disk paths are built from server ids.
+
+const CLOUD_TEXT_MAX_BYTES = 2 * 1024 * 1024;
+const CLOUD_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+const CLOUD_ID_RE = /^[a-zA-Z0-9_-]{3,64}$/;
+const SHARE_TOKEN_RE = /^[a-zA-Z0-9_-]{16,80}$/;
+const CLOUD_LATEX_ENGINES = new Set(['pdflatex', 'xelatex']);
+const CLOUD_LATEX_TIMEOUT_MS = 60_000;
+const CLOUD_LATEX_LOG_MAX_CHARS = 20_000;
+
+function cloudTextBytes(text) {
+  return Buffer.byteLength(text ?? '', 'utf8');
+}
+
+function cloudUsedGb(userId) {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(size_bytes), 0) + COALESCE(SUM(CASE WHEN content IS NOT NULL THEN LENGTH(CAST(content AS BLOB)) ELSE 0 END), 0) AS used
+       FROM cloud_files WHERE user_id = ?`,
+    )
+    .get(userId);
+  return (Number(row?.used) || 0) / 1024 ** 3;
+}
+
+function cloudUsedBytes(userId) {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(size_bytes), 0) + COALESCE(SUM(CASE WHEN content IS NOT NULL THEN LENGTH(CAST(content AS BLOB)) ELSE 0 END), 0) AS used
+       FROM cloud_files WHERE user_id = ?`,
+    )
+    .get(userId);
+  return Number(row?.used) || 0;
+}
+
+function cloudQuotaBytes(user) {
+  const gb = Number(user?.storage_quota_gb);
+  return Number.isFinite(gb) && gb > 0 ? gb * 1024 ** 3 : 0;
+}
+
+function assertCloudQuota(userId, user, additionalBytes) {
+  const used = cloudUsedBytes(userId);
+  if (used + additionalBytes > cloudQuotaBytes(user)) {
+    throw httpError(413, 'Exceeds storage quota. Ask an admin for more GB.');
+  }
+}
+
+function cloudRootByKey(key) {
+  return db.prepare('SELECT * FROM cloud_roots WHERE key = ?').get(key);
+}
+
+function requireCloudRoot(key) {
+  if (typeof key !== 'string' || !key) throw httpError(400, 'A storage disk (root) is required.');
+  const row = cloudRootByKey(key);
+  if (!row || row.enabled !== 1) throw httpError(400, 'This disk is not available.');
+  return row;
+}
+
+function cloudFileKind(name) {
+  const ext = String(name || '').split('.').pop()?.toLowerCase() || '';
+  if (ext === 'tex') return 'tex';
+  if (ext === 'md' || ext === 'markdown') return 'md';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'].includes(ext)) return 'image';
+  return 'other';
+}
+
+function sanitizeCloudName(raw, fallback) {
+  const cleaned = String(raw || '')
+    .replace(/[\\/<>:"|?*\x00-\x1f]/g, '_')
+    .trim()
+    .slice(0, 120);
+  if (!cleaned || cleaned === '.' || cleaned === '..') return fallback;
+  return cleaned;
+}
+
+function mapCloudFolder(row) {
+  const share = db
+    .prepare(
+      `SELECT * FROM cloud_shares WHERE revoked_at IS NULL AND folder_id = ?
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+    .get(row.id);
+  return {
+    id: row.id,
+    rootKey: row.root_key,
+    parentId: row.parent_id ?? null,
+    name: row.name,
+    template: row.template ?? null,
+    createdAt: normalizeTimestamp(row.created_at),
+    share: share ? { token: share.token, permission: share.permission } : null,
+  };
+}
+
+function mapCloudFile(row, { includeContent = false } = {}) {
+  const share = db
+    .prepare(
+      `SELECT * FROM cloud_shares WHERE revoked_at IS NULL AND file_id = ?
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+    .get(row.id);
+  const mapped = {
+    id: row.id,
+    folderId: row.folder_id ?? null,
+    rootKey: row.root_key,
+    name: row.name,
+    kind: row.kind,
+    source: row.source,
+    sizeBytes: Number(row.size_bytes) || (row.content != null ? cloudTextBytes(row.content) : 0),
+    createdAt: normalizeTimestamp(row.created_at),
+    updatedAt: normalizeTimestamp(row.updated_at),
+    share: share ? { token: share.token, permission: share.permission } : null,
+  };
+  if (includeContent) mapped.content = row.content ?? null;
+  return mapped;
+}
+
+function cloudFolderDescendants(userId, folderId) {
+  const out = new Set([folderId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const rows = db.prepare('SELECT id, parent_id FROM cloud_folders WHERE user_id = ?').all(userId);
+    for (const row of rows) {
+      if (row.parent_id && out.has(row.parent_id) && !out.has(row.id)) {
+        out.add(row.id);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
+function assertShareInScope(share, fileId) {
+  if (share.file_id) return share.file_id === fileId;
+  if (!share.folder_id) return false;
+  const file = db.prepare('SELECT folder_id FROM cloud_files WHERE id = ?').get(fileId);
+  if (!file) return false;
+  if (!file.folder_id) return false;
+  const ownerId = db.prepare('SELECT user_id FROM cloud_folders WHERE id = ?').get(share.folder_id)?.user_id;
+  if (!ownerId) return false;
+  return cloudFolderDescendants(ownerId, share.folder_id).has(file.folder_id);
+}
+
+function cloudBinaryPath(rootRow, userId, fileId) {
+  return join(rootRow.path, userId, fileId);
+}
+
+function runCloudProcess(command, args, cwd) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const child = spawn(command, args, {
+      cwd,
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        // Keep TeX from writing into the user's HOME and cap its chatter.
+        HOME: cwd,
+        max_print_line: '1000',
+      },
+    });
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        child.kill('SIGKILL');
+        resolve({ code: -1, stdout, stderr, timedOut: true });
+      }
+    }, CLOUD_LATEX_TIMEOUT_MS);
+    const append = (current, chunk) => {
+      const next = current + chunk.toString('utf8');
+      return next.length > 200_000 ? next.slice(-200_000) : next;
+    };
+    child.stdout.on('data', (chunk) => {
+      stdout = append(stdout, chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr = append(stderr, chunk);
+    });
+    child.on('error', (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code: -1, stdout, stderr: `${stderr}\n${error.message}`, timedOut: false });
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code: code ?? -1, stdout, stderr, timedOut: false });
+    });
+  });
+}
+
+function safeCloudLatexName(name, fallback = 'main.tex') {
+  const cleaned = sanitizeCloudName(name, fallback).replace(/[^A-Za-z0-9._-]/g, '_');
+  return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : fallback;
+}
+
+async function runCloudLatex(file, engine) {
+  const workdir = await mkdtemp(join(tmpdir(), 'orz-latex-'));
+  try {
+    const jobBase =
+      basename(file.name).replace(/\.tex$/i, '').replace(/[^A-Za-z0-9_-]/g, '_') || 'main';
+    const mainName = `${jobBase}.tex`;
+    const writeText = async (name, content) => {
+      await writeFile(join(workdir, name), content, 'utf8');
+    };
+    const writeBinary = async (row) => {
+      const rootRow = cloudRootByKey(row.root_key);
+      if (!rootRow) return;
+      const source = cloudBinaryPath(rootRow, row.user_id, row.id);
+      if (!existsSync(source)) return;
+      await copyFile(source, join(workdir, safeCloudLatexName(row.name, row.id))).catch(() => undefined);
+    };
+
+    const rows = file.folder_id
+      ? db
+          .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND folder_id = ? ORDER BY name ASC')
+          .all(file.user_id, file.folder_id)
+      : [file];
+    for (const row of rows) {
+      if (row.id === file.id) continue;
+      const destinationName = safeCloudLatexName(row.name, row.id);
+      if (row.content != null) await writeText(destinationName, row.content);
+      else await writeBinary(row);
+    }
+    await writeText(mainName, file.content ?? '');
+
+    const args = [`-interaction=nonstopmode`, `-halt-on-error`, `-output-directory=${workdir}`, mainName];
+    let result = await runCloudProcess(engine, args, workdir);
+    // Second pass so \ref / table-of-contents style aux data settles.
+    if (result.code === 0) {
+      const second = await runCloudProcess(engine, args, workdir);
+      result = {
+        ...second,
+        stdout: `${result.stdout}\n${second.stdout}`,
+        stderr: `${result.stderr}\n${second.stderr}`,
+      };
+    }
+
+    const pdfPath = join(workdir, `${jobBase}.pdf`);
+    if (result.code === 0 && existsSync(pdfPath)) {
+      const pdf = await readFile(pdfPath);
+      return { ok: true, engine, pdf };
+    }
+
+    let log = '';
+    const logPath = join(workdir, `${jobBase}.log`);
+    if (existsSync(logPath)) {
+      try {
+        log = readFileSync(logPath, 'utf8');
+      } catch {
+        log = '';
+      }
+    }
+    const combined = [log, result.stdout, result.stderr].filter(Boolean).join('\n');
+    const trimmed =
+      combined.length > CLOUD_LATEX_LOG_MAX_CHARS
+        ? combined.slice(-CLOUD_LATEX_LOG_MAX_CHARS)
+        : combined;
+    return {
+      ok: false,
+      engine,
+      error: result.timedOut
+        ? 'Compilation timed out after 60 seconds.'
+        : 'LaTeX compilation failed.',
+      log: trimmed || 'No compiler log was produced.',
+    };
+  } finally {
+    await rm(workdir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function handleCloud(req, res, pathname, method, url) {
+  // ---- public share view (no auth required) -------------------------------
+  const shareViewMatch = pathname.match(/^\/api\/cloud\/shares\/([^/]+)$/);
+  if (shareViewMatch && (method === 'GET' || method === 'PUT')) {
+    const token = decodeURIComponent(shareViewMatch[1]);
+    if (!SHARE_TOKEN_RE.test(token)) throw httpError(400, 'Invalid share link.');
+    const share = db
+      .prepare('SELECT * FROM cloud_shares WHERE token = ? AND revoked_at IS NULL')
+      .get(token);
+    if (!share) throw httpError(404, 'This share link is no longer active.');
+    if (method === 'GET') {
+      const payload = { permission: share.permission, token };
+      if (share.folder_id) {
+        const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(share.folder_id);
+        if (!folder) throw httpError(404, 'Shared folder not found.');
+        const ids = cloudFolderDescendants(folder.user_id, folder.id);
+        const files = db
+          .prepare('SELECT * FROM cloud_files WHERE user_id = ? ORDER BY name ASC')
+          .all(folder.user_id)
+          .filter((f) => f.folder_id && ids.has(f.folder_id));
+        const folders = db
+          .prepare('SELECT * FROM cloud_folders WHERE user_id = ? ORDER BY name ASC')
+          .all(folder.user_id)
+          .filter((f) => ids.has(f.id));
+        payload.folder = {
+          meta: {
+            id: folder.id,
+            name: folder.name,
+            template: folder.template ?? null,
+            createdAt: normalizeTimestamp(folder.created_at),
+          },
+          folders: folders.map((f) => ({
+            id: f.id,
+            parentId: f.parent_id ?? null,
+            name: f.name,
+            template: f.template ?? null,
+          })),
+          files: files.map((f) => mapCloudFile(f)),
+        };
+      } else if (share.file_id) {
+        const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(share.file_id);
+        if (!file) throw httpError(404, 'Shared file not found.');
+        payload.file = mapCloudFile(file, { includeContent: file.content != null });
+      } else {
+        throw httpError(404, 'This share link is no longer active.');
+      }
+      sendJson(res, 200, payload);
+      return true;
+    }
+    // PUT: editing through a share link requires being signed in.
+    const editor = requireUser(req);
+    if (share.permission !== 'edit') {
+      throw httpError(403, 'This link is view-only.');
+    }
+    const body = await readJson(req);
+    const fileId = typeof body.fileId === 'string' ? body.fileId : '';
+    const content = typeof body.content === 'string' ? body.content : null;
+    if (!CLOUD_ID_RE.test(fileId) || content == null) throw httpError(400, 'Invalid save payload.');
+    if (!assertShareInScope(share, fileId)) {
+      throw httpError(403, 'This file is not part of the shared folder.');
+    }
+    const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(fileId);
+    if (!file || file.content == null) throw httpError(400, 'Only text documents can be edited.');
+    if (cloudTextBytes(content) > CLOUD_TEXT_MAX_BYTES) {
+      throw httpError(413, 'Document is too large (2 MB limit).');
+    }
+    const owner = findUserById(db, share.created_by);
+    if (!owner) throw httpError(404, 'Share owner not found.');
+    const delta = cloudTextBytes(content) - cloudTextBytes(file.content);
+    if (delta > 0) assertCloudQuota(owner.id, owner, delta);
+    db.prepare('UPDATE cloud_files SET content = ?, updated_at = ? WHERE id = ?').run(
+      content,
+      nowIso(),
+      fileId,
+    );
+    sendJson(res, 200, { ok: true, updatedAt: nowIso() });
+    return true;
+  }
+
+  if (!pathname.startsWith('/api/cloud/')) return false;
+
+  // ---- roots ---------------------------------------------------------------
+  if (pathname === '/api/cloud/roots') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    requireUser(req);
+    const rows = db
+      .prepare('SELECT key, label, enabled FROM cloud_roots ORDER BY created_at ASC')
+      .all()
+      .filter((r) => r.enabled === 1)
+      .map((r) => ({ key: r.key, label: r.label }));
+    sendJson(res, 200, { roots: rows });
+    return true;
+  }
+
+  const user = requireUser(req);
+
+  if (pathname === '/api/cloud/tree') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    const folders = db
+      .prepare('SELECT * FROM cloud_folders WHERE user_id = ? ORDER BY name ASC')
+      .all(user.id)
+      .map(mapCloudFolder);
+    const files = db
+      .prepare('SELECT * FROM cloud_files WHERE user_id = ? ORDER BY name ASC')
+      .all(user.id)
+      .map((f) => mapCloudFile(f));
+    sendJson(res, 200, { folders, files, quotaGb: Number(user.storage_quota_gb) || 0, usedGb: cloudUsedGb(user.id) });
+    return true;
+  }
+
+  // ---- folders -------------------------------------------------------------
+  if (pathname === '/api/cloud/folders') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const body = await readJson(req);
+    const root = requireCloudRoot(typeof body.rootKey === 'string' ? body.rootKey : '');
+    let parentId = null;
+    if (body.parentId) {
+      if (typeof body.parentId !== 'string' || !CLOUD_ID_RE.test(body.parentId)) {
+        throw httpError(400, 'Invalid parent folder.');
+      }
+      const parent = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(body.parentId);
+      if (!parent || parent.user_id !== user.id) throw httpError(404, 'Parent folder not found.');
+      parentId = parent.id;
+    }
+    const name = sanitizeCloudName(body.name, 'Thư mục');
+    const template = body.template === 'md-project' ? 'md-project' : null;
+    mkdirSync(join(root.path, user.id), { recursive: true });
+    const id = uid('cfld');
+    db.prepare(
+      'INSERT INTO cloud_folders (id, user_id, root_key, parent_id, name, template) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(id, user.id, root.key, parentId, name, template);
+    const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(id);
+    sendJson(res, 201, { folder: mapCloudFolder(folder) });
+    return true;
+  }
+
+  const folderDeleteMatch = pathname.match(/^\/api\/cloud\/folders\/([^/]+)$/);
+  if (folderDeleteMatch) {
+    if (method !== 'DELETE') throw httpError(405, 'Method not allowed.');
+    const id = decodeURIComponent(folderDeleteMatch[1]);
+    if (!CLOUD_ID_RE.test(id)) throw httpError(400, 'Invalid folder id.');
+    const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(id);
+    if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
+    const doomed = cloudFolderDescendants(user.id, id);
+    const fileRows = db
+      .prepare('SELECT * FROM cloud_files WHERE user_id = ?')
+      .all(user.id)
+      .filter((f) => f.folder_id && doomed.has(f.folder_id));
+    for (const f of fileRows) {
+      if (f.storage_path) {
+        const rootRow = cloudRootByKey(f.root_key);
+        if (rootRow) await unlink(cloudBinaryPath(rootRow, user.id, f.id)).catch(() => undefined);
+      }
+    }
+    db.exec('BEGIN');
+    try {
+      const delFiles = db.prepare('DELETE FROM cloud_files WHERE id = ?');
+      for (const f of fileRows) delFiles.run(f.id);
+      const delShares = db.prepare('DELETE FROM cloud_shares WHERE folder_id = ? OR file_id = ?');
+      for (const fid of doomed) delShares.run(fid, fid);
+      const delFolder = db.prepare('DELETE FROM cloud_folders WHERE id = ?');
+      for (const fid of doomed) delFolder.run(fid);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  // ---- files ---------------------------------------------------------------
+  if (pathname === '/api/cloud/files/upload') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const folderIdParam = url.searchParams.get('folderId');
+    const root = requireCloudRoot(url.searchParams.get('rootKey') || '');
+    if (folderIdParam) {
+      if (!CLOUD_ID_RE.test(folderIdParam)) throw httpError(400, 'Invalid folder.');
+      const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(folderIdParam);
+      if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
+    }
+    const name = sanitizeCloudName(url.searchParams.get('name'), 'file');
+    const buf = await readBinary(req, CLOUD_UPLOAD_MAX_BYTES);
+    if (buf.length === 0) throw httpError(400, 'Cannot upload an empty file.');
+    assertCloudQuota(user.id, user, buf.length);
+    const mimeType =
+      typeof req.headers['content-type'] === 'string'
+        ? normalizeMimeType(req.headers['content-type'])
+        : 'application/octet-stream';
+    const id = uid('cfile');
+    const dir = join(root.path, user.id);
+    mkdirSync(dir, { recursive: true });
+    const storagePath = join(dir, id);
+    await writeFile(storagePath, buf, { mode: 0o600 });
+    db.prepare(
+      `INSERT INTO cloud_files (id, user_id, folder_id, root_key, name, kind, source, content, storage_path, size_bytes)
+       VALUES (?, ?, ?, ?, ?, ?, 'upload', NULL, ?, ?)`,
+    ).run(id, user.id, folderIdParam || null, root.key, name, cloudFileKind(name), storagePath, buf.length);
+    const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+    sendJson(res, 201, { file: mapCloudFile(file) });
+    return true;
+  }
+
+  if (pathname === '/api/cloud/files') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const body = await readJson(req);
+    const root = requireCloudRoot(typeof body.rootKey === 'string' ? body.rootKey : '');
+    let folderId = null;
+    if (body.folderId) {
+      if (typeof body.folderId !== 'string' || !CLOUD_ID_RE.test(body.folderId)) {
+        throw httpError(400, 'Invalid folder.');
+      }
+      const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(body.folderId);
+      if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
+      folderId = folder.id;
+    }
+    const name = sanitizeCloudName(body.name, 'untitled');
+    const kind = cloudFileKind(name);
+    if (kind !== 'tex' && kind !== 'md') {
+      throw httpError(400, 'Only .tex and .md documents can be created here. Use upload for other files.');
+    }
+    const source = body.source === 'markdown' ? 'markdown' : 'latex';
+    const content = typeof body.content === 'string' ? body.content : '';
+    if (cloudTextBytes(content) > CLOUD_TEXT_MAX_BYTES) {
+      throw httpError(413, 'Document is too large (2 MB limit).');
+    }
+    assertCloudQuota(user.id, user, cloudTextBytes(content));
+    const id = uid('cfile');
+    db.prepare(
+      `INSERT INTO cloud_files (id, user_id, folder_id, root_key, name, kind, source, content, storage_path, size_bytes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+    ).run(id, user.id, folderId, root.key, name, kind, source, content);
+    const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+    sendJson(res, 201, { file: mapCloudFile(file, { includeContent: true }) });
+    return true;
+  }
+
+  const fileMatch = pathname.match(/^\/api\/cloud\/files\/([^/]+)(\/(raw|share|compile|pdf))?$/);
+  if (fileMatch) {
+    const id = decodeURIComponent(fileMatch[1]);
+    if (!CLOUD_ID_RE.test(id)) throw httpError(400, 'Invalid file id.');
+    const sub = fileMatch[3] || null;
+
+    if (sub === 'raw') {
+      if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      if (!file) throw httpError(404, 'File not found.');
+      const viewer = optionalUser(req);
+      const isOwner = viewer && viewer.id === file.user_id;
+      if (!isOwner && !url.searchParams.get('t')) {
+        // Share-token holders may download binaries via ?t=<token>.
+        throw httpError(403, 'You do not have permission to access this file.');
+      }
+      if (!isOwner) {
+        const share = db
+          .prepare('SELECT * FROM cloud_shares WHERE token = ? AND revoked_at IS NULL')
+          .get(url.searchParams.get('t'));
+        if (!share || !assertShareInScope(share, id)) {
+          throw httpError(403, 'You do not have permission to access this file.');
+        }
+      }
+      if (file.content != null) {
+        const buf = Buffer.from(file.content, 'utf8');
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': file.kind === 'md' ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8',
+          'Content-Length': buf.length,
+          'Content-Disposition': `inline; filename="${asciiFallbackFilename(file.name)}"`,
+          'Content-Security-Policy': 'sandbox',
+          'Cache-Control': 'private, max-age=300',
+        });
+        res.end(buf);
+        return true;
+      }
+      const rootRow = cloudRootByKey(file.root_key);
+      if (!rootRow) throw httpError(404, 'Disk not available.');
+      const filePath = cloudBinaryPath(rootRow, file.user_id, id);
+      let fileInfo;
+      try {
+        fileInfo = await stat(filePath);
+      } catch {
+        throw httpError(404, 'File is missing on disk.');
+      }
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const inlineImage =
+        url.searchParams.get('download') !== '1' &&
+        ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(ext);
+      const mimes = {
+        png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+        webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', avif: 'image/avif',
+      };
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': inlineImage ? mimes[ext] : 'application/octet-stream',
+        'Content-Length': fileInfo.size,
+        'Content-Disposition': `${inlineImage ? 'inline' : 'attachment'}; filename="${asciiFallbackFilename(file.name)}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+        'Content-Security-Policy': 'sandbox',
+        'Cache-Control': 'private, max-age=300',
+      });
+      const stream = createReadStream(filePath);
+      stream.on('error', () => {
+        if (!res.destroyed) res.destroy();
+      });
+      stream.pipe(res);
+      return true;
+    }
+
+    if (sub === 'compile') {
+      if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+      if (file.kind !== 'tex' || file.content == null) {
+        throw httpError(400, 'Only .tex documents can be compiled.');
+      }
+      const body = await readJson(req);
+      const engine = body.engine === 'xelatex' ? 'xelatex' : body.engine === 'pdflatex' ? 'pdflatex' : null;
+      if (!engine || !CLOUD_LATEX_ENGINES.has(engine)) {
+        throw httpError(400, 'Engine must be pdflatex or xelatex.');
+      }
+      enforceRateLimit(
+        `cloud-latex-compile:${user.id}`,
+        12,
+        5 * 60 * 1000,
+        'Too many compilations in a short time. Please wait a few minutes.',
+      );
+      const result = await runCloudLatex(file, engine);
+      if (!result.ok) {
+        sendJson(res, 200, { ok: false, engine, error: result.error, log: result.log });
+        return true;
+      }
+      // Cache the freshly built PDF beside the binary store; the pdf endpoint
+      // re-compiles lazily if this copy is absent.
+      const rootRow = cloudRootByKey(file.root_key);
+      if (rootRow) {
+        const dir = join(rootRow.path, file.user_id);
+        mkdirSync(dir, { recursive: true });
+        await writeFile(join(dir, `${id}.pdf`), result.pdf, { mode: 0o600 }).catch(() => undefined);
+      }
+      sendJson(res, 200, { ok: true, engine });
+      return true;
+    }
+
+    if (sub === 'pdf') {
+      if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+      if (file.kind !== 'tex' || file.content == null) {
+        throw httpError(400, 'Only .tex documents can be compiled.');
+      }
+      const engine = url.searchParams.get('engine') === 'xelatex' ? 'xelatex' : 'pdflatex';
+      const rootRow = cloudRootByKey(file.root_key);
+      const cachePath = rootRow ? join(rootRow.path, file.user_id, `${id}.pdf`) : null;
+      let pdf = null;
+      if (cachePath && existsSync(cachePath)) {
+        try {
+          const cacheStat = await stat(cachePath);
+          const updatedMs = Date.parse(file.updated_at || '');
+          if (!Number.isFinite(updatedMs) || cacheStat.mtimeMs >= updatedMs) {
+            pdf = await readFile(cachePath);
+          }
+        } catch {
+          pdf = null;
+        }
+      }
+      if (!pdf) {
+        const result = await runCloudLatex(file, engine);
+        if (!result.ok) {
+          sendJson(res, 422, { ok: false, engine, error: result.error, log: result.log });
+          return true;
+        }
+        pdf = result.pdf;
+        if (cachePath) {
+          await writeFile(cachePath, pdf, { mode: 0o600 }).catch(() => undefined);
+        }
+      }
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'application/pdf',
+        'Content-Length': pdf.length,
+        'Content-Disposition': `inline; filename="${asciiFallbackFilename(file.name.replace(/\.tex$/i, '.pdf'))}"`,
+        'Content-Security-Policy': 'sandbox',
+        'Cache-Control': 'private, max-age=300',
+      });
+      res.end(pdf);
+      return true;
+    }
+
+    if (sub === 'share') {
+      if (method === 'POST') {
+        const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+        if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+        const body = await readJson(req);
+        const permission = body.permission === 'edit' ? 'edit' : 'view';
+        const existing = db
+          .prepare('SELECT * FROM cloud_shares WHERE file_id = ? AND revoked_at IS NULL')
+          .get(id);
+        if (existing) {
+          db.prepare('UPDATE cloud_shares SET permission = ? WHERE id = ?').run(permission, existing.id);
+          sendJson(res, 200, { token: existing.token, permission, url: `/s/${existing.token}` });
+          return true;
+        }
+        const token = uid('shr') + uid('shr');
+        const shareId = uid('cshr');
+        db.prepare(
+          'INSERT INTO cloud_shares (id, token, folder_id, file_id, permission, created_by) VALUES (?, ?, NULL, ?, ?, ?)',
+        ).run(shareId, token, id, permission, user.id);
+        sendJson(res, 201, { token, permission, url: `/s/${token}` });
+        return true;
+      }
+      throw httpError(405, 'Method not allowed.');
+    }
+
+    const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+    if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+    if (method === 'GET') {
+      sendJson(res, 200, { file: mapCloudFile(file, { includeContent: true }) });
+      return true;
+    }
+    if (method === 'PUT') {
+      const body = await readJson(req);
+      const updates = [];
+      const values = [];
+      let delta = 0;
+      if (typeof body.content === 'string') {
+        if (file.content == null) throw httpError(400, 'Only text documents can be edited.');
+        if (cloudTextBytes(body.content) > CLOUD_TEXT_MAX_BYTES) {
+          throw httpError(413, 'Document is too large (2 MB limit).');
+        }
+        delta = cloudTextBytes(body.content) - cloudTextBytes(file.content);
+        updates.push('content = ?');
+        values.push(body.content);
+      }
+      if (typeof body.name === 'string' && body.name.trim()) {
+        updates.push('name = ?', 'kind = ?');
+        const nextName = sanitizeCloudName(body.name, file.name);
+        values.push(nextName, cloudFileKind(nextName));
+      }
+      if (updates.length === 0) throw httpError(400, 'Nothing to update.');
+      if (delta > 0) assertCloudQuota(user.id, user, delta);
+      updates.push('updated_at = ?');
+      values.push(nowIso(), id);
+      db.prepare(`UPDATE cloud_files SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+      const fresh = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      sendJson(res, 200, { file: mapCloudFile(fresh, { includeContent: true }) });
+      return true;
+    }
+    if (method === 'DELETE') {
+      if (file.storage_path) {
+        const rootRow = cloudRootByKey(file.root_key);
+        if (rootRow) await unlink(cloudBinaryPath(rootRow, user.id, id)).catch(() => undefined);
+      }
+      db.prepare('DELETE FROM cloud_shares WHERE file_id = ?').run(id);
+      db.prepare('DELETE FROM cloud_files WHERE id = ?').run(id);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    throw httpError(405, 'Method not allowed.');
+  }
+
+  // ---- folder shares -------------------------------------------------------
+  const folderShareMatch = pathname.match(/^\/api\/cloud\/folders\/([^/]+)\/share$/);
+  if (folderShareMatch) {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const id = decodeURIComponent(folderShareMatch[1]);
+    if (!CLOUD_ID_RE.test(id)) throw httpError(400, 'Invalid folder id.');
+    const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(id);
+    if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
+    const body = await readJson(req);
+    const permission = body.permission === 'edit' ? 'edit' : 'view';
+    const existing = db
+      .prepare('SELECT * FROM cloud_shares WHERE folder_id = ? AND revoked_at IS NULL')
+      .get(id);
+    if (existing) {
+      db.prepare('UPDATE cloud_shares SET permission = ? WHERE id = ?').run(permission, existing.id);
+      sendJson(res, 200, { token: existing.token, permission, url: `/s/${existing.token}` });
+      return true;
+    }
+    const token = uid('shr') + uid('shr');
+    const shareId = uid('cshr');
+    db.prepare(
+      'INSERT INTO cloud_shares (id, token, folder_id, file_id, permission, created_by) VALUES (?, ?, ?, NULL, ?, ?)',
+    ).run(shareId, token, id, permission, user.id);
+    sendJson(res, 201, { token, permission, url: `/s/${token}` });
+    return true;
+  }
+
+  const shareRevokeMatch = pathname.match(/^\/api\/cloud\/shares\/([^/]+)$/);
+  if (shareRevokeMatch && method === 'DELETE') {
+    const token = decodeURIComponent(shareRevokeMatch[1]);
+    const share = db.prepare('SELECT * FROM cloud_shares WHERE token = ?').get(token);
+    if (!share || share.created_by !== user.id) throw httpError(404, 'Share not found.');
+    db.prepare('UPDATE cloud_shares SET revoked_at = ? WHERE token = ?').run(nowIso(), token);
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  return false;
+}
+
 async function handleAdmin(req, res, pathname, method, url) {
   if (!pathname.startsWith('/api/admin/')) return false;
 
@@ -2056,6 +2847,10 @@ async function handleAdmin(req, res, pathname, method, url) {
         updates.push('role = ?');
         values.push(body.role);
       }
+      if (typeof body.storageQuotaGb === 'number' && Number.isFinite(body.storageQuotaGb)) {
+        updates.push('storage_quota_gb = ?');
+        values.push(Math.max(0, Math.min(1_000_000, body.storageQuotaGb)));
+      }
       if (updates.length === 0) throw httpError(400, 'Nothing to update.');
       values.push(nowIso(), targetId);
       db.prepare(`UPDATE users SET ${updates.join(', ')}, updated_at = ? WHERE id = ?`).run(...values);
@@ -2065,13 +2860,21 @@ async function handleAdmin(req, res, pathname, method, url) {
       logAccess({
         user: admin,
         eventType:
-          body.isDisabled === true
-            ? 'admin_disable_user'
-            : body.isDisabled === false
-              ? 'admin_enable_user'
-              : 'admin_set_role',
+          typeof body.storageQuotaGb === 'number'
+            ? 'admin_set_storage_quota'
+            : body.isDisabled === true
+              ? 'admin_disable_user'
+              : body.isDisabled === false
+                ? 'admin_enable_user'
+                : 'admin_set_role',
         req,
-        metadata: { targetUserId: targetId, targetUsername: target.username },
+        metadata: {
+          targetUserId: targetId,
+          targetUsername: target.username,
+          ...(typeof body.storageQuotaGb === 'number'
+            ? { storageQuotaGb: body.storageQuotaGb }
+            : {}),
+        },
       });
       const fresh = findUserById(db, targetId);
       sendJson(res, 200, { user: profileRowToClient(fresh) });
@@ -2085,6 +2888,105 @@ async function handleAdmin(req, res, pathname, method, url) {
         eventType: 'admin_delete_profile',
         req,
         metadata: { targetUserId: targetId, targetUsername: target.username },
+      });
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    throw httpError(405, 'Method not allowed.');
+  }
+
+  const cloudRootsMatch = pathname.match(/^\/api\/admin\/cloud-roots(?:\/([^/]+))?$/);
+  if (cloudRootsMatch) {
+    const admin = requireAdmin(req);
+    const rootId = cloudRootsMatch[1] ? decodeURIComponent(cloudRootsMatch[1]) : null;
+    const mapRoot = (row) => ({
+      id: row.id,
+      key: row.key,
+      label: row.label,
+      path: row.path,
+      enabled: row.enabled === 1,
+      createdAt: normalizeTimestamp(row.created_at),
+    });
+    if (!rootId) {
+      if (method === 'GET') {
+        const rows = db.prepare('SELECT * FROM cloud_roots ORDER BY created_at ASC').all().map(mapRoot);
+        sendJson(res, 200, { roots: rows });
+        return true;
+      }
+      if (method === 'POST') {
+        const body = await readJson(req);
+        const key = typeof body.key === 'string' ? body.key.trim().toLowerCase() : '';
+        const label = typeof body.label === 'string' ? body.label.trim().slice(0, 60) : '';
+        const rootPath = typeof body.path === 'string' ? body.path.trim() : '';
+        if (!/^[a-z0-9_-]{1,32}$/.test(key)) throw httpError(400, 'Key must be 1-32 lowercase letters, digits, _ or -.');
+        if (!label) throw httpError(400, 'Label is required.');
+        if (!rootPath.startsWith('/')) throw httpError(400, 'Path must be absolute.');
+        if (cloudRootByKey(key)) throw httpError(409, 'A disk with this key already exists.');
+        mkdirSync(rootPath, { recursive: true });
+        const id = uid('root');
+        db.prepare('INSERT INTO cloud_roots (id, key, label, path, enabled) VALUES (?, ?, ?, ?, 1)').run(
+          id,
+          key,
+          label,
+          rootPath,
+        );
+        logAccess({
+          user: admin,
+          eventType: 'admin_create_cloud_root',
+          req,
+          metadata: { rootKey: key, rootPath },
+        });
+        const fresh = db.prepare('SELECT * FROM cloud_roots WHERE id = ?').get(id);
+        sendJson(res, 201, { root: mapRoot(fresh) });
+        return true;
+      }
+      throw httpError(405, 'Method not allowed.');
+    }
+    const existing = db.prepare('SELECT * FROM cloud_roots WHERE id = ?').get(rootId);
+    if (!existing) throw httpError(404, 'Disk not found.');
+    if (method === 'PATCH') {
+      const body = await readJson(req);
+      const updates = [];
+      const values = [];
+      if (typeof body.label === 'string' && body.label.trim()) {
+        updates.push('label = ?');
+        values.push(body.label.trim().slice(0, 60));
+      }
+      if (typeof body.enabled === 'boolean') {
+        updates.push('enabled = ?');
+        values.push(body.enabled ? 1 : 0);
+      }
+      if (typeof body.path === 'string' && body.path.trim()) {
+        const nextPath = body.path.trim();
+        if (!nextPath.startsWith('/')) throw httpError(400, 'Path must be absolute.');
+        mkdirSync(nextPath, { recursive: true });
+        updates.push('path = ?');
+        values.push(nextPath);
+      }
+      if (updates.length === 0) throw httpError(400, 'Nothing to update.');
+      values.push(rootId);
+      db.prepare(`UPDATE cloud_roots SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+      logAccess({
+        user: admin,
+        eventType: 'admin_update_cloud_root',
+        req,
+        metadata: { rootId, rootKey: existing.key, ...body },
+      });
+      const fresh = db.prepare('SELECT * FROM cloud_roots WHERE id = ?').get(rootId);
+      sendJson(res, 200, { root: mapRoot(fresh) });
+      return true;
+    }
+    if (method === 'DELETE') {
+      const inUse = db.prepare('SELECT COUNT(*) AS n FROM cloud_folders WHERE root_key = ?').get(existing.key);
+      if (inUse && inUse.n > 0) {
+        throw httpError(400, 'This disk still has folders. Disable it instead of deleting.');
+      }
+      db.prepare('DELETE FROM cloud_roots WHERE id = ?').run(rootId);
+      logAccess({
+        user: admin,
+        eventType: 'admin_delete_cloud_root',
+        req,
+        metadata: { rootId, rootKey: existing.key },
       });
       sendJson(res, 200, { ok: true });
       return true;
@@ -2536,6 +3438,7 @@ const server = createServer(async (req, res) => {
     if (
       (await handleAuth(req, res, pathname, method)) ||
       (await handleProfiles(req, res, pathname, method, url)) ||
+      (await handleCloud(req, res, pathname, method, url)) ||
       (await handleChat(req, res, pathname, method, url)) ||
       (await handleMultiplayer(req, res, pathname, method, url)) ||
       (await handleAdmin(req, res, pathname, method, url)) ||

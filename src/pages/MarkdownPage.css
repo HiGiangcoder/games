@@ -1,0 +1,113 @@
+/* Live preview output for the Markdown workspace (frame lives in WorkspaceShell). */
+
+.md-preview {
+  flex: 1 1 auto;
+  min-height: 220px;
+  padding: 14px 18px;
+  overflow: auto;
+  border: 1.5px dashed rgba(186, 214, 255, 0.28);
+  background: rgba(11, 20, 45, 0.6);
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  line-height: 1.65;
+}
+
+.md-preview > :first-child {
+  margin-top: 0;
+}
+
+.md-preview h1,
+.md-preview h2,
+.md-preview h3,
+.md-preview h4 {
+  margin: 1.1em 0 0.45em;
+  line-height: 1.25;
+  color: #e0f2fe;
+}
+
+.md-preview h1 {
+  font-size: 1.6rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+  padding-bottom: 0.3em;
+}
+
+.md-preview h2 {
+  font-size: 1.3rem;
+}
+
+.md-preview h3 {
+  font-size: 1.1rem;
+}
+
+.md-preview p,
+.md-preview ul,
+.md-preview ol,
+.md-preview blockquote,
+.md-preview pre {
+  margin: 0.6em 0;
+}
+
+.md-preview ul,
+.md-preview ol {
+  padding-left: 1.4em;
+}
+
+.md-preview li {
+  margin: 0.2em 0;
+}
+
+.md-preview a {
+  color: var(--accent-primary, #38bdf8);
+}
+
+.md-preview code {
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.16);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.88em;
+}
+
+.md-preview pre {
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: rgba(2, 6, 23, 0.85);
+  border: 1px solid var(--border-subtle);
+  overflow: auto;
+}
+
+.md-preview pre code {
+  padding: 0;
+  background: none;
+}
+
+.md-preview blockquote {
+  padding: 0.2em 1em;
+  border-left: 3px solid rgba(125, 211, 252, 0.55);
+  color: var(--text-secondary);
+}
+
+.md-preview hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.2em 0;
+}
+
+.md-preview table {
+  border-collapse: collapse;
+  margin: 0.8em 0;
+}
+
+.md-preview th,
+.md-preview td {
+  padding: 6px 12px;
+  border: 1px solid var(--border-subtle);
+}
+
+.md-preview th {
+  background: rgba(15, 23, 42, 0.85);
+}
+
+.md-preview img {
+  max-width: 100%;
+}

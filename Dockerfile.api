@@ -1,5 +1,12 @@
 FROM node:22-alpine
 
+# LaTeX compilation for the Cloud workspace (pdflatex + xelatex).
+RUN apk add --no-cache \
+      texlive-latex-recommended \
+      texlive-fonts-recommended \
+      texlive-xetex \
+  && rm -rf /var/cache/apk/*
+
 WORKDIR /app
 
 COPY server/package.json ./package.json

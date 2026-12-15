@@ -275,10 +275,62 @@ export function openDatabase(path) {
     );
     CREATE INDEX IF NOT EXISTS access_logs_user_idx ON access_logs(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS access_logs_retention_idx ON access_logs(retention_until);
+
+    CREATE TABLE IF NOT EXISTS cloud_roots (
+      id TEXT PRIMARY KEY,
+      key TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL,
+      path TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS cloud_folders (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      root_key TEXT NOT NULL,
+      parent_id TEXT,
+      name TEXT NOT NULL,
+      template TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS cloud_folders_user_idx ON cloud_folders(user_id, root_key);
+
+    CREATE TABLE IF NOT EXISTS cloud_files (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      folder_id TEXT,
+      root_key TEXT NOT NULL,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('tex', 'md', 'image', 'other')),
+      source TEXT NOT NULL CHECK (source IN ('latex', 'markdown', 'upload')),
+      content TEXT,
+      storage_path TEXT,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS cloud_files_user_idx ON cloud_files(user_id, root_key, folder_id);
+
+    CREATE TABLE IF NOT EXISTS cloud_shares (
+      id TEXT PRIMARY KEY,
+      token TEXT NOT NULL UNIQUE,
+      folder_id TEXT,
+      file_id TEXT,
+      permission TEXT NOT NULL CHECK (permission IN ('view', 'edit')),
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      revoked_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS cloud_shares_folder_idx ON cloud_shares(folder_id);
+    CREATE INDEX IF NOT EXISTS cloud_shares_file_idx ON cloud_shares(file_id);
   `);
 
   // Idempotent schema upgrades for pre-existing production SQLite databases.
   ensureColumn(db, 'users', 'privacy_consent_at', 'TEXT');
+  // Storage quota for the Cloud workspace: new accounts start at 0 GB and an
+  // admin grants a specific amount (PATCH /api/admin/users/:id).
+  ensureColumn(db, 'users', 'storage_quota_gb', 'REAL NOT NULL DEFAULT 0');
   ensureColumn(db, 'chat_messages', 'body_enc', 'TEXT');
   ensureColumn(db, 'chat_messages', 'attachment_id', 'TEXT');
   ensureColumn(db, 'chat_messages', 'retention_until', 'TEXT');
@@ -287,6 +339,17 @@ export function openDatabase(path) {
   ensureColumn(db, 'chat_attachments', 'retention_until', 'TEXT');
 
   db.exec('CREATE INDEX IF NOT EXISTS chat_messages_att_idx ON chat_messages(attachment_id)');
+
+  // Seed the default cloud root (admin can add more disks from AdminPage).
+  const rootCount = db.prepare('SELECT COUNT(*) AS n FROM cloud_roots').get();
+  if (!rootCount || rootCount.n === 0) {
+    const defaultCloudPath =
+      path === ':memory:' ? '/tmp/orz-games-cloud' : `${dirname(path)}/cloud`;
+    mkdirSync(defaultCloudPath, { recursive: true });
+    db.prepare(
+      'INSERT INTO cloud_roots (id, key, label, path, enabled) VALUES (?, ?, ?, ?, 1)',
+    ).run('root_home', 'home', 'Mặc định', defaultCloudPath);
+  }
 
   // Encrypt any legacy plaintext messages at rest automatically on boot.
   migrateLegacyPlaintextMessages(db);
@@ -309,6 +372,7 @@ export function publicUser(row) {
     disabledAt: row.disabled_at ?? null,
     disabledReason: row.disabled_reason ?? null,
     privacyConsentAt: row.privacy_consent_at ? normalizeTimestamp(row.privacy_consent_at) : null,
+    storageQuotaGb: typeof row.storage_quota_gb === 'number' ? row.storage_quota_gb : 0,
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
   };

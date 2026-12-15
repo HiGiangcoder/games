@@ -5,11 +5,13 @@ import { StarfieldFooter } from '@/components/StarfieldFooter';
 import { ZodiacMarquee } from '@/components/ZodiacMarquee';
 import { CATEGORY_LABELS, getAllGames, getAvailableCategories } from '@/games/registry';
 import type { GameCategory } from '@/games/types';
+import { useFreezeMode } from '@/lib/ambientMotion';
 import './HomePage.css';
 
 export function HomePage() {
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<GameCategory | 'all'>('all');
+  const frozen = useFreezeMode();
 
   useEffect(() => {
     document.title = 'ORZ Games — Browser Arcade';
@@ -39,7 +41,7 @@ export function HomePage() {
   return (
     <main className="container home-page">
       <section className="hero-stage">
-        <ZodiacMarquee />
+        {!frozen && <ZodiacMarquee />}
         <div className="hero">
           <span className="hero-eyebrow">Browser Arcade</span>
           <h1 className="hero-title">Pick a game. Play instantly.</h1>
@@ -50,7 +52,7 @@ export function HomePage() {
         </div>
       </section>
 
-      <GameShowcaseHero />
+      {!frozen && <GameShowcaseHero />}
 
       <section className="hub-toolbar" aria-label="Filter games">
         <div className="search-input-wrap">

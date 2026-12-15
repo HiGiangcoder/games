@@ -26,11 +26,76 @@ function parseGameSlug(pathname: string): string | undefined {
   }
 }
 
+type HubKind = 'games' | 'latex' | 'markdown' | 'cloud';
+
+/** Minimal line icons for the hub brand mark, one per workspace mode. */
+function HubMarkIcon({ kind }: { kind: HubKind }) {
+  const common = {
+    width: 18,
+    height: 18,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.6,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+  } as const;
+
+  if (kind === 'latex') {
+    return (
+      <svg {...common} aria-hidden="true">
+        <path d="M17 5H7l6 7-6 7h10" />
+      </svg>
+    );
+  }
+  if (kind === 'markdown') {
+    return (
+      <svg {...common} aria-hidden="true">
+        <path d="M4 17V8l4 4 4-4v9" />
+        <path d="M17 8v8" />
+        <path d="m14.2 13.4 2.8 2.8 2.8-2.8" />
+      </svg>
+    );
+  }
+  if (kind === 'cloud') {
+    return (
+      <svg {...common} aria-hidden="true">
+        <path d="M7 18h10a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7 11a3.5 3.5 0 0 0 0 7Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common} aria-hidden="true">
+      <rect x="2.8" y="7.5" width="18.4" height="9.5" rx="4.4" />
+      <path d="M7.6 10.6v3.2M6 12.2h3.2" />
+      <circle cx="15.9" cy="11.4" r=".85" />
+      <circle cx="17.8" cy="13.3" r=".85" />
+    </svg>
+  );
+}
+
 export function Header() {
   const location = useLocation();
   const navigate = useNavigate();
   const inGame = location.pathname.startsWith('/play/');
   const game = inGame ? getGameById(parseGameSlug(location.pathname)) : undefined;
+  const workspaceKind =
+    location.pathname === '/latex' || location.pathname.startsWith('/latex/')
+      ? 'latex'
+      : location.pathname === '/markdown' || location.pathname.startsWith('/markdown/')
+        ? 'markdown'
+        : location.pathname === '/cloud' || location.pathname.startsWith('/cloud/')
+          ? 'cloud'
+          : null;
+  const hubSuffix =
+    workspaceKind === 'latex'
+      ? 'LaTeX'
+      : workspaceKind === 'markdown'
+        ? 'MD'
+        : workspaceKind === 'cloud'
+          ? 'Cloud'
+          : 'Games';
+  const hubKind: HubKind = workspaceKind ?? 'games';
   /** Last route before Settings, so the Settings button can send you back there. */
   const prevPathRef = useRef('/');
   const [user, setUser] = useState<string | null>(() => getAuthUsername());
@@ -109,29 +174,50 @@ export function Header() {
             <Link
               to="/"
               className="brand-link"
-              aria-label="ORZ Games Home"
+              aria-label="NTG hub home"
               draggable={false}
               onClick={handleBackToHub}
             >
               <span className="brand-mark" aria-hidden="true">
-                🎮
+                <HubMarkIcon kind={hubKind} />
               </span>
               <span className="brand-text">
-                ORZ <span className="brand-accent">Games</span>
+                <span className="brand-prefix">NTG</span>
+                <span className="brand-accent brand-suffix">{hubSuffix}</span>
               </span>
             </Link>
 
-            {location.pathname !== '/' && (
-              <Link
-                to="/"
-                className="btn header-home-btn"
-                aria-label="Home"
-                draggable={false}
-                onClick={handleBackToHub}
-              >
-                <span aria-hidden="true">🏠</span>
-                <span>Home</span>
-              </Link>
+            {!inGame && !workspaceKind && (
+              <nav className="header-modes" aria-label="Workspace modes">
+                <Link to="/" className="header-mode header-mode-active" draggable={false}>
+                  Games
+                </Link>
+                <Link to="/latex" className="header-mode" draggable={false}>
+                  LaTeX
+                </Link>
+                <Link to="/markdown" className="header-mode" draggable={false}>
+                  Markdown
+                </Link>
+                <Link to="/cloud" className="header-mode" draggable={false}>
+                  Cloud
+                </Link>
+              </nav>
+            )}
+            {!inGame && workspaceKind && (
+              <nav className="header-modes header-modes-compact" aria-label="Workspace modes">
+                <Link to="/" className="header-mode" draggable={false}>
+                  Games
+                </Link>
+                <Link to="/latex" className={`header-mode ${workspaceKind === 'latex' ? 'header-mode-active' : ''}`} draggable={false}>
+                  LaTeX
+                </Link>
+                <Link to="/markdown" className={`header-mode ${workspaceKind === 'markdown' ? 'header-mode-active' : ''}`} draggable={false}>
+                  Markdown
+                </Link>
+                <Link to="/cloud" className={`header-mode ${workspaceKind === 'cloud' ? 'header-mode-active' : ''}`} draggable={false}>
+                  Cloud
+                </Link>
+              </nav>
             )}
             {inGame && game && (
               <>
@@ -200,7 +286,7 @@ export function Header() {
               title={
                 freezeMode
                   ? 'CPU & RAM saver: ON — all ambient animation is frozen'
-                  : 'CPU & RAM saver: OFF — ambient animation runs only while you interact'
+                  : 'CPU & RAM saver: OFF — ambient animation runs while this tab is visible'
               }
               onClick={() => setFreezeMode(!freezeMode)}
             >

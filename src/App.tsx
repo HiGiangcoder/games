@@ -22,6 +22,10 @@ const PrivacyPage = lazy(() =>
   import('@/pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })),
 );
 const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const LatexPage = lazy(() => import('@/pages/LatexPage'));
+const MarkdownPage = lazy(() => import('@/pages/MarkdownPage'));
+const CloudPage = lazy(() => import('@/pages/CloudPage'));
+const SharePage = lazy(() => import('@/pages/SharePage'));
 
 function describeActivity(pathname: string): string {
   if (pathname.startsWith('/play/')) {
@@ -126,6 +130,13 @@ function AppShell() {
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/admin" element={<AdminPage />} />
+          <Route path="/latex" element={<LatexPage />} />
+          <Route path="/latex/:folderId" element={<LatexPage />} />
+          <Route path="/markdown" element={<MarkdownPage />} />
+          <Route path="/markdown/p/:folderId" element={<MarkdownPage />} />
+          <Route path="/markdown/:fileId" element={<MarkdownPage />} />
+          <Route path="/cloud" element={<CloudPage />} />
+          <Route path="/s/:token" element={<SharePage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </Suspense>

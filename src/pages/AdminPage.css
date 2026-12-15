@@ -163,3 +163,26 @@
   border-radius: var(--radius-sm);
   background: rgba(15, 23, 42, 0.55);
 }
+
+/* Cloud quota grant (GB) per user row. */
+.admin-quota-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-quota-input {
+  width: 74px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong, #334155);
+  background: var(--bg-base, #070b14);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.84rem;
+}
+
+.admin-quota-input:focus {
+  outline: none;
+  border-color: rgba(125, 211, 252, 0.65);
+}

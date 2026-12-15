@@ -1,0 +1,856 @@
+/* ------------------------------------------------ WorkspaceShell layout
+   Full-bleed frame touching the screen edges: toolbar on top, sidebar on
+   the left, the document pane fills the remaining space. */
+
+.ws-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: calc(100dvh - 64px);
+  border-left: 1.5px solid var(--border-subtle);
+  border-right: 1.5px solid var(--border-subtle);
+  border-bottom: 1.5px solid var(--border-subtle);
+}
+
+.ws-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: rgba(17, 24, 39, 0.9);
+  border-bottom: 1.5px solid var(--border-subtle);
+}
+
+.ws-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: auto;
+  min-width: 0;
+}
+
+.ws-title-text {
+  min-width: 0;
+}
+
+.ws-title h1 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.ws-title-sub {
+  margin: 2px 0 0;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+
+.ws-doc-name-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ws-doc-name {
+  width: min(240px, 100%);
+  padding: 8px 12px;
+  border-radius: 0;
+  border: 1px solid var(--border-strong, #334155);
+  background: var(--bg-base, #070b14);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.86rem;
+}
+
+.ws-dirty {
+  font-size: 0.72rem;
+  color: #86efac;
+  min-height: 1em;
+}
+
+.ws-dirty.is-dirty {
+  color: #fcd34d;
+}
+
+.ws-save-btn {
+  white-space: nowrap;
+}
+
+.ws-engine-select {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong, #334155);
+  background: var(--bg-base, #070b14);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.ws-engine-select:focus {
+  outline: none;
+  border-color: rgba(125, 211, 252, 0.65);
+}
+
+.ws-compile-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+/* -------------------------------------------------------- folder picker */
+
+.ws-folder-picker {
+  position: relative;
+}
+
+.ws-folder-btn {
+  max-width: 280px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ws-folder-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 240px;
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong, #334155);
+  background: rgba(10, 19, 44, 0.97);
+  box-shadow: 0 14px 36px rgba(2, 6, 23, 0.6);
+}
+
+.ws-folder-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ws-folder-menu button:hover,
+.ws-folder-menu button[aria-selected='true'] {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.ws-folder-empty {
+  padding: 8px 10px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------ share pop */
+
+.ws-share-wrap {
+  position: relative;
+}
+
+.ws-share-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong, #334155);
+  background: rgba(10, 19, 44, 0.97);
+  box-shadow: 0 14px 36px rgba(2, 6, 23, 0.6);
+  font-size: 0.85rem;
+}
+
+.ws-share-title {
+  margin: 0;
+  font-weight: 700;
+}
+
+.ws-share-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ws-share-perm {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.ws-share-scope label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.ws-share-url {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong, #334155);
+  background: var(--bg-base, #070b14);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+}
+
+.ws-share-off {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+/* ------------------------------------------------------------ feedback */
+
+.ws-error {
+  padding: 8px 16px;
+  background: rgba(127, 29, 29, 0.35);
+  border-bottom: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 0.85rem;
+}
+
+.ws-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: rgba(20, 83, 45, 0.35);
+  border-bottom: 1px solid rgba(74, 222, 128, 0.4);
+  color: #bbf7d0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.ws-notice-x {
+  margin-left: auto;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* -------------------------------------------------------------- body */
+
+.ws-body {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.ws-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 260px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 12px 10px;
+  border-right: 1.5px solid var(--border-subtle);
+  background: rgba(11, 20, 45, 0.55);
+}
+
+.ws-sidebar-heading {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 2px 0 0;
+}
+
+/* Floating edge tab: hangs on the sidebar's outer edge so hiding the sidebar
+   leaves no residual bar behind — only this handle stays. */
+.ws-sidebar-toggle {
+  position: absolute;
+  top: 12px;
+  left: 260px;
+  transform: translateX(-50%);
+  z-index: 4;
+  width: 20px;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  backdrop-filter: blur(6px);
+  color: var(--text-secondary);
+  font-size: 0.62rem;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    left 170ms ease,
+    color 140ms ease,
+    border-color 140ms ease,
+    background 140ms ease;
+}
+
+.ws-sidebar-toggle:hover,
+.ws-sidebar-toggle:focus-visible {
+  color: var(--text-primary);
+  border-color: rgba(125, 211, 252, 0.55);
+  background: rgba(23, 34, 62, 0.96);
+}
+
+.ws-page.ws-sidebar-collapsed .ws-sidebar-toggle {
+  left: 0;
+  transform: translateX(0);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* Reserve a slim gutter so the floating tab never covers the document text. */
+.ws-page.ws-sidebar-collapsed .ws-main {
+  padding-left: 20px;
+}
+
+.ws-sidebar-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ws-doc-name-wrap-sidebar .ws-doc-name {
+  width: 100%;
+}
+
+.ws-folder-picker-sidebar .ws-folder-btn {
+  width: 100%;
+  max-width: none;
+  justify-content: flex-start;
+}
+
+.ws-folder-picker-sidebar .ws-folder-menu {
+  right: auto;
+  left: 0;
+  width: 100%;
+}
+
+.ws-main {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ws-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ws-root-chip {
+  padding: 4px 10px;
+  font-size: 0.78rem;
+}
+
+.ws-new-folder {
+  display: flex;
+  gap: 6px;
+}
+
+.ws-new-folder-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong, #334155);
+  background: var(--bg-base, #070b14);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+}
+
+.ws-new-folder-input:focus {
+  outline: none;
+  border-color: rgba(125, 211, 252, 0.65);
+}
+
+/* ------------------------------------------------------------- folder tree */
+
+.ws-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.88rem;
+}
+
+.ws-tree-branch {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-tree-node {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+
+.ws-tree-node.is-current {
+  border-color: rgba(125, 211, 252, 0.5);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.ws-tree-caret {
+  flex: 0 0 auto;
+  width: 18px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.75rem;
+}
+
+.ws-tree-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ws-tree-name:hover {
+  color: var(--accent-primary, #38bdf8);
+}
+
+.ws-tree-del {
+  flex: 0 0 auto;
+  width: 20px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.8rem;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.ws-tree-node:hover .ws-tree-del {
+  opacity: 1;
+}
+
+.ws-tree-del:hover {
+  color: #f87171;
+}
+
+/* -------------------------------------------------------------- file list */
+
+.ws-files-head {
+  margin-top: 6px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted, #94a3b8);
+}
+
+.ws-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ws-file-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+
+.ws-file-row.is-current {
+  border-color: rgba(125, 211, 252, 0.5);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.ws-file-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ws-file-open:hover {
+  color: var(--accent-primary, #38bdf8);
+}
+
+.ws-file-del,
+.ws-file-copy {
+  flex: 0 0 auto;
+  width: 22px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.ws-file-del:hover {
+  color: #f87171;
+}
+
+.ws-file-copy:hover {
+  color: var(--accent-primary, #38bdf8);
+}
+
+.ws-files-empty {
+  padding: 8px 6px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.ws-quota-mini {
+  margin: auto 0 0;
+  padding-top: 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------- shared document panes */
+
+.ws-split {
+  --ws-split-left: 50%;
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.ws-split.is-dragging {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* While dragging, swallow pointer events over the panes (incl. the PDF iframe)
+   so the divider keeps tracking the cursor. */
+.ws-split.is-dragging::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  cursor: col-resize;
+}
+
+.ws-editor-pane,
+.ws-preview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+}
+
+.ws-editor-pane {
+  flex: 0 0 var(--ws-split-left);
+}
+
+.ws-preview-pane {
+  flex: 1 1 0;
+}
+
+.ws-split-handle {
+  position: relative;
+  flex: 0 0 11px;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.ws-split-handle::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background: var(--border-subtle);
+  transition: background 140ms ease;
+}
+
+.ws-split-grip {
+  position: relative;
+  z-index: 1;
+  width: 5px;
+  height: 38px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.5);
+  transition:
+    background 140ms ease,
+    height 140ms ease;
+}
+
+.ws-split-handle:hover::before,
+.ws-split-handle:focus-visible::before,
+.ws-split.is-dragging .ws-split-handle::before {
+  background: rgba(125, 211, 252, 0.65);
+}
+
+.ws-split-handle:hover .ws-split-grip,
+.ws-split-handle:focus-visible .ws-split-grip,
+.ws-split.is-dragging .ws-split-grip {
+  height: 56px;
+  background: rgba(125, 211, 252, 0.85);
+}
+
+.ws-split-handle:focus-visible {
+  outline: none;
+}
+
+.ws-preview-pane {
+  background: rgba(10, 19, 44, 0.45);
+}
+
+.ws-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 20px;
+}
+
+.ws-pane-head-preview {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 12px;
+}
+
+.ws-pane-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ws-pane-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted, #94a3b8);
+}
+
+.ws-pane-meta {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ws-pane-meta-ok {
+  color: #86efac;
+}
+
+.ws-preview-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.ws-action-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+
+.ws-action-engine {
+  padding: 5px 8px;
+  font-size: 0.78rem;
+}
+
+.ws-dirty-inline {
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.ws-source {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px;
+  border-radius: 0;
+  border: 1.5px solid var(--border-strong, #334155);
+  background: rgba(11, 20, 45, 0.92);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.88rem;
+  line-height: 1.55;
+  resize: none;
+}
+
+.ws-source:focus {
+  outline: none;
+  border-color: rgba(125, 211, 252, 0.65);
+  box-shadow: 0 0 0 3px rgba(125, 211, 252, 0.14);
+}
+
+
+.ws-folder-link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ws-folder-link-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.ws-folder-link-row .ws-new-folder-input {
+  min-width: 0;
+}
+
+.ws-folder-link-hint {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.ws-folder-link-hint code {
+  font-size: 0.7rem;
+}
+
+@media (max-width: 760px) {
+  .ws-page {
+    height: auto;
+    min-height: calc(100dvh - 64px);
+  }
+
+  .ws-body {
+    flex-direction: column;
+  }
+
+  .ws-sidebar {
+    flex: 0 0 auto;
+    max-height: 280px;
+    border-right: none;
+    border-bottom: 1.5px solid var(--border-subtle);
+  }
+
+  /* Stacked layout: the toggle becomes an inline row above the panes. */
+  .ws-sidebar-toggle,
+  .ws-page.ws-sidebar-collapsed .ws-sidebar-toggle {
+    position: static;
+    transform: none;
+    align-self: flex-end;
+    margin: 6px 8px 0;
+    width: 34px;
+    height: 24px;
+    border-radius: 999px;
+  }
+
+  .ws-split {
+    flex-direction: column;
+    min-height: auto;
+  }
+
+  .ws-page.ws-sidebar-collapsed .ws-main {
+    padding-left: 0;
+  }
+
+  .ws-split-handle {
+    display: none;
+  }
+
+  .ws-editor-pane {
+    flex: 0 0 auto;
+    border-bottom: 1.5px solid var(--border-subtle);
+    min-height: 280px;
+  }
+
+  .ws-preview-pane {
+    min-height: 280px;
+  }
+
+  .ws-source {
+    min-height: 220px;
+  }
+
+  .ws-doc-name {
+    width: min(180px, 100%);
+  }
+
+  .ws-title-sub {
+    max-width: 180px;
+  }
+}

@@ -231,7 +231,6 @@ export function SkyBackdrop() {
 
   return (
     <div className="sky-backdrop" aria-hidden="true">
-      <div className="sky-nebula sky-nebula-top" />
       <div className="sky-nebula sky-nebula-horizon" />
       <AmbientStarfield />
 

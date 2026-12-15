@@ -1,0 +1,489 @@
+.cloud-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 12px 0.5cm 24px;
+}
+
+.cloud-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(17, 24, 39, 0.85);
+}
+
+.cloud-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: auto;
+}
+
+.cloud-title h1 {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 650;
+}
+
+/* ------------------------------------------------------------ quota bar */
+
+.cloud-quota {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.cloud-quota-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cloud-quota-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted, #94a3b8);
+}
+
+.cloud-quota-value {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.cloud-quota-bar {
+  height: 10px;
+  border-radius: var(--radius-pill);
+  background: rgba(11, 20, 45, 0.92);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.cloud-quota-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(125, 211, 252, 0.85), rgba(252, 211, 77, 0.85));
+  transition: width 240ms ease;
+}
+
+.cloud-quota-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+/* ------------------------------------------------------------ dropzone */
+
+.cloud-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 22px 16px;
+  text-align: center;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed rgba(186, 214, 255, 0.3);
+  background: rgba(10, 19, 44, 0.66);
+  color: var(--text-muted);
+}
+
+.cloud-dropzone.is-over {
+  border-color: rgba(125, 211, 252, 0.8);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.cloud-dropzone-main {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--text-secondary);
+}
+
+.cloud-dropzone-sub {
+  margin: 0;
+  font-size: 0.8rem;
+  opacity: 0.7;
+}
+
+.cloud-dropzone-hint {
+  font-size: 0.76rem;
+  opacity: 0.75;
+}
+
+/* --------------------------------------------------- tree + files layout */
+
+.cloud-layout {
+  display: flex;
+  align-items: stretch;
+  gap: 16px;
+  min-height: 360px;
+}
+
+.cloud-tree-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 0 0 260px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.cloud-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cloud-panel-head h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.cloud-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.88rem;
+}
+
+.cloud-new-folder {
+  display: flex;
+  gap: 6px;
+}
+
+.cloud-new-folder-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong, #334155);
+  background: var(--bg-base, #070b14);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+}
+
+.cloud-new-folder-input:focus {
+  outline: none;
+  border-color: rgba(125, 211, 252, 0.65);
+}
+
+.cloud-tree-branch {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cloud-tree-node {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+
+.cloud-tree-node.is-current {
+  border-color: rgba(125, 211, 252, 0.5);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.cloud-tree-caret {
+  flex: 0 0 auto;
+  width: 18px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.75rem;
+}
+
+.cloud-tree-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cloud-tree-name:hover {
+  color: var(--accent-primary, #38bdf8);
+}
+
+.cloud-tree-del {
+  flex: 0 0 auto;
+  width: 20px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.8rem;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.cloud-tree-node:hover .cloud-tree-del {
+  opacity: 1;
+}
+
+.cloud-tree-del:hover {
+  color: #f87171;
+}
+
+.cloud-tree-root .cloud-tree-caret {
+  cursor: default;
+}
+
+/* ---------------------------------------------------------- files panel */
+
+.cloud-files-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.7);
+}
+
+.cloud-files-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cloud-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cloud-count {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cloud-files-list {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cloud-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(10, 19, 44, 0.66);
+}
+
+.cloud-folder-enter {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cloud-folder-enter:hover {
+  color: var(--accent-primary, #38bdf8);
+}
+
+.cloud-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 220px;
+  padding: 24px;
+  text-align: center;
+  border-radius: var(--radius-md);
+  border: 1px dashed rgba(186, 214, 255, 0.28);
+  background: rgba(10, 19, 44, 0.66);
+  color: var(--text-muted);
+}
+
+.cloud-empty span {
+  font-size: 1.6rem;
+}
+
+.cloud-empty strong {
+  color: var(--text-secondary);
+  font-size: 0.96rem;
+}
+
+.cloud-empty p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 0.84rem;
+}
+
+/* ----------------------------------------------------- roots + error */
+
+.cloud-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cloud-roots-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(17, 24, 39, 0.75);
+}
+
+.cloud-roots-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.cloud-root-chip {
+  padding: 4px 12px;
+  font-size: 0.8rem;
+}
+
+.cloud-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(127, 29, 29, 0.35);
+  color: #fecaca;
+  font-size: 0.85rem;
+}
+
+.cloud-error-x {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1.2;
+}
+
+/* ---------------------------------------------------------- file rows */
+
+.cloud-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(10, 19, 44, 0.66);
+}
+
+.cloud-file-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cloud-file-open:hover {
+  color: var(--accent-primary, #38bdf8);
+}
+
+.cloud-file-meta {
+  flex: 0 0 auto;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.cloud-file-source {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+@media (max-width: 760px) {
+  .cloud-layout {
+    flex-direction: column;
+  }
+
+  .cloud-tree-panel {
+    flex: 0 0 auto;
+  }
+}
