@@ -226,6 +226,11 @@ export function WorkspacePreviewActions() {
                 >
                   Copy link
                 </button>
+                {sharePermission !== currentShare.permission && (
+                  <button type="button" className="btn btn-primary" onClick={() => void handleCreateShare()}>
+                    Áp dụng quyền
+                  </button>
+                )}
                 <button type="button" className="btn ws-share-off" onClick={() => void handleRevokeShare()}>
                   Tắt chia sẻ
                 </button>
@@ -314,14 +319,15 @@ interface WorkspaceShellProps {
   children: ReactNode;
 }
 
-function useFolderPath(nodes: CloudFolderMeta[], id: string | null): string {
+function buildFolderPath(folderById: Map<string, CloudFolderMeta>, id: string | null): string {
   if (!id) return '/';
   const parts: string[] = [];
-  let cursor = nodes.find((n) => n.id === id);
-  while (cursor && typeof cursor.id === 'string') {
+  const seen = new Set<string>();
+  let cursor = folderById.get(id);
+  while (cursor && !seen.has(cursor.id)) {
+    seen.add(cursor.id);
     parts.unshift(cursor.name);
-    const parentId = cursor.parentId;
-    cursor = parentId ? nodes.find((n) => n.id === parentId) : undefined;
+    cursor = cursor.parentId ? folderById.get(cursor.parentId) : undefined;
   }
   return `/${parts.join('/')}`;
 }
@@ -359,11 +365,12 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
 
   // The folder we operate in: routeFolderId when present (latex project / md project);
   // otherwise the folder of the opened single file; otherwise null (user root).
+  const defaultFileName = kind === 'latex' ? 'main.tex' : 'note.md';
+  const defaultScaffold = kind === 'latex' ? TEX_SCAFFOLD : MD_SCAFFOLD;
+  const [treeLoaded, setTreeLoaded] = useState(false);
   const [currentFile, setCurrentFile] = useState<CloudFileDoc | null>(null);
-  const [fileName, setFileName] = useState('');
-  const [source, setSource] = useState(() =>
-    kind === 'latex' ? TEX_SCAFFOLD : MD_SCAFFOLD,
-  );
+  const [fileName, setFileName] = useState(defaultFileName);
+  const [source, setSource] = useState(defaultScaffold);
   const [activeRootKey, setActiveRootKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -402,7 +409,11 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   const [renameValue, setRenameValue] = useState('');
   const renameCancelRef = useRef(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
-  const savedSnapshotRef = useRef<{ name: string; source: string }>({ name: '', source: '' });
+  const savedSnapshotRef = useRef<{ name: string; source: string }>({
+    name: defaultFileName,
+    source: defaultScaffold,
+  });
+  const lastOpenedRouteKeyRef = useRef<string | null>(null);
 
   const loadTree = useCallback(async () => {
     const [tree, rootList] = await Promise.all([getCloudTree(), getCloudRoots()]);
@@ -418,94 +429,77 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         );
       }
     }
+    setTreeLoaded(true);
   }, []);
 
   useEffect(() => {
     void loadTree().catch((err) => setSaveError(errorMessage(err)));
   }, [loadTree]);
 
-  // Initial open from route / persisted default (runs once per id change):
-  //  latex: open routeFolderId project -> its first tex file (or scaffold)
-  //  markdown single: open routeFileId; markdown project: open main.md inside folder
+  // Initial open from route / persisted default (runs once per route change after
+  // the tree first loads; never re-runs when compile/upload/create/delete changes
+  // files.length, so unsaved edits and the active file are never clobbered).
   useEffect(() => {
+    if (!treeLoaded) return;
+    const routeKey = `${kind}:${routeFolderId ?? ''}:${routeFileId ?? ''}`;
+    if (lastOpenedRouteKeyRef.current === routeKey) return;
+    lastOpenedRouteKeyRef.current = routeKey;
+
     let cancelled = false;
-    const openFirstTex = async (folderId: string) => {
-      const file = files.find((f) => f.folderId === folderId && f.kind === 'tex');
-      if (!file) {
-        const name = kind === 'latex' ? 'main.tex' : 'main.md';
-        const nextSource = kind === 'latex' ? TEX_SCAFFOLD : PROJECT_MD_SCAFFOLD;
-        setCurrentFile(null);
-        setFileName(name);
-        setSource(nextSource);
-        savedSnapshotRef.current = { name, source: nextSource };
-        return;
-      }
-      const doc = await getCloudFile(file.id).catch(() => null);
-      if (cancelled || !doc) return;
-      setCurrentFile(doc);
-      setFileName(doc.name);
-      setSource(doc.content ?? '');
-      savedSnapshotRef.current = { name: doc.name, source: doc.content ?? '' };
+    const resetToScaffold = (name: string, nextSource: string) => {
+      setCurrentFile(null);
+      setFileName(name);
+      setSource(nextSource);
+      savedSnapshotRef.current = { name, source: nextSource };
+      setCompilePdfUrl(null);
+      setCompileResult(null);
     };
 
-    const openMainMd = async (folderId: string) => {
-      const file =
-        files.find((f) => f.folderId === folderId && f.name === 'main.md') ??
-        files.find((f) => f.folderId === folderId && f.kind === 'md');
-      if (!file) {
-        setCurrentFile(null);
-        setFileName('main.md');
-        setSource(PROJECT_MD_SCAFFOLD);
-        savedSnapshotRef.current = { name: 'main.md', source: PROJECT_MD_SCAFFOLD };
-        return;
-      }
-      const doc = await getCloudFile(file.id).catch(() => null);
-      if (cancelled || !doc) return;
-      setCurrentFile(doc);
-      setFileName(doc.name);
-      setSource(doc.content ?? '');
-      savedSnapshotRef.current = { name: doc.name, source: doc.content ?? '' };
-    };
-
-    const openSingle = async (fileId: string) => {
+    const openDoc = async (fileId: string) => {
       const doc = await getCloudFile(fileId).catch(() => null);
       if (cancelled || !doc) return;
       setCurrentFile(doc);
       setFileName(doc.name);
       setSource(doc.content ?? '');
       savedSnapshotRef.current = { name: doc.name, source: doc.content ?? '' };
+      setCompilePdfUrl(null);
+      setCompileResult(null);
     };
 
-    if (files.length === 0 && nodes.length === 0) return; // wait for tree
     if (kind === 'latex') {
-      if (routeFolderId) void openFirstTex(routeFolderId);
-      else if (!routeFileId && files.length === 0) {
-        setCurrentFile(null);
-        setFileName('main.tex');
-        setSource(TEX_SCAFFOLD);
-        savedSnapshotRef.current = { name: 'main.tex', source: TEX_SCAFFOLD };
+      if (routeFileId) {
+        void openDoc(routeFileId);
+      } else if (routeFolderId) {
+        const file =
+          files.find((f) => f.folderId === routeFolderId && f.name.toLowerCase() === 'main.tex') ??
+          files.find((f) => f.folderId === routeFolderId && f.kind === 'tex');
+        if (file) void openDoc(file.id);
+        else resetToScaffold('main.tex', TEX_SCAFFOLD);
+      } else {
+        resetToScaffold('main.tex', TEX_SCAFFOLD);
       }
     } else {
-      if (routeFolderId) void openMainMd(routeFolderId);
-      else if (routeFileId) void openSingle(routeFileId);
-      else {
+      if (routeFolderId) {
+        const file =
+          files.find((f) => f.folderId === routeFolderId && f.name.toLowerCase() === 'main.md') ??
+          files.find((f) => f.folderId === routeFolderId && f.kind === 'md');
+        if (file) void openDoc(file.id);
+        else resetToScaffold('main.md', PROJECT_MD_SCAFFOLD);
+      } else if (routeFileId) {
+        void openDoc(routeFileId);
+      } else {
         const last = workspaceStorage.get<string | null>('markdown:lastFileId', null);
         const lastFile = last ? files.find((f) => f.id === last) : null;
-        if (lastFile) void openSingle(lastFile.id);
-        else {
-          setCurrentFile(null);
-          setFileName('note.md');
-          setSource(MD_SCAFFOLD);
-          savedSnapshotRef.current = { name: 'note.md', source: MD_SCAFFOLD };
-        }
+        if (lastFile) void openDoc(lastFile.id);
+        else resetToScaffold('note.md', MD_SCAFFOLD);
       }
     }
     return () => {
       cancelled = true;
     };
-    // Re-run when the tree first arrives (files 0 -> N) so route links resolve.
+    // Intentionally keyed on treeLoaded + route identity only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [files.length, nodes.length, routeFolderId, routeFileId]);
+  }, [treeLoaded, kind, routeFolderId, routeFileId]);
 
   // Persist "default link" targets + folder root context.
   useEffect(() => {
@@ -517,15 +511,20 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     }
   }, [currentFile, kind, routeFolderId]);
 
+  const folderById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
   const currentFolder: CloudFolderMeta | null = useMemo(() => {
     const id = routeFolderId ?? currentFile?.folderId;
     if (!id) return null;
-    return nodes.find((n) => n.id === id) ?? null;
-  }, [nodes, routeFolderId, currentFile?.folderId]);
+    return folderById.get(id) ?? null;
+  }, [folderById, routeFolderId, currentFile?.folderId]);
 
   const effectiveRootKey =
     currentFolder?.rootKey ?? currentFile?.rootKey ?? activeRootKey ?? roots[0]?.key ?? 'home';
-  const currentPath = useFolderPath(nodes, currentFolder?.id ?? null);
+  const currentPath = useMemo(
+    () => buildFolderPath(folderById, currentFolder?.id ?? null),
+    [folderById, currentFolder?.id],
+  );
   const isProject =
     kind === 'latex'
       ? Boolean(routeFolderId ?? currentFile?.folderId)
@@ -534,7 +533,17 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   const isDirty =
     fileName !== savedSnapshotRef.current.name || source !== savedSnapshotRef.current.source;
 
-  const folderById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string | null, CloudFolderMeta[]>();
+    for (const n of nodes) {
+      if (n.rootKey !== effectiveRootKey) continue;
+      const key = n.parentId ?? null;
+      const list = map.get(key);
+      if (list) list.push(n);
+      else map.set(key, [n]);
+    }
+    return map;
+  }, [nodes, effectiveRootKey]);
 
   const filesInCurrent = useMemo(
     () => files.filter((f) => (currentFolder ? f.folderId === currentFolder.id : f.folderId == null && f.rootKey === effectiveRootKey)),
@@ -546,7 +555,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       if (kind === 'latex') {
         navigate(folder ? `/latex/${folder.id}` : '/latex');
       } else if (folder) {
-        navigate(folder.template === 'md-project' ? `/markdown/p/${folder.id}` : `/markdown/${folder.id}`);
+        navigate(`/markdown/p/${folder.id}`);
       } else {
         navigate('/markdown');
       }
@@ -672,7 +681,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     workspaceStorage.set('latex:engine', engine);
     setCompilePdfUrl(null);
     setCompileResult(null);
-  }, []);
+  }, [setCompilePdfUrl]);
 
   const handleCompile = useCallback(async () => {
     if (kind !== 'latex') return;
@@ -745,11 +754,11 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        void handleSave();
+        if (!busy) void handleSave();
       }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && kind === 'latex') {
         e.preventDefault();
-        void handleCompile();
+        if (!compiling && !busy) void handleCompile();
       }
       if (e.key === 'Escape') {
         setShareOpen(false);
@@ -757,7 +766,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave, handleCompile, kind]);
+  }, [busy, compiling, handleSave, handleCompile, kind]);
 
   useEffect(() => {
     if (!shareOpen) return;
@@ -1002,14 +1011,23 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     [currentFolder, effectiveRootKey, loadTree],
   );
 
+  const liveCurrentFileShare = useMemo(() => {
+    if (!currentFile) return null;
+    const live = files.find((f) => f.id === currentFile.id);
+    return live ? live.share : currentFile.share ?? null;
+  }, [currentFile, files]);
+
   const currentShare: { permission: 'view' | 'edit'; url: string } | null = useMemo(() => {
-    const folderShare = currentFolder?.share;
-    const fileShare = currentFile?.share ?? null;
+    const folderShare = currentFolder?.share ?? null;
     const chosen =
-      shareTargetScope === 'folder' ? folderShare : fileShare ?? folderShare;
+      shareTargetScope === 'folder' ? folderShare : liveCurrentFileShare ?? folderShare;
     if (!chosen) return null;
     return { permission: chosen.permission, url: `/s/${chosen.token}` };
-  }, [currentFile, currentFolder, shareTargetScope]);
+  }, [liveCurrentFileShare, currentFolder, shareTargetScope]);
+
+  useEffect(() => {
+    if (currentShare) setSharePermission(currentShare.permission);
+  }, [currentShare?.permission]);
 
   const handleCreateShare = useCallback(async () => {
     setSaveError(null);
@@ -1083,7 +1101,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   }, [kind, currentFile, currentFolder, effectiveRootKey, fileName, source, loadTree]);
 
   const handleRevokeShare = useCallback(async () => {
-    const token = (shareTargetScope === 'folder' ? currentFolder?.share : currentFile?.share)?.token;
+    const token = (shareTargetScope === 'folder' ? currentFolder?.share : liveCurrentFileShare ?? currentFolder?.share)?.token;
     if (!token) return;
     if (!window.confirm('Tắt chia sẻ? Link hiện tại sẽ ngừng hoạt động.')) return;
     setSaveError(null);
@@ -1093,7 +1111,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     } catch (err) {
       setSaveError(errorMessage(err));
     }
-  }, [currentFile, currentFolder, loadTree, shareTargetScope]);
+  }, [currentFolder, liveCurrentFileShare, loadTree, shareTargetScope]);
 
   const ctxValue = useMemo<WorkspaceContextValue>(
     () => ({
@@ -1161,11 +1179,12 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     ],
   );
 
-  const renderTreeBranch = (parentId: string | null, depth: number): ReactNode => (
-    <ul className="ws-tree-branch" style={{ paddingLeft: depth === 0 ? 0 : 14 }}>
-      {nodes
-        .filter((n) => n.parentId === parentId && n.rootKey === effectiveRootKey)
-        .map((folder) => (
+  const renderTreeBranch = (parentId: string | null, depth: number): ReactNode => {
+    const children = childrenByParent.get(parentId) ?? [];
+    if (children.length === 0) return null;
+    return (
+      <ul className="ws-tree-branch" style={{ paddingLeft: depth === 0 ? 0 : 14 }}>
+        {children.map((folder) => (
           <li key={folder.id}>
             <div className={`ws-tree-node ${currentFolder?.id === folder.id ? 'is-current' : ''}`}>
               <button
@@ -1202,8 +1221,9 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
             {expanded.has(folder.id) && renderTreeBranch(folder.id, depth + 1)}
           </li>
         ))}
-    </ul>
-  );
+      </ul>
+    );
+  };
 
   return (
     <WorkspaceContext.Provider value={ctxValue}>

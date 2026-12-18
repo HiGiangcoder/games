@@ -26,7 +26,7 @@ function parseGameSlug(pathname: string): string | undefined {
   }
 }
 
-type HubKind = 'games' | 'latex' | 'markdown' | 'cloud';
+type HubKind = 'games' | 'latex' | 'markdown' | 'cloud' | 'ai';
 
 /** Minimal line icons for the hub brand mark, one per workspace mode. */
 function HubMarkIcon({ kind }: { kind: HubKind }) {
@@ -64,6 +64,14 @@ function HubMarkIcon({ kind }: { kind: HubKind }) {
       </svg>
     );
   }
+  if (kind === 'ai') {
+    return (
+      <svg {...common} aria-hidden="true">
+        <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" />
+        <path d="M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16Z" />
+      </svg>
+    );
+  }
   return (
     <svg {...common} aria-hidden="true">
       <rect x="2.8" y="7.5" width="18.4" height="9.5" rx="4.4" />
@@ -86,7 +94,9 @@ export function Header() {
         ? 'markdown'
         : location.pathname === '/cloud' || location.pathname.startsWith('/cloud/')
           ? 'cloud'
-          : null;
+          : location.pathname === '/ai' || location.pathname.startsWith('/ai/')
+            ? 'ai'
+            : null;
   const hubSuffix =
     workspaceKind === 'latex'
       ? 'LaTeX'
@@ -94,7 +104,9 @@ export function Header() {
         ? 'MD'
         : workspaceKind === 'cloud'
           ? 'Cloud'
-          : 'Games';
+          : workspaceKind === 'ai'
+            ? 'AI'
+            : 'Games';
   const hubKind: HubKind = workspaceKind ?? 'games';
   /** Last route before Settings, so the Settings button can send you back there. */
   const prevPathRef = useRef('/');
@@ -201,6 +213,9 @@ export function Header() {
                 <Link to="/cloud" className="header-mode" draggable={false}>
                   Cloud
                 </Link>
+                <Link to="/ai" className="header-mode" draggable={false}>
+                  AI
+                </Link>
               </nav>
             )}
             {!inGame && workspaceKind && (
@@ -216,6 +231,9 @@ export function Header() {
                 </Link>
                 <Link to="/cloud" className={`header-mode ${workspaceKind === 'cloud' ? 'header-mode-active' : ''}`} draggable={false}>
                   Cloud
+                </Link>
+                <Link to="/ai" className={`header-mode ${workspaceKind === 'ai' ? 'header-mode-active' : ''}`} draggable={false}>
+                  AI
                 </Link>
               </nav>
             )}

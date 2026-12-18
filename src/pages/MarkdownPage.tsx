@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useDeferredValue, useEffect, useMemo } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useParams } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
@@ -9,8 +9,9 @@ import './MarkdownPage.css';
 
 function MarkdownPanes() {
   const { source, setSource } = useWorkspaceCtx();
+  const deferredSource = useDeferredValue(source);
 
-  const html = useMemo(() => renderMarkdownWithMath(source), [source]);
+  const html = useMemo(() => renderMarkdownWithMath(deferredSource), [deferredSource]);
 
   const handleSourceKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== 'Tab') return;
@@ -18,6 +19,18 @@ function MarkdownPanes() {
     const el = e.currentTarget;
     const start = el.selectionStart;
     const end = el.selectionEnd;
+    if (e.shiftKey) {
+      const lineStart = source.lastIndexOf('\n', start - 1) + 1;
+      if (source.slice(lineStart, lineStart + 2) === '  ') {
+        const next = source.slice(0, lineStart) + source.slice(lineStart + 2);
+        setSource(next);
+        requestAnimationFrame(() => {
+          el.selectionStart = Math.max(lineStart, start - 2);
+          el.selectionEnd = Math.max(lineStart, end - 2);
+        });
+      }
+      return;
+    }
     const next = source.slice(0, start) + '  ' + source.slice(end);
     setSource(next);
     requestAnimationFrame(() => {
@@ -26,10 +39,10 @@ function MarkdownPanes() {
   };
 
   const wordCount = useMemo(() => {
-    const trimmed = source.trim();
+    const trimmed = deferredSource.trim();
     if (!trimmed) return 0;
     return trimmed.split(/\s+/).length;
-  }, [source]);
+  }, [deferredSource]);
 
   return (
     <WorkspaceSplit storageKey="markdown:split">
@@ -57,7 +70,6 @@ function MarkdownPanes() {
           </div>
           <WorkspacePreviewActions />
         </div>
-        {/* Local-only content for now; sanitizing lands with the file-sharing pass. */}
         <div className="md-preview" dangerouslySetInnerHTML={{ __html: html }} />
       </section>
     </WorkspaceSplit>

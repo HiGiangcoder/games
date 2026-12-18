@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import { AuthModal } from '@/components/AuthModal';
@@ -35,11 +35,12 @@ const TEXT_EXTS = new Set([
 ]);
 
 function MarkdownView({ text }: { text: string }) {
-  const html = useMemo(() => renderMarkdownWithMath(text), [text]);
+  const deferred = useDeferredValue(text);
+  const html = useMemo(() => renderMarkdownWithMath(deferred), [deferred]);
   return <div className="md-preview share-md-preview" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-function TexPdfView({ file, token }: { file: CloudFileMeta; token: string }) {
+function TexPdfView({ file, token, rev }: { file: CloudFileMeta; token: string; rev: number }) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -49,6 +50,7 @@ function TexPdfView({ file, token }: { file: CloudFileMeta; token: string }) {
     let objectUrl: string | null = null;
     setLoading(true);
     setError(null);
+    setUrl(null);
     void fetchSharePdfObjectUrl(token, file.id)
       .then((created) => {
         objectUrl = created;
@@ -66,9 +68,9 @@ function TexPdfView({ file, token }: { file: CloudFileMeta; token: string }) {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [file.id, token]);
+  }, [file.id, token, rev]);
 
-  if (loading) return <p className="share-muted">Đang render PDF\u2026</p>;
+  if (loading) return <p className="share-muted">Đang render PDF…</p>;
   if (error || !url) {
     return (
       <div className="share-binary">
@@ -84,23 +86,31 @@ function TexPdfView({ file, token }: { file: CloudFileMeta; token: string }) {
 
 function PdfFileView({ file, token }: { file: CloudFileMeta; token: string }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
+    setUrl(null);
+    setError(null);
     void fetchSharedRawObjectUrl(token, file.id)
       .then((created) => {
         objectUrl = created;
         if (!cancelled) setUrl(created);
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Không tải được PDF.');
+        }
+      });
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [file.id, token]);
 
-  if (!url) return <p className="share-muted">Đang tải PDF\u2026</p>;
+  if (error) return <p className="share-muted">{error}</p>;
+  if (!url) return <p className="share-muted">Đang tải PDF…</p>;
   return <iframe className="share-pdf-frame" title={file.name} src={url} />;
 }
 
@@ -110,8 +120,13 @@ function TextView({ file, token }: { file: CloudFileMeta; token: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    void fetch(cloudRawUrl(file.id, token))
-      .then((r) => r.text())
+    setText(null);
+    setError(null);
+    void fetch(cloudRawUrl(file.id, token), { credentials: 'same-origin' })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.text();
+      })
       .then((body) => {
         if (!cancelled) setText(body);
       })
@@ -124,7 +139,7 @@ function TextView({ file, token }: { file: CloudFileMeta; token: string }) {
   }, [file.id, token]);
 
   if (error) return <p className="share-muted">{error}</p>;
-  if (text == null) return <p className="share-muted">Đang tải\u2026</p>;
+  if (text == null) return <p className="share-muted">Đang tải…</p>;
   return <pre className="share-text-body">{text}</pre>;
 }
 
@@ -133,11 +148,21 @@ function TextView({ file, token }: { file: CloudFileMeta; token: string }) {
  * source code for .tex (they see the compiled PDF) and never see an
  * editor; the markdown branch shows the rendered HTML document.
  */
-function FileBody({ file, token, mdText }: { file: CloudFileMeta; token: string; mdText: string | null }) {
+function FileBody({
+  file,
+  token,
+  mdText,
+  pdfRev,
+}: {
+  file: CloudFileMeta;
+  token: string;
+  mdText: string | null;
+  pdfRev: number;
+}) {
   const ext = extOf(file.name);
-  if (file.kind === 'tex') return <TexPdfView file={file} token={token} />;
+  if (file.kind === 'tex') return <TexPdfView file={file} token={token} rev={pdfRev} />;
   if (file.kind === 'md') {
-    if (mdText == null) return <p className="share-muted">Đang tải\u2026</p>;
+    if (mdText == null) return <p className="share-muted">Đang tải…</p>;
     return <MarkdownView text={mdText} />;
   }
   if (file.kind === 'image') {
@@ -185,7 +210,7 @@ export default function SharePage() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNote, setSavedNote] = useState<string | null>(null);
-  const loadedRef = useRef(false);
+  const [pdfRev, setPdfRev] = useState(0);
 
   const username = getAuthUsername();
   const permission = payload?.permission ?? 'view';
@@ -232,25 +257,28 @@ export default function SharePage() {
       : folderFiles.find((f) => f.id === selectedId) ?? null;
 
   useEffect(() => {
-    if (!selectedSharedFile || selectedSharedFile.kind !== 'md') return;
+    if (!selectedSharedFile) return;
+    const needsDraft =
+      selectedSharedFile.kind === 'md' || (canEdit && selectedSharedFile.kind === 'tex');
+    if (!needsDraft) return;
     if (drafts[selectedSharedFile.id] != null) return;
     let cancelled = false;
-    void fetch(cloudRawUrl(selectedSharedFile.id, token))
-      .then((r) => r.text())
+    void fetch(cloudRawUrl(selectedSharedFile.id, token), { credentials: 'same-origin' })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.text();
+      })
       .then((text) => {
         if (!cancelled) setDrafts((prev) => ({ ...prev, [selectedSharedFile.id]: text }));
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setSaveError('Không tải được nội dung file để chỉnh sửa.');
+      });
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSharedFile?.id, token]);
-
-  useEffect(() => {
-    if (loading || error) return;
-    loadedRef.current = true;
-  }, [loading, error]);
+  }, [selectedSharedFile?.id, selectedSharedFile?.kind, canEdit, token]);
 
   const openFolderFile = (file: CloudFileMeta) => {
     setSelectedId(file.id);
@@ -259,13 +287,16 @@ export default function SharePage() {
   };
 
   const handleSaveDraft = async () => {
-    if (!selectedSharedFile) return;
-    const content = drafts[selectedSharedFile.id] ?? '';
+    if (!selectedSharedFile || drafts[selectedSharedFile.id] == null) return;
+    const content = drafts[selectedSharedFile.id];
     setSaveError(null);
     setSavedNote(null);
     try {
       await saveSharedContent(token, selectedSharedFile.id, content);
       setSavedNote('Đã lưu thay đổi.');
+      if (selectedSharedFile.kind === 'tex') {
+        setPdfRev((n) => n + 1);
+      }
     } catch (err) {
       const status = (err as { status?: number }).status;
       if (status === 401) {
@@ -280,7 +311,7 @@ export default function SharePage() {
   if (loading) {
     return (
       <main className="share-page share-page-minimal">
-        <p className="share-muted">Đang tải nội dung được chia sẻ\u2026</p>
+        <p className="share-muted">Đang tải nội dung được chia sẻ…</p>
       </main>
     );
   }
@@ -339,7 +370,7 @@ export default function SharePage() {
             {selectedSharedFile ? (
               <>
                 <h2 className="share-file-title">{selectedSharedFile.name}</h2>
-                <FileBody file={selectedSharedFile} token={token} mdText={selectedMdText} />
+                <FileBody file={selectedSharedFile} token={token} mdText={selectedMdText} pdfRev={pdfRev} />
               </>
             ) : (
               <p className="share-muted">Chọn một file để xem.</p>
@@ -350,7 +381,7 @@ export default function SharePage() {
 
       {'file' in payload && payload.file && (
         <section className="share-file-single" aria-label="File content">
-          <FileBody file={payload.file} token={token} mdText={selectedMdText} />
+          <FileBody file={payload.file} token={token} mdText={selectedMdText} pdfRev={pdfRev} />
         </section>
       )}
 
@@ -375,12 +406,17 @@ export default function SharePage() {
             </p>
           )}
           {savedNote && <p className="share-saved">{savedNote}</p>}
-          <button type="button" className="btn btn-primary" onClick={() => void handleSaveDraft()}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={drafts[selectedSharedFile.id] == null}
+            onClick={() => void handleSaveDraft()}
+          >
             Lưu
           </button>
           {!username && (
             <p className="share-muted">
-              Chưa đăng nhập \u2014 chỉnh sửa sẽ yêu cầu đăng nhập/đăng ký khi bạn lưu.{' '}
+              Chưa đăng nhập — chỉnh sửa sẽ yêu cầu đăng nhập/đăng ký khi bạn lưu.{' '}
               <button type="button" className="share-link-btn" onClick={() => setLoginOpen(true)}>
                 Đăng nhập ngay
               </button>
@@ -394,7 +430,7 @@ export default function SharePage() {
         onClose={() => setLoginOpen(false)}
         onSuccess={() => {
           setLoginOpen(false);
-          setSavedNote('Đã đăng nhập \u2014 giờ có thể lưu thay đổi.');
+          setSavedNote('Đã đăng nhập — giờ có thể lưu thay đổi.');
         }}
       />
     </main>

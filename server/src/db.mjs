@@ -324,6 +324,14 @@ export function openDatabase(path) {
     );
     CREATE INDEX IF NOT EXISTS cloud_shares_folder_idx ON cloud_shares(folder_id);
     CREATE INDEX IF NOT EXISTS cloud_shares_file_idx ON cloud_shares(file_id);
+
+    CREATE TABLE IF NOT EXISTS ai_provider_config (
+      provider TEXT PRIMARY KEY,
+      account_id TEXT,
+      token_enc TEXT,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   // Idempotent schema upgrades for pre-existing production SQLite databases.

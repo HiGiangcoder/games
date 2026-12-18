@@ -49,8 +49,9 @@ export function WorkspaceSplit({ storageKey, children }: WorkspaceSplitProps) {
   }, []);
 
   useEffect(() => {
+    if (dragging) return;
     uiStorage.set(storageKey, Math.round(leftPct));
-  }, [storageKey, leftPct]);
+  }, [storageKey, leftPct, dragging]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;

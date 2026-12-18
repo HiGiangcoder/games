@@ -25,6 +25,7 @@ const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default:
 const LatexPage = lazy(() => import('@/pages/LatexPage'));
 const MarkdownPage = lazy(() => import('@/pages/MarkdownPage'));
 const CloudPage = lazy(() => import('@/pages/CloudPage'));
+const AiChatPage = lazy(() => import('@/pages/AiChatPage'));
 const SharePage = lazy(() => import('@/pages/SharePage'));
 
 function describeActivity(pathname: string): string {
@@ -40,6 +41,10 @@ function describeActivity(pathname: string): string {
     return game ? `Playing ${game.title}` : 'In Game';
   }
   if (pathname.startsWith('/settings')) return 'In Settings';
+  if (pathname.startsWith('/ai')) return 'In AI Studio';
+  if (pathname.startsWith('/latex')) return 'In LaTeX';
+  if (pathname.startsWith('/markdown')) return 'In Markdown';
+  if (pathname.startsWith('/cloud')) return 'In Cloud';
   return 'In Hub';
 }
 
@@ -140,6 +145,7 @@ function AppShell() {
           <Route path="/markdown/p/:folderId" element={<MarkdownPage />} />
           <Route path="/markdown/:fileId" element={<MarkdownPage />} />
           <Route path="/cloud" element={<CloudPage />} />
+          <Route path="/ai" element={<AiChatPage />} />
           <Route path="/s/:token" element={<SharePage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

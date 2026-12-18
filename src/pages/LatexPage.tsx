@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import type { KeyboardEvent } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import WorkspaceShell, { WorkspacePreviewActions, useWorkspaceCtx } from '@/components/workspace/WorkspaceShell';
 import { WorkspaceSplit } from '@/components/workspace/WorkspaceSplit';
 import './LatexPage.css';
@@ -14,6 +14,18 @@ function LatexPanes() {
     const el = e.currentTarget;
     const start = el.selectionStart;
     const end = el.selectionEnd;
+    if (e.shiftKey) {
+      const lineStart = source.lastIndexOf('\n', start - 1) + 1;
+      if (source.slice(lineStart, lineStart + 2) === '  ') {
+        const next = source.slice(0, lineStart) + source.slice(lineStart + 2);
+        setSource(next);
+        requestAnimationFrame(() => {
+          el.selectionStart = Math.max(lineStart, start - 2);
+          el.selectionEnd = Math.max(lineStart, end - 2);
+        });
+      }
+      return;
+    }
     const next = source.slice(0, start) + '  ' + source.slice(end);
     setSource(next);
     requestAnimationFrame(() => {
@@ -81,13 +93,15 @@ function LatexPanes() {
  */
 export default function LatexPage() {
   const { folderId } = useParams<{ folderId?: string }>();
+  const [searchParams] = useSearchParams();
+  const fileId = searchParams.get('file');
 
   useEffect(() => {
     document.title = 'LaTeX Workspace — ORZ Games';
   }, []);
 
   return (
-    <WorkspaceShell kind="latex" routeFolderId={folderId ?? null}>
+    <WorkspaceShell kind="latex" routeFolderId={folderId ?? null} routeFileId={fileId}>
       <LatexPanes />
     </WorkspaceShell>
   );

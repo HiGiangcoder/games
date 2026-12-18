@@ -22,18 +22,15 @@ const cloudUi = createGameStorage('cloud');
 
 const ROOT_ID = 'root';
 
-function childFolders(nodes: CloudFolderMeta[], parentId: string | null): CloudFolderMeta[] {
-  return nodes.filter((n) => n.parentId === parentId);
-}
-
-function pathOf(nodes: CloudFolderMeta[], id: string): string {
+function pathOf(folderById: Map<string, CloudFolderMeta>, id: string): string {
   if (id === ROOT_ID) return '/';
   const parts: string[] = [];
-  let cursor = nodes.find((n) => n.id === id);
-  while (cursor && cursor.id !== ROOT_ID) {
+  const seen = new Set<string>();
+  let cursor = folderById.get(id);
+  while (cursor && cursor.id !== ROOT_ID && !seen.has(cursor.id)) {
+    seen.add(cursor.id);
     parts.unshift(cursor.name);
-    const parentId = cursor.parentId;
-    cursor = parentId ? nodes.find((n) => n.id === parentId) : undefined;
+    cursor = cursor.parentId ? folderById.get(cursor.parentId) : undefined;
   }
   return `/${parts.join('/')}`;
 }
@@ -56,7 +53,7 @@ function descendantIds(nodes: CloudFolderMeta[], id: string): Set<string> {
 interface TreeBranchProps {
   parentId: string | null;
   depth: number;
-  nodes: CloudFolderMeta[];
+  childrenByParent: Map<string | null, CloudFolderMeta[]>;
   expanded: Set<string>;
   currentId: string;
   onEnter: (id: string) => void;
@@ -64,8 +61,8 @@ interface TreeBranchProps {
   onDelete: (id: string) => void;
 }
 
-function TreeBranch({ parentId, depth, nodes, expanded, currentId, onEnter, onToggle, onDelete }: TreeBranchProps) {
-  const children = childFolders(nodes, parentId);
+function TreeBranch({ parentId, depth, childrenByParent, expanded, currentId, onEnter, onToggle, onDelete }: TreeBranchProps) {
+  const children = childrenByParent.get(parentId) ?? [];
   if (children.length === 0) return null;
   return (
     <ul className="cloud-tree-branch" style={{ paddingLeft: depth === 0 ? 0 : 14 }}>
@@ -91,7 +88,7 @@ function TreeBranch({ parentId, depth, nodes, expanded, currentId, onEnter, onTo
             <TreeBranch
               parentId={node.id}
               depth={depth + 1}
-              nodes={nodes}
+              childrenByParent={childrenByParent}
               expanded={expanded}
               currentId={currentId}
               onEnter={onEnter}
@@ -133,6 +130,10 @@ function fileIcon(file: CloudFileMeta): string {
   return '📦';
 }
 
+type ShareTargetKey =
+  | { type: 'file'; id: string }
+  | { type: 'folder'; id: string };
+
 type ShareTarget =
   | { type: 'file'; file: CloudFileMeta }
   | { type: 'folder'; folder: CloudFolderMeta };
@@ -154,9 +155,15 @@ function CloudViewer({ file, onClose }: { file: CloudFileMeta; onClose: () => vo
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
+    setText(null);
+    setPdfUrl(null);
+    setError(null);
     if (TEXT_EXTS.has(ext) || file.kind === 'tex' || file.kind === 'md') {
-      void fetch(cloudRawUrl(file.id))
-        .then((r) => r.text())
+      void fetch(cloudRawUrl(file.id), { credentials: 'same-origin' })
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.text();
+        })
         .then((body) => {
           if (!cancelled) setText(body);
         })
@@ -164,8 +171,11 @@ function CloudViewer({ file, onClose }: { file: CloudFileMeta; onClose: () => vo
           if (!cancelled) setError('Không tải được nội dung file.');
         });
     } else if (ext === 'pdf') {
-      void fetch(cloudRawUrl(file.id))
-        .then((r) => r.blob())
+      void fetch(cloudRawUrl(file.id), { credentials: 'same-origin' })
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.blob();
+        })
         .then((blob) => {
           objectUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
           if (!cancelled) setPdfUrl(objectUrl);
@@ -178,8 +188,7 @@ function CloudViewer({ file, onClose }: { file: CloudFileMeta; onClose: () => vo
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file.id]);
+  }, [file.id, ext, file.kind]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -261,7 +270,7 @@ export default function CloudPage() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [dragOver, setDragOver] = useState(false);
-  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const [shareTargetKey, setShareTargetKey] = useState<ShareTargetKey | null>(null);
   const [sharePermission, setSharePermission] = useState<'view' | 'edit'>('view');
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
@@ -302,20 +311,40 @@ export default function CloudPage() {
   }, [loadAll]);
 
   const rootKey = activeRootKey ?? roots[0]?.key ?? null;
-  const currentFolder =
-    currentId !== ROOT_ID ? nodes.find((n) => n.id === currentId) ?? null : null;
+  const folderById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string | null, CloudFolderMeta[]>();
+    for (const n of nodes) {
+      if (rootKey && n.rootKey !== rootKey) continue;
+      const key = n.parentId ?? null;
+      const list = map.get(key);
+      if (list) list.push(n);
+      else map.set(key, [n]);
+    }
+    return map;
+  }, [nodes, rootKey]);
+  const currentFolder = currentId !== ROOT_ID ? folderById.get(currentId) ?? null : null;
   const usedPct = quotaGb > 0 ? Math.min(100, (usedGb / quotaGb) * 100) : 0;
-  const currentPath = useMemo(() => pathOf(nodes, currentId), [nodes, currentId]);
-  const currentChildren = childFolders(nodes, currentId === ROOT_ID ? null : currentId).filter(
-    (f) => !rootKey || f.rootKey === rootKey,
+  const currentPath = useMemo(() => pathOf(folderById, currentId), [folderById, currentId]);
+  const currentChildren = childrenByParent.get(currentId === ROOT_ID ? null : currentId) ?? [];
+  const currentFiles = useMemo(
+    () =>
+      files.filter(
+        (f) =>
+          (currentFolder ? f.folderId === currentFolder.id : f.folderId == null) &&
+          (!rootKey || f.rootKey === rootKey),
+      ),
+    [files, currentFolder, rootKey],
   );
-  const currentFiles = files.filter(
-    (f) =>
-      (currentFolder
-        ? f.folderId === currentFolder.id
-        : f.folderId == null) &&
-      (!rootKey || f.rootKey === rootKey),
-  );
+  const shareTarget: ShareTarget | null = useMemo(() => {
+    if (!shareTargetKey) return null;
+    if (shareTargetKey.type === 'file') {
+      const file = files.find((f) => f.id === shareTargetKey.id);
+      return file ? { type: 'file', file } : null;
+    }
+    const folder = folderById.get(shareTargetKey.id);
+    return folder ? { type: 'folder', folder } : null;
+  }, [shareTargetKey, files, folderById]);
 
   const enterFolder = (id: string) => {
     setCurrentId(id);
@@ -373,17 +402,21 @@ export default function CloudPage() {
       if (!list || list.length === 0 || !rootKey) return;
       setBusy(true);
       setError(null);
+      let uploaded = 0;
       try {
         for (const file of Array.from(list)) {
           await uploadCloudFile(file, {
             rootKey,
             folderId: currentFolder?.id ?? null,
           });
+          uploaded += 1;
         }
-        await loadAll();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Upload thất bại.');
       } finally {
+        if (uploaded > 0) {
+          await loadAll().catch(() => undefined);
+        }
         setBusy(false);
       }
     },
@@ -406,7 +439,11 @@ export default function CloudPage() {
     setShareNotice(null);
     const existing = shareOf(target);
     setSharePermission(existing?.permission ?? 'view');
-    setShareTarget(target);
+    setShareTargetKey(
+      target.type === 'file'
+        ? { type: 'file', id: target.file.id }
+        : { type: 'folder', id: target.folder.id },
+    );
   };
 
   const applyShareMeta = (target: ShareTarget, share: { token: string; permission: 'view' | 'edit' } | null) => {
@@ -462,10 +499,11 @@ export default function CloudPage() {
   };
 
   const openFile = (file: CloudFileMeta) => {
-    if (file.kind === 'tex' && file.folderId) {
-      navigate(`/latex/${file.folderId}`);
+    if (file.kind === 'tex') {
+      const q = `?file=${encodeURIComponent(file.id)}`;
+      navigate(file.folderId ? `/latex/${file.folderId}${q}` : `/latex${q}`);
     } else if (file.kind === 'md') {
-      const folder = file.folderId ? nodes.find((n) => n.id === file.folderId) : null;
+      const folder = file.folderId ? folderById.get(file.folderId) : null;
       if (folder?.template === 'md-project') navigate(`/markdown/p/${folder.id}`);
       else navigate(`/markdown/${file.id}`);
     } else {
@@ -533,7 +571,11 @@ export default function CloudPage() {
           e.preventDefault();
           setDragOver(true);
         }}
-        onDragLeave={() => setDragOver(false)}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragOver(false);
+          }
+        }}
         onDrop={(e) => {
           e.preventDefault();
           setDragOver(false);
@@ -594,7 +636,7 @@ export default function CloudPage() {
             <TreeBranch
               parentId={null}
               depth={0}
-              nodes={nodes.filter((n) => !rootKey || n.rootKey === rootKey)}
+              childrenByParent={childrenByParent}
               expanded={expanded}
               currentId={currentId}
               onEnter={enterFolder}
@@ -702,7 +744,7 @@ export default function CloudPage() {
             <strong>
               Chia sẻ {shareTarget.type === 'file' ? `file ${shareTarget.file.name}` : `thư mục ${shareTarget.folder.name}`}
             </strong>
-            <button type="button" className="btn" onClick={() => setShareTarget(null)} aria-label="Đóng panel chia sẻ">
+            <button type="button" className="btn" onClick={() => setShareTargetKey(null)} aria-label="Đóng panel chia sẻ">
               ✕
             </button>
           </div>
