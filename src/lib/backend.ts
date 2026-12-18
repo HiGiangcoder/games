@@ -186,7 +186,11 @@ function syncSharedEventSource(): void {
 
   ensureLocalChannel();
 
-  if (nextKey === activeTopicsKey && sharedEventSource) {
+  if (
+    nextKey === activeTopicsKey &&
+    sharedEventSource &&
+    sharedEventSource.readyState !== EventSource.CLOSED
+  ) {
     if (sharedEventSource.readyState === EventSource.OPEN) {
       notifyAllOpened();
     }
@@ -236,8 +240,13 @@ function syncSharedEventSource(): void {
     });
 
     source.onerror = () => {
-      // Allow queued signals to flush via BroadcastChannel fallback when backend SSE is unreachable.
-      if (sharedBroadcastChannel) notifyAllOpened();
+      if (source !== sharedEventSource) return;
+      if (source.readyState === EventSource.CLOSED) {
+        sharedEventSource = null;
+        activeTopicsKey = '';
+        // Allow queued signals to flush via BroadcastChannel fallback when backend SSE is unreachable.
+        if (sharedBroadcastChannel) notifyAllOpened();
+      }
     };
   } catch {
     notifyAllOpened();

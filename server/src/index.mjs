@@ -627,15 +627,18 @@ function handleMultiplexSse(req, res, topics) {
   const user = optionalUser(req);
   const uniqueTopics = [...new Set(topics.filter((t) => typeof t === 'string' && t.length > 0 && t.length <= 200))].slice(0, 64);
   const allowed = uniqueTopics.filter((topic) => canSubscribeTopic(topic, user));
-  const deniedCount = uniqueTopics.length - allowed.length;
 
-  // Authenticated users must never request another user's private topics.
-  if (user && deniedCount > 0) {
-    throw httpError(403, 'One or more requested realtime topics are forbidden.');
-  }
-  // Unauthenticated requests with zero allowed topics are rejected with 401.
-  if (!user && uniqueTopics.length > 0 && allowed.length === 0) {
-    throw httpError(401, 'Sign in required for the requested realtime topic(s).');
+  // Only reject the whole multiplexed stream when zero requested topics are permitted.
+  // When some topics are allowed and others are stale/denied, subscribe to `allowed`
+  // so the client's `ready` handler can notify denied listeners without breaking
+  // active presence/chat/voice subscriptions on the shared connection.
+  if (uniqueTopics.length > 0 && allowed.length === 0) {
+    throw httpError(
+      user ? 403 : 401,
+      user
+        ? 'Requested realtime topic(s) are forbidden.'
+        : 'Sign in required for the requested realtime topic(s).',
+    );
   }
 
   res.writeHead(200, {

@@ -504,13 +504,15 @@ export function subscribeToInvites(
 
   refresh();
 
+  const unsubs: Array<() => void> = [];
+
   void (async () => {
     const username = getAuthUsername();
     const userId = await resolveUserId();
+    if (disposed) return;
     const topics = Array.from(new Set([userId, username].filter(Boolean).map((v) => `invites:${v}`)));
     for (const topic of topics) {
-      const unsub = subscribeRealtimeTopic<unknown>(topic, 'invites', () => refresh());
-      void unsub;
+      unsubs.push(subscribeRealtimeTopic<unknown>(topic, 'invites', () => refresh()));
     }
   })();
 
@@ -520,6 +522,8 @@ export function subscribeToInvites(
 
   return () => {
     disposed = true;
+    for (const unsub of unsubs) unsub();
+    unsubs.length = 0;
     window.removeEventListener('orz:multiplayer-changed', onStorage);
     window.removeEventListener('storage', onStorage);
   };
