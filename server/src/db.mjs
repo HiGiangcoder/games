@@ -339,6 +339,10 @@ export function openDatabase(path) {
   // Storage quota for the Cloud workspace: new accounts start at 0 GB and an
   // admin grants a specific amount (PATCH /api/admin/users/:id).
   ensureColumn(db, 'users', 'storage_quota_gb', 'REAL NOT NULL DEFAULT 0');
+  // Cloudflare Workers AI access granted by an admin (admins always have access).
+  ensureColumn(db, 'users', 'cf_ai_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  // Web Search AI tool (search.orzntg.id.vn) access granted by an admin.
+  ensureColumn(db, 'users', 'search_ai_enabled', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'chat_messages', 'body_enc', 'TEXT');
   ensureColumn(db, 'chat_messages', 'attachment_id', 'TEXT');
   ensureColumn(db, 'chat_messages', 'retention_until', 'TEXT');
@@ -381,6 +385,8 @@ export function publicUser(row) {
     disabledReason: row.disabled_reason ?? null,
     privacyConsentAt: row.privacy_consent_at ? normalizeTimestamp(row.privacy_consent_at) : null,
     storageQuotaGb: typeof row.storage_quota_gb === 'number' ? row.storage_quota_gb : 0,
+    cfAiEnabled: row.cf_ai_enabled === 1 || row.cf_ai_enabled === true,
+    searchAiEnabled: row.search_ai_enabled === 1 || row.search_ai_enabled === true,
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
   };

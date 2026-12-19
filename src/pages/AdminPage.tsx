@@ -12,11 +12,15 @@ import {
   fetchAdminLogs,
   fetchAdminMessages,
   fetchAdminReports,
+  fetchAdminSearchAiStatus,
   fetchAdminUsers,
   handleAdminDataRequest,
   resolveAdminReport,
+  saveAdminSearchAiConfig,
+  setAdminUserCfAiEnabled,
   setAdminUserDisabled,
   setAdminUserRole,
+  setAdminUserSearchAiEnabled,
   setAdminUserStorageQuota,
   updateAdminCloudRoot,
   type AdminCloudRoot,
@@ -24,6 +28,7 @@ import {
   type AdminLogRow,
   type AdminMessageRow,
   type AdminReportRow,
+  type AdminSearchAiStatus,
   type AdminUserRow,
 } from '@/lib/admin';
 import './AdminPage.css';
@@ -34,7 +39,24 @@ function formatDate(value: string | null): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
+type AdminTab = 'users' | 'ai' | 'moderation' | 'storage' | 'logs';
+
+function readInitialAdminTab(): AdminTab {
+  const hash = window.location.hash.replace(/^#/, '');
+  if (
+    hash === 'users' ||
+    hash === 'ai' ||
+    hash === 'moderation' ||
+    hash === 'storage' ||
+    hash === 'logs'
+  ) {
+    return hash;
+  }
+  return 'users';
+}
+
 export function AdminPage() {
+  const [activeTab, setActiveTab] = useState<AdminTab>(readInitialAdminTab);
   const [profile, setProfile] = useState<AuthProfile>(() => getProfile());
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [messages, setMessages] = useState<AdminMessageRow[]>([]);
@@ -47,6 +69,9 @@ export function AdminPage() {
   const [quotaDrafts, setQuotaDrafts] = useState<Record<string, string>>({});
   const [cloudRoots, setCloudRoots] = useState<AdminCloudRoot[]>([]);
   const [rootDraft, setRootDraft] = useState({ key: '', label: '', path: '' });
+  const [searchStatus, setSearchStatus] = useState<AdminSearchAiStatus | null>(null);
+  const [searchApiKeyDraft, setSearchApiKeyDraft] = useState('');
+  const [showSearchKey, setShowSearchKey] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -73,6 +98,9 @@ export function AdminPage() {
       setLogs(nextLogs);
       fetchAdminCloudRoots()
         .then(setCloudRoots)
+        .catch(() => undefined);
+      fetchAdminSearchAiStatus()
+        .then(setSearchStatus)
         .catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load admin data.');
@@ -131,6 +159,14 @@ export function AdminPage() {
 
   const openReportsCount = reports.filter((r) => r.status === 'open').length;
   const pendingRequestsCount = dataRequests.filter((r) => r.status === 'pending').length;
+  const moderationAlertCount = openReportsCount + pendingRequestsCount;
+  const cfSharedCount = users.filter((u) => u.role === 'admin' || u.cfAiEnabled).length;
+  const searchSharedCount = users.filter((u) => u.role === 'admin' || u.searchAiEnabled).length;
+
+  const selectTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    window.history.replaceState(null, '', `#${tab}`);
+  };
 
   return (
     <main className="container admin-page">
@@ -153,6 +189,70 @@ export function AdminPage() {
         </button>
       </header>
 
+      <nav className="admin-taskbar" role="tablist" aria-label="Nhóm cài đặt quản trị">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'users'}
+          className={`admin-taskbar-tab ${activeTab === 'users' ? 'is-active' : ''}`}
+          onClick={() => selectTab('users')}
+        >
+          <span aria-hidden="true">👥</span>
+          <span>Tài khoản &amp; Quyền</span>
+          <span className="admin-taskbar-pill">{users.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'ai'}
+          className={`admin-taskbar-tab ${activeTab === 'ai' ? 'is-active' : ''}`}
+          onClick={() => selectTab('ai')}
+        >
+          <span aria-hidden="true">⚡</span>
+          <span>AI &amp; Search</span>
+          <span className={`admin-taskbar-pill ${searchStatus?.configured ? 'is-ok' : ''}`}>
+            {searchStatus?.configured ? '✓' : '—'}
+          </span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'moderation'}
+          className={`admin-taskbar-tab ${activeTab === 'moderation' ? 'is-active' : ''}`}
+          onClick={() => selectTab('moderation')}
+        >
+          <span aria-hidden="true">🛡️</span>
+          <span>Kiểm duyệt &amp; Tuân thủ</span>
+          {moderationAlertCount > 0 ? (
+            <span className="admin-taskbar-pill is-alert">{moderationAlertCount}</span>
+          ) : (
+            <span className="admin-taskbar-pill">{reports.length + dataRequests.length}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'storage'}
+          className={`admin-taskbar-tab ${activeTab === 'storage' ? 'is-active' : ''}`}
+          onClick={() => selectTab('storage')}
+        >
+          <span aria-hidden="true">💾</span>
+          <span>Cloud &amp; Ổ cứng</span>
+          <span className="admin-taskbar-pill">{cloudRoots.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'logs'}
+          className={`admin-taskbar-tab ${activeTab === 'logs' ? 'is-active' : ''}`}
+          onClick={() => selectTab('logs')}
+        >
+          <span aria-hidden="true">📜</span>
+          <span>Nhật ký an ninh</span>
+          <span className="admin-taskbar-pill">{logs.length}</span>
+        </button>
+      </nav>
+
       {error && (
         <p className="admin-alert admin-alert-error" role="alert">
           {error}
@@ -164,11 +264,132 @@ export function AdminPage() {
         </p>
       )}
 
-      <section className="admin-card">
-        <div className="admin-card-head">
-          <h2>
-            Báo cáo vi phạm ({openReportsCount} chờ xử lý / {reports.length} tổng)
-          </h2>
+      {activeTab === 'ai' && (
+        <section className="admin-card">
+          <div className="admin-card-head">
+            <h2>
+              Web Search API (Agent Tool){' '}
+              <span className={`admin-badge ${searchStatus?.configured ? '' : 'admin-badge-disabled'}`}>
+                {searchStatus?.configured
+                  ? `Đã cấu hình (${searchStatus.source === 'env' ? '.env' : searchStatus.keyHint ?? 'db'})`
+                  : 'Chưa cấu hình'}
+              </span>
+            </h2>
+            <button type="button" className="btn" onClick={() => selectTab('users')}>
+              Cấp quyền theo tài khoản →
+            </button>
+          </div>
+          <p className="admin-muted admin-ai-desc">
+            Dùng cho chế độ <strong>Agent Mode</strong> trong AI Studio khi model không có tìm kiếm gốc.
+            Server gọi <code>{searchStatus?.endpoint ?? 'https://search.orzntg.id.vn/search'}?q=...&amp;format=json</code>{' '}
+            với header <code>Authorization: Bearer &lt;API_KEY&gt;</code>. API Key được mã hóa AES-256-GCM tại nơi lưu trữ.
+          </p>
+
+          <div className="admin-ai-stats">
+            <div className="admin-ai-stat">
+              <span className="admin-muted">Tài khoản có Cloudflare AI</span>
+              <strong>{cfSharedCount}</strong>
+            </div>
+            <div className="admin-ai-stat">
+              <span className="admin-muted">Tài khoản có Search AI</span>
+              <strong>{searchSharedCount}</strong>
+            </div>
+            <div className="admin-ai-stat">
+              <span className="admin-muted">Trạng thái Search API</span>
+              <strong>{searchStatus?.configured ? 'Sẵn sàng' : 'Chưa có key'}</strong>
+            </div>
+          </div>
+
+          {searchStatus?.source === 'env' ? (
+            <p className="admin-muted" style={{ marginTop: 12 }}>
+              API key đang được nạp từ biến môi trường <code>ORZ_SEARCH_API_KEY</code> trên server.
+            </p>
+          ) : (
+            <form
+              className="admin-ai-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const key = searchApiKeyDraft.trim();
+                if (!key) {
+                  setError('Hãy nhập Search API Key trước khi lưu.');
+                  return;
+                }
+                void runAction(
+                  'search-ai-config',
+                  async () => {
+                    const next = await saveAdminSearchAiConfig(key);
+                    setSearchStatus(next);
+                    setSearchApiKeyDraft('');
+                  },
+                  'Đã lưu Search API Key (mã hóa AES-256-GCM).',
+                );
+              }}
+            >
+              <label className="admin-ai-field">
+                <span>Bearer API Key</span>
+                <div className="admin-ai-input-row">
+                  <input
+                    type={showSearchKey ? 'text' : 'password'}
+                    value={searchApiKeyDraft}
+                    onChange={(e) => setSearchApiKeyDraft(e.target.value)}
+                    placeholder={
+                      searchStatus?.configured
+                        ? 'Nhập key mới để thay thế key hiện tại…'
+                        : 'Nhập API Key của search.orzntg.id.vn…'
+                    }
+                    aria-label="Search API Key"
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setShowSearchKey((v) => !v)}
+                  >
+                    {showSearchKey ? 'Ẩn' : 'Hiện'}
+                  </button>
+                </div>
+              </label>
+              <div className="admin-actions">
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busyId === 'search-ai-config' || !searchApiKeyDraft.trim()}
+                >
+                  {busyId === 'search-ai-config' ? 'Đang lưu…' : 'Lưu API Key'}
+                </button>
+                {searchStatus?.configured && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busyId === 'search-ai-config'}
+                    onClick={() => {
+                      if (!window.confirm('Xóa Search API Key khỏi server?')) return;
+                      void runAction(
+                        'search-ai-config',
+                        async () => {
+                          const next = await saveAdminSearchAiConfig('');
+                          setSearchStatus(next);
+                          setSearchApiKeyDraft('');
+                        },
+                        'Đã xóa Search API Key.',
+                      );
+                    }}
+                  >
+                    Xóa key
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'moderation' && (
+        <>
+          <section className="admin-card">
+            <div className="admin-card-head">
+              <h2>
+                Báo cáo vi phạm ({openReportsCount} chờ xử lý / {reports.length} tổng)
+              </h2>
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -377,10 +598,16 @@ export function AdminPage() {
           </table>
         </div>
       </section>
+        </>
+      )}
 
-      <section className="admin-card">
-        <div className="admin-card-head">
-          <h2>Tài khoản ({users.length})</h2>
+      {activeTab === 'users' && (
+        <section className="admin-card">
+          <div className="admin-card-head">
+            <h2>
+              Tài khoản ({users.length}){' '}
+              <span className="admin-badge">⚡ Cloudflare AI: {cfSharedCount}</span>
+            </h2>
           <form
             className="admin-search"
             onSubmit={(e) => {
@@ -409,6 +636,8 @@ export function AdminPage() {
                 <th>Đồng ý chính sách</th>
                 <th>Ngày tạo</th>
                 <th>Cloud (GB)</th>
+                <th>Cloudflare AI</th>
+                <th>Search AI</th>
                 <th>Thao tác</th>
               </tr>
             </thead>
@@ -478,6 +707,52 @@ export function AdminPage() {
                           Lưu
                         </button>
                       </div>
+                    </td>
+                    <td>
+                      {user.role === 'admin' ? (
+                        <span className="admin-badge">Admin (Mặc định)</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`btn ${user.cfAiEnabled ? 'btn-primary' : ''}`}
+                          disabled={busy}
+                          onClick={() => {
+                            const next = !user.cfAiEnabled;
+                            void runAction(
+                              user.id,
+                              () => setAdminUserCfAiEnabled(user, next),
+                              next
+                                ? `Đã chia sẻ Cloudflare Workers AI cho @${user.username}.`
+                                : `Đã tắt quyền Cloudflare Workers AI của @${user.username}.`,
+                            );
+                          }}
+                        >
+                          {user.cfAiEnabled ? '⚡ Đang chia sẻ' : 'Chia sẻ'}
+                        </button>
+                      )}
+                    </td>
+                    <td>
+                      {user.role === 'admin' ? (
+                        <span className="admin-badge">Admin (Mặc định)</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`btn ${user.searchAiEnabled ? 'btn-primary' : ''}`}
+                          disabled={busy}
+                          onClick={() => {
+                            const next = !user.searchAiEnabled;
+                            void runAction(
+                              user.id,
+                              () => setAdminUserSearchAiEnabled(user, next),
+                              next
+                                ? `Đã cấp quyền Web Search AI cho @${user.username}.`
+                                : `Đã tắt quyền Web Search AI của @${user.username}.`,
+                            );
+                          }}
+                        >
+                          {user.searchAiEnabled ? '🔍 Đang chia sẻ' : 'Chia sẻ'}
+                        </button>
+                      )}
                     </td>
                     <td>
                       <div className="admin-actions">
@@ -570,17 +845,138 @@ export function AdminPage() {
               })}
               {users.length === 0 && (
                 <tr>
-                  <td colSpan={6}>Chưa có tài khoản nào khớp tìm kiếm.</td>
+                  <td colSpan={9}>Chưa có tài khoản nào khớp tìm kiếm.</td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
       </section>
+      )}
 
-      <section className="admin-card">
-        <div className="admin-card-head">
-          <h2>Tin nhắn gần nhất (giải mã AES-256-GCM cho kiểm duyệt)</h2>
+      {activeTab === 'ai' && (
+        <section className="admin-card">
+          <div className="admin-card-head">
+            <h2>
+              Web Search API (Agent Tool){' '}
+              <span className={`admin-badge ${searchStatus?.configured ? '' : 'admin-badge-disabled'}`}>
+                {searchStatus?.configured
+                  ? `Đã cấu hình (${searchStatus.source === 'env' ? '.env' : searchStatus.keyHint ?? 'db'})`
+                  : 'Chưa cấu hình'}
+              </span>
+            </h2>
+            <button type="button" className="btn" onClick={() => selectTab('users')}>
+              Cấp quyền theo tài khoản →
+            </button>
+          </div>
+          <p className="admin-muted admin-ai-desc">
+            Dùng cho chế độ <strong>Agent Mode</strong> trong AI Studio khi model không có tìm kiếm gốc.
+            Server gọi <code>{searchStatus?.endpoint ?? 'https://search.orzntg.id.vn/search'}?q=...&amp;format=json</code>{' '}
+            với header <code>Authorization: Bearer &lt;API_KEY&gt;</code>. API Key được mã hóa AES-256-GCM tại nơi lưu trữ.
+          </p>
+
+          <div className="admin-ai-stats">
+            <div className="admin-ai-stat">
+              <span className="admin-muted">Tài khoản có Cloudflare AI</span>
+              <strong>{cfSharedCount}</strong>
+            </div>
+            <div className="admin-ai-stat">
+              <span className="admin-muted">Tài khoản có Search AI</span>
+              <strong>{searchSharedCount}</strong>
+            </div>
+            <div className="admin-ai-stat">
+              <span className="admin-muted">Trạng thái Search API</span>
+              <strong>{searchStatus?.configured ? 'Sẵn sàng' : 'Chưa có key'}</strong>
+            </div>
+          </div>
+
+          {searchStatus?.source === 'env' ? (
+            <p className="admin-muted" style={{ marginTop: 12 }}>
+              API key đang được nạp từ biến môi trường <code>ORZ_SEARCH_API_KEY</code> trên server.
+            </p>
+          ) : (
+            <form
+              className="admin-ai-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const key = searchApiKeyDraft.trim();
+                if (!key) {
+                  setError('Hãy nhập Search API Key trước khi lưu.');
+                  return;
+                }
+                void runAction(
+                  'search-ai-config',
+                  async () => {
+                    const next = await saveAdminSearchAiConfig(key);
+                    setSearchStatus(next);
+                    setSearchApiKeyDraft('');
+                  },
+                  'Đã lưu Search API Key (mã hóa AES-256-GCM).',
+                );
+              }}
+            >
+              <label className="admin-ai-field">
+                <span>Bearer API Key</span>
+                <div className="admin-ai-input-row">
+                  <input
+                    type={showSearchKey ? 'text' : 'password'}
+                    value={searchApiKeyDraft}
+                    onChange={(e) => setSearchApiKeyDraft(e.target.value)}
+                    placeholder={
+                      searchStatus?.configured
+                        ? 'Nhập key mới để thay thế key hiện tại…'
+                        : 'Nhập API Key của search.orzntg.id.vn…'
+                    }
+                    aria-label="Search API Key"
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setShowSearchKey((v) => !v)}
+                  >
+                    {showSearchKey ? 'Ẩn' : 'Hiện'}
+                  </button>
+                </div>
+              </label>
+              <div className="admin-actions">
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busyId === 'search-ai-config' || !searchApiKeyDraft.trim()}
+                >
+                  {busyId === 'search-ai-config' ? 'Đang lưu…' : 'Lưu API Key'}
+                </button>
+                {searchStatus?.configured && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busyId === 'search-ai-config'}
+                    onClick={() => {
+                      if (!window.confirm('Xóa Search API Key khỏi server?')) return;
+                      void runAction(
+                        'search-ai-config',
+                        async () => {
+                          const next = await saveAdminSearchAiConfig('');
+                          setSearchStatus(next);
+                          setSearchApiKeyDraft('');
+                        },
+                        'Đã xóa Search API Key.',
+                      );
+                    }}
+                  >
+                    Xóa key
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'moderation' && (
+        <section className="admin-card">
+          <div className="admin-card-head">
+            <h2>Tin nhắn gần nhất (giải mã AES-256-GCM cho kiểm duyệt)</h2>
           <form
             className="admin-search"
             onSubmit={(e) => {
@@ -646,10 +1042,12 @@ export function AdminPage() {
           </table>
         </div>
       </section>
+      )}
 
-      <section className="admin-card">
-        <div className="admin-card-head">
-          <h2>Ổ cứng Cloud ({cloudRoots.length})</h2>
+      {activeTab === 'storage' && (
+        <section className="admin-card">
+          <div className="admin-card-head">
+            <h2>Ổ cứng Cloud ({cloudRoots.length})</h2>
           <form
             className="admin-search"
             onSubmit={(e) => {
@@ -768,9 +1166,11 @@ export function AdminPage() {
           </table>
         </div>
       </section>
+      )}
 
-      <section className="admin-card">
-        <h2>Nhật ký quản trị &amp; an ninh truy cập gần nhất (lưu ≥ 12 tháng)</h2>
+      {activeTab === 'logs' && (
+        <section className="admin-card">
+          <h2>Nhật ký quản trị &amp; an ninh truy cập gần nhất (lưu ≥ 12 tháng)</h2>
         {logs.length === 0 ? (
           <p className="admin-muted">
             Chưa tải được nhật ký. Bảng `access_logs` chỉ đọc được bằng quyền vận hành phù hợp.
@@ -788,6 +1188,7 @@ export function AdminPage() {
           </ul>
         )}
       </section>
+      )}
     </main>
   );
 }

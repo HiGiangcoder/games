@@ -704,6 +704,7 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  min-height: 0;
   padding: 14px;
 }
 
@@ -949,4 +950,105 @@
   .ws-title-sub {
     max-width: 180px;
   }
+}
+
+/* ------------------------------------------- project link badge & save-as modal */
+
+.ws-folder-link-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ws-folder-path-pill {
+  max-width: 130px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-saveas-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.ws-saveas-modal {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border-strong, #334155);
+  background: rgba(10, 19, 44, 0.98);
+  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.75);
+}
+
+.ws-saveas-title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ws-saveas-dest {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.ws-saveas-dest code {
+  color: #7dd3fc;
+}
+
+.ws-saveas-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.ws-saveas-input {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-strong, #334155);
+  background: var(--bg-base, #070b14);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.9rem;
+}
+
+.ws-saveas-input:focus {
+  outline: none;
+  border-color: rgba(125, 211, 252, 0.75);
+  box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.2);
+}
+
+.ws-saveas-error {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #fca5a5;
+}
+
+.ws-saveas-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
 }

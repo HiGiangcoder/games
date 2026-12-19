@@ -1,10 +1,10 @@
 import { createServer } from 'node:http';
 import { createHmac } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { appendFile, copyFile, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import {
   openDatabase,
   publicUser,
@@ -2038,6 +2038,67 @@ function cloudTextBytes(text) {
   return Buffer.byteLength(text ?? '', 'utf8');
 }
 
+const agentBytesCache = new Map();
+
+function defaultCloudRootRow() {
+  return (
+    db.prepare("SELECT * FROM cloud_roots WHERE key = 'home' AND enabled = 1").get() ||
+    db.prepare('SELECT * FROM cloud_roots WHERE enabled = 1 ORDER BY created_at ASC LIMIT 1').get() ||
+    null
+  );
+}
+
+function agentBaseDirForUser(userId) {
+  const root = defaultCloudRootRow();
+  if (!root) return null;
+  return join(root.path, userId, '_agent');
+}
+
+function measureDirBytesSync(dirPath, maxEntries = 40_000) {
+  if (!dirPath || !existsSync(dirPath)) return 0;
+  let total = 0;
+  let visited = 0;
+  const stack = [dirPath];
+  while (stack.length > 0 && visited < maxEntries) {
+    const cur = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      visited += 1;
+      if (visited > maxEntries) break;
+      const full = join(cur, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      if (ent.isDirectory()) {
+        stack.push(full);
+      } else if (ent.isFile()) {
+        try {
+          total += lstatSync(full).size;
+        } catch {
+          // Ignore raced/deleted files.
+        }
+      }
+    }
+  }
+  return total;
+}
+
+function invalidateAgentBytesCache(userId) {
+  agentBytesCache.delete(userId);
+}
+
+function agentSandboxBytes(userId) {
+  const cached = agentBytesCache.get(userId);
+  if (cached && Date.now() - cached.at < 5000) return cached.bytes;
+  const base = agentBaseDirForUser(userId);
+  const bytes = base ? measureDirBytesSync(base) : 0;
+  agentBytesCache.set(userId, { bytes, at: Date.now() });
+  return bytes;
+}
+
 function cloudUsedBytes(userId) {
   const row = db
     .prepare(
@@ -2045,7 +2106,7 @@ function cloudUsedBytes(userId) {
        FROM cloud_files WHERE user_id = ?`,
     )
     .get(userId);
-  return Number(row?.used) || 0;
+  return (Number(row?.used) || 0) + agentSandboxBytes(userId);
 }
 
 function cloudUsedGb(userId) {
@@ -3034,6 +3095,23 @@ async function handleCloud(req, res, pathname, method, url) {
   }
 
   // ---- files ---------------------------------------------------------------
+  async function ensureTextFileContent(file) {
+    if (!file || (file.kind !== 'md' && file.kind !== 'tex')) return file;
+    if (file.content != null || !file.storage_path) return file;
+    try {
+      const buf = await readFile(file.storage_path);
+      if (buf.length > CLOUD_TEXT_MAX_BYTES) return file;
+      const text = buf.toString('utf8').replace(/^\uFEFF/, '');
+      db.prepare(
+        'UPDATE cloud_files SET content = ?, storage_path = NULL, size_bytes = 0 WHERE id = ?',
+      ).run(text, file.id);
+      await unlink(file.storage_path).catch(() => undefined);
+      return db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(file.id) || { ...file, content: text, storage_path: null, size_bytes: 0 };
+    } catch {
+      return file;
+    }
+  }
+
   if (pathname === '/api/cloud/files/upload') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
     const folderIdParam = url.searchParams.get('folderId');
@@ -3044,14 +3122,21 @@ async function handleCloud(req, res, pathname, method, url) {
       if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
     }
     const name = sanitizeCloudName(url.searchParams.get('name'), 'file');
+    const kind = cloudFileKind(name);
     const buf = await readBinary(req, CLOUD_UPLOAD_MAX_BYTES);
     if (buf.length === 0) throw httpError(400, 'Cannot upload an empty file.');
     assertCloudQuota(user.id, user, buf.length);
-    const mimeType =
-      typeof req.headers['content-type'] === 'string'
-        ? normalizeMimeType(req.headers['content-type'])
-        : 'application/octet-stream';
     const id = uid('cfile');
+    if ((kind === 'md' || kind === 'tex') && buf.length <= CLOUD_TEXT_MAX_BYTES) {
+      const textContent = buf.toString('utf8').replace(/^\uFEFF/, '');
+      db.prepare(
+        `INSERT INTO cloud_files (id, user_id, folder_id, root_key, name, kind, source, content, storage_path, size_bytes)
+         VALUES (?, ?, ?, ?, ?, ?, 'upload', ?, NULL, 0)`,
+      ).run(id, user.id, folderIdParam || null, root.key, name, kind, textContent);
+      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      sendJson(res, 201, { file: mapCloudFile(file, { includeContent: true }) });
+      return true;
+    }
     const dir = join(root.path, user.id);
     mkdirSync(dir, { recursive: true });
     const storagePath = join(dir, id);
@@ -3059,7 +3144,7 @@ async function handleCloud(req, res, pathname, method, url) {
     db.prepare(
       `INSERT INTO cloud_files (id, user_id, folder_id, root_key, name, kind, source, content, storage_path, size_bytes)
        VALUES (?, ?, ?, ?, ?, ?, 'upload', NULL, ?, ?)`,
-    ).run(id, user.id, folderIdParam || null, root.key, name, cloudFileKind(name), storagePath, buf.length);
+    ).run(id, user.id, folderIdParam || null, root.key, name, kind, storagePath, buf.length);
     const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
     sendJson(res, 201, { file: mapCloudFile(file) });
     return true;
@@ -3107,8 +3192,9 @@ async function handleCloud(req, res, pathname, method, url) {
 
     if (sub === 'compile') {
       if (method !== 'POST') throw httpError(405, 'Method not allowed.');
-      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
-      if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      if (!rawFile || rawFile.user_id !== user.id) throw httpError(404, 'File not found.');
+      const file = await ensureTextFileContent(rawFile);
       if (file.kind !== 'tex' || file.content == null) {
         throw httpError(400, 'Only .tex documents can be compiled.');
       }
@@ -3154,8 +3240,9 @@ async function handleCloud(req, res, pathname, method, url) {
 
     if (sub === 'export-pdf') {
       if (method !== 'POST') throw httpError(405, 'Method not allowed.');
-      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
-      if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      if (!rawFile || rawFile.user_id !== user.id) throw httpError(404, 'File not found.');
+      const file = await ensureTextFileContent(rawFile);
       if (file.kind !== 'md' || file.content == null) {
         throw httpError(400, 'Only .md documents can be exported to PDF.');
       }
@@ -3182,8 +3269,9 @@ async function handleCloud(req, res, pathname, method, url) {
 
     if (sub === 'pdf') {
       if (method !== 'GET') throw httpError(405, 'Method not allowed.');
-      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
-      if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      if (!rawFile || rawFile.user_id !== user.id) throw httpError(404, 'File not found.');
+      const file = await ensureTextFileContent(rawFile);
       if (file.kind !== 'tex' || file.content == null) {
         throw httpError(400, 'Only .tex documents can be compiled.');
       }
@@ -3248,8 +3336,9 @@ async function handleCloud(req, res, pathname, method, url) {
       throw httpError(405, 'Method not allowed.');
     }
 
-    const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
-    if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
+    const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+    if (!rawFile || rawFile.user_id !== user.id) throw httpError(404, 'File not found.');
+    const file = await ensureTextFileContent(rawFile);
     if (method === 'GET') {
       sendJson(res, 200, { file: mapCloudFile(file, { includeContent: true }) });
       return true;
@@ -3400,6 +3489,14 @@ async function handleAdmin(req, res, pathname, method, url) {
         updates.push('storage_quota_gb = ?');
         values.push(Math.max(0, Math.min(1_000_000, body.storageQuotaGb)));
       }
+      if (typeof body.cfAiEnabled === 'boolean') {
+        updates.push('cf_ai_enabled = ?');
+        values.push(body.cfAiEnabled ? 1 : 0);
+      }
+      if (typeof body.searchAiEnabled === 'boolean') {
+        updates.push('search_ai_enabled = ?');
+        values.push(body.searchAiEnabled ? 1 : 0);
+      }
       if (updates.length === 0) throw httpError(400, 'Nothing to update.');
       values.push(nowIso(), targetId);
       db.prepare(`UPDATE users SET ${updates.join(', ')}, updated_at = ? WHERE id = ?`).run(...values);
@@ -3411,17 +3508,25 @@ async function handleAdmin(req, res, pathname, method, url) {
         eventType:
           typeof body.storageQuotaGb === 'number'
             ? 'admin_set_storage_quota'
-            : body.isDisabled === true
-              ? 'admin_disable_user'
-              : body.isDisabled === false
-                ? 'admin_enable_user'
-                : 'admin_set_role',
+            : typeof body.cfAiEnabled === 'boolean'
+              ? 'admin_set_cf_ai'
+              : typeof body.searchAiEnabled === 'boolean'
+                ? 'admin_set_search_ai'
+                : body.isDisabled === true
+                  ? 'admin_disable_user'
+                  : body.isDisabled === false
+                    ? 'admin_enable_user'
+                    : 'admin_set_role',
         req,
         metadata: {
           targetUserId: targetId,
           targetUsername: target.username,
           ...(typeof body.storageQuotaGb === 'number'
             ? { storageQuotaGb: body.storageQuotaGb }
+            : {}),
+          ...(typeof body.cfAiEnabled === 'boolean' ? { cfAiEnabled: body.cfAiEnabled } : {}),
+          ...(typeof body.searchAiEnabled === 'boolean'
+            ? { searchAiEnabled: body.searchAiEnabled }
             : {}),
         },
       });
@@ -3986,12 +4091,25 @@ async function handleAi(req, res, pathname, method) {
 
   if (pathname === '/api/ai/cloudflare/status') {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
-    requireAdmin(req);
+    const user = requireUser(req);
+    const isAdminUser = user.role === 'admin';
+    const allowed = isAdminUser || user.cf_ai_enabled === 1 || user.cf_ai_enabled === true;
+    if (!allowed) {
+      sendJson(res, 200, {
+        allowed: false,
+        configured: false,
+        source: null,
+        accountIdHint: null,
+        models: [],
+      });
+      return true;
+    }
     const cfg = resolveCloudflareAiConfig();
     sendJson(res, 200, {
+      allowed: true,
       configured: Boolean(cfg),
-      source: cfg?.source ?? null,
-      accountIdHint: cfg ? `${cfg.accountId.slice(0, 4)}…${cfg.accountId.slice(-4)}` : null,
+      source: isAdminUser ? (cfg?.source ?? null) : null,
+      accountIdHint: isAdminUser && cfg ? `${cfg.accountId.slice(0, 4)}…${cfg.accountId.slice(-4)}` : null,
       models: CF_AI_MODELS,
     });
     return true;
@@ -4035,9 +4153,13 @@ async function handleAi(req, res, pathname, method) {
 
   if (pathname === '/api/ai/cloudflare/chat') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
-    const admin = requireAdmin(req);
+    const user = requireUser(req);
+    const allowed = user.role === 'admin' || user.cf_ai_enabled === 1 || user.cf_ai_enabled === true;
+    if (!allowed) {
+      throw httpError(403, 'Tài khoản chưa được Admin cấp quyền dùng Cloudflare Workers AI.');
+    }
     enforceRateLimit(
-      `ai-cf-chat:${admin.id}`,
+      `ai-cf-chat:${user.id}`,
       40,
       5 * 60 * 1000,
       'Quá nhiều yêu cầu AI trong thời gian ngắn. Thử lại sau vài phút.',
@@ -4135,6 +4257,719 @@ async function handleAi(req, res, pathname, method) {
       usage: result?.usage ?? null,
     });
     return true;
+  }
+
+  // ---- Search AI (search.orzntg.id.vn) -------------------------------------
+  const ORZ_SEARCH_ENDPOINT = 'https://search.orzntg.id.vn/search';
+
+  function resolveSearchAiConfig() {
+    const envKey = String(process.env.ORZ_SEARCH_API_KEY || '').trim();
+    if (envKey) {
+      return { apiKey: envKey, endpoint: ORZ_SEARCH_ENDPOINT, source: 'env' };
+    }
+    const row = db
+      .prepare('SELECT account_id, token_enc FROM ai_provider_config WHERE provider = ?')
+      .get('search');
+    if (row?.token_enc) {
+      try {
+        const key = decryptReportSnapshot(row.token_enc, 'ai:search:token');
+        if (key) {
+          return {
+            apiKey: key,
+            endpoint: row.account_id || ORZ_SEARCH_ENDPOINT,
+            source: 'db',
+          };
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async function runOrzWebSearch(query, limit = 6) {
+    const q = String(query || '').trim();
+    if (!q) throw httpError(400, 'Từ khóa tìm kiếm không được để trống.');
+    const cfg = resolveSearchAiConfig();
+    if (!cfg) {
+      throw httpError(
+        400,
+        'Search API chưa được cấu hình. Hãy nhập Search API Key trong trang quản trị Admin.',
+      );
+    }
+    const searchUrl = new URL(cfg.endpoint);
+    searchUrl.searchParams.set('q', q);
+    searchUrl.searchParams.set('format', 'json');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    let upstream;
+    try {
+      upstream = await fetch(searchUrl.toString(), {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${cfg.apiKey}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      throw httpError(
+        504,
+        isAbort ? 'Tìm kiếm web quá thời gian (15s).' : 'Không thể kết nối tới dịch vụ tìm kiếm.',
+      );
+    }
+    clearTimeout(timer);
+
+    const parsed = await upstream.json().catch(() => null);
+    if (!upstream.ok || !parsed) {
+      throw httpError(
+        upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502,
+        parsed?.error || `Search API lỗi (${upstream.status}).`,
+      );
+    }
+    const maxItems = Math.max(1, Math.min(12, Number(limit) || 6));
+    const rawList = Array.isArray(parsed.results)
+      ? parsed.results
+      : Array.isArray(parsed.data)
+        ? parsed.data
+        : [];
+    const results = rawList.slice(0, maxItems).map((item) => ({
+      title: String(item?.title || item?.url || '').slice(0, 200),
+      url: String(item?.url || '').slice(0, 500),
+      snippet: String(item?.content || item?.snippet || item?.description || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 420),
+      engine: item?.engine ? String(item.engine) : undefined,
+    }));
+    return {
+      query: q,
+      totalReturned: results.length,
+      results,
+    };
+  }
+
+  if (pathname === '/api/ai/search/status') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    const isAdminUser = user.role === 'admin';
+    const allowed = isAdminUser || user.search_ai_enabled === 1 || user.search_ai_enabled === true;
+    const cfg = resolveSearchAiConfig();
+    sendJson(res, 200, {
+      allowed,
+      configured: Boolean(cfg),
+      source: isAdminUser ? (cfg?.source ?? null) : null,
+      keyHint: isAdminUser && cfg ? `${cfg.apiKey.slice(0, 4)}…${cfg.apiKey.slice(-4)}` : null,
+      endpoint: ORZ_SEARCH_ENDPOINT,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/ai/search/config') {
+    if (method !== 'PUT') throw httpError(405, 'Method not allowed.');
+    const admin = requireAdmin(req);
+    const body = await readJson(req);
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    if (!apiKey) {
+      db.prepare('DELETE FROM ai_provider_config WHERE provider = ?').run('search');
+      sendJson(res, 200, { ok: true, configured: false });
+      return true;
+    }
+    if (apiKey.length < 4 || apiKey.length > 512) {
+      throw httpError(400, 'Search API Key không hợp lệ.');
+    }
+    const tokenEnc = encryptReportSnapshot(apiKey, 'ai:search:token');
+    db.prepare(
+      `INSERT INTO ai_provider_config (provider, account_id, token_enc, updated_by, updated_at)
+       VALUES ('search', ?, ?, ?, ?)
+       ON CONFLICT(provider) DO UPDATE SET
+         account_id = excluded.account_id,
+         token_enc = excluded.token_enc,
+         updated_by = excluded.updated_by,
+         updated_at = excluded.updated_at`,
+    ).run(ORZ_SEARCH_ENDPOINT, tokenEnc, admin.id, nowIso());
+    sendJson(res, 200, {
+      ok: true,
+      configured: true,
+      source: 'db',
+      keyHint: `${apiKey.slice(0, 4)}…${apiKey.slice(-4)}`,
+      endpoint: ORZ_SEARCH_ENDPOINT,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/ai/agent/search') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    const allowed =
+      user.role === 'admin' || user.search_ai_enabled === 1 || user.search_ai_enabled === true;
+    if (!allowed) {
+      throw httpError(403, 'Tài khoản chưa được Admin cấp quyền dùng Web Search AI.');
+    }
+    enforceRateLimit(
+      `ai-agent-search:${user.id}`,
+      30,
+      5 * 60 * 1000,
+      'Quá nhiều yêu cầu tìm kiếm trong thời gian ngắn. Thử lại sau vài phút.',
+    );
+    const body = await readJson(req);
+    const out = await runOrzWebSearch(body.query, body.limit);
+    sendJson(res, 200, { ok: true, ...out });
+    return true;
+  }
+
+  // ---- Sandboxed AI Agent Workspace & Python venv --------------------------
+  const AGENT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+  const AGENT_READ_MAX_CHARS = 32_000;
+  const AGENT_OUTPUT_MAX_BYTES = 32_000;
+  const AGENT_PIP_PKG_RE =
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}(?:\[[a-zA-Z0-9,._-]+\])?(?:[<>=!~]+[a-zA-Z0-9.*+_,-]+)*$/;
+
+  function ensureAgentDirs(userId) {
+    const baseDir = agentBaseDirForUser(userId);
+    if (!baseDir) throw httpError(500, 'Chưa có ổ lưu trữ Cloud nào hoạt động.');
+    const workspaceDir = join(baseDir, 'workspace');
+    const venvDir = join(baseDir, 'venv');
+    const tmpDir = join(workspaceDir, '.tmp');
+    mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+    mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+    return { baseDir, workspaceDir, venvDir, tmpDir };
+  }
+
+  function resolveWorkspacePath(workspaceDir, rawPath = '') {
+    const cleaned = String(rawPath ?? '')
+      .replace(/\\/g, '/')
+      .trim()
+      .replace(/^\/+/, '');
+    if (cleaned.includes('\0')) throw httpError(400, 'Đường dẫn không hợp lệ.');
+    const rootResolved = resolve(workspaceDir);
+    const target = cleaned ? resolve(rootResolved, cleaned) : rootResolved;
+    if (target !== rootResolved && !target.startsWith(rootResolved + sep)) {
+      throw httpError(403, 'Không được truy cập ngoài thư mục workspace của tài khoản.');
+    }
+    const rel = relative(rootResolved, target).replace(/\\/g, '/');
+    if (rel === '.tmp' || rel.startsWith('.tmp/')) {
+      throw httpError(403, 'Thư mục .tmp là vùng tạm nội bộ.');
+    }
+    return { abs: target, rel: rel || '.' };
+  }
+
+  function buildAgentEnv(workspaceDir, venvDir, tmpDir) {
+    return {
+      PATH: `${join(venvDir, 'bin')}:/usr/local/bin:/usr/bin:/bin`,
+      HOME: workspaceDir,
+      TMPDIR: tmpDir,
+      VIRTUAL_ENV: venvDir,
+      PYTHONDONTWRITEBYTECODE: '1',
+      PYTHONUNBUFFERED: '1',
+      NODE_ENV: 'development',
+      LANG: 'C.UTF-8',
+      LC_ALL: 'C.UTF-8',
+    };
+  }
+
+  function spawnSandboxed(cmd, args, { cwd, env, timeoutMs = 20_000, maxOutputBytes = AGENT_OUTPUT_MAX_BYTES }) {
+    return new Promise((resolvePromise) => {
+      const startedAt = Date.now();
+      let stdout = '';
+      let stderr = '';
+      let outBytes = 0;
+      let errBytes = 0;
+      let truncated = false;
+      let timedOut = false;
+
+      const child = spawn(cmd, args, {
+        cwd,
+        env,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore if already exited.
+        }
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk) => {
+        if (outBytes >= maxOutputBytes) {
+          truncated = true;
+          return;
+        }
+        const slice = chunk.subarray(0, maxOutputBytes - outBytes);
+        outBytes += slice.length;
+        stdout += slice.toString('utf8');
+        if (slice.length < chunk.length) truncated = true;
+      });
+
+      child.stderr?.on('data', (chunk) => {
+        if (errBytes >= maxOutputBytes) {
+          truncated = true;
+          return;
+        }
+        const slice = chunk.subarray(0, maxOutputBytes - errBytes);
+        errBytes += slice.length;
+        stderr += slice.toString('utf8');
+        if (slice.length < chunk.length) truncated = true;
+      });
+
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        resolvePromise({
+          exitCode: -1,
+          stdout,
+          stderr: `${stderr}\n${err.message}`.trim(),
+          timedOut,
+          truncated,
+          durationMs: Date.now() - startedAt,
+        });
+      });
+
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolvePromise({
+          exitCode: typeof code === 'number' ? code : -1,
+          stdout,
+          stderr,
+          timedOut,
+          truncated,
+          durationMs: Date.now() - startedAt,
+        });
+      });
+    });
+  }
+
+  function listWorkspaceFilesSync(workspaceDir, subDir = '', maxItems = 200) {
+    const { abs: startAbs } = resolveWorkspacePath(workspaceDir, subDir);
+    if (!existsSync(startAbs)) return [];
+    const results = [];
+    const stack = [startAbs];
+    while (stack.length > 0 && results.length < maxItems) {
+      const cur = stack.pop();
+      let entries;
+      try {
+        entries = readdirSync(cur, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const ent of entries) {
+        if (results.length >= maxItems) break;
+        if (ent.name === '.tmp' || ent.name === '__pycache__') continue;
+        if (ent.isSymbolicLink()) continue;
+        const full = join(cur, ent.name);
+        const rel = relative(workspaceDir, full).replace(/\\/g, '/');
+        if (ent.isDirectory()) {
+          results.push({ path: rel, isDir: true, sizeBytes: 0 });
+          stack.push(full);
+        } else if (ent.isFile()) {
+          let sizeBytes = 0;
+          try {
+            sizeBytes = lstatSync(full).size;
+          } catch {
+            sizeBytes = 0;
+          }
+          results.push({ path: rel, isDir: false, sizeBytes });
+        }
+      }
+    }
+    return results.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  async function ensureUserVenv(user, dirs) {
+    const pyBin = join(dirs.venvDir, 'bin', 'python');
+    if (existsSync(pyBin)) return pyBin;
+    // Check that the user has enough Cloud quota for a fresh Python virtual environment (~25 MB).
+    assertCloudQuota(user.id, user, 25 * 1024 * 1024);
+    const resVenv = await spawnSandboxed('python3', ['-m', 'venv', dirs.venvDir], {
+      cwd: dirs.workspaceDir,
+      env: {
+        PATH: '/usr/local/bin:/usr/bin:/bin',
+        HOME: dirs.workspaceDir,
+        TMPDIR: dirs.tmpDir,
+        LANG: 'C.UTF-8',
+      },
+      timeoutMs: 60_000,
+    });
+    invalidateAgentBytesCache(user.id);
+    if (resVenv.exitCode !== 0 || !existsSync(pyBin)) {
+      await rm(dirs.venvDir, { recursive: true, force: true }).catch(() => undefined);
+      invalidateAgentBytesCache(user.id);
+      throw httpError(
+        500,
+        `Không thể khởi tạo Python venv: ${resVenv.stderr || resVenv.stdout || 'python3-venv chưa sẵn sàng trên server.'}`,
+      );
+    }
+    if (cloudUsedBytes(user.id) > cloudQuotaBytes(user)) {
+      await rm(dirs.venvDir, { recursive: true, force: true }).catch(() => undefined);
+      invalidateAgentBytesCache(user.id);
+      throw httpError(413, 'Khởi tạo Python venv vượt quá dung lượng Cloud quota của bạn.');
+    }
+    return pyBin;
+  }
+
+  if (pathname === '/api/ai/agent/status') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    const baseDir = agentBaseDirForUser(user.id);
+    const workspaceDir = baseDir ? join(baseDir, 'workspace') : null;
+    const venvDir = baseDir ? join(baseDir, 'venv') : null;
+    const workspaceBytes = workspaceDir && existsSync(workspaceDir) ? measureDirBytesSync(workspaceDir) : 0;
+    const venvBytes = venvDir && existsSync(venvDir) ? measureDirBytesSync(venvDir) : 0;
+    const quotaGb = Number(user.storage_quota_gb) || 0;
+    const usedGb = cloudUsedGb(user.id);
+    const hasVenv = Boolean(venvDir && existsSync(join(venvDir, 'bin', 'python')));
+    const searchAllowed =
+      user.role === 'admin' || user.search_ai_enabled === 1 || user.search_ai_enabled === true;
+    const searchConfigured = Boolean(resolveSearchAiConfig());
+    const files = workspaceDir && existsSync(workspaceDir) ? listWorkspaceFilesSync(workspaceDir) : [];
+
+    sendJson(res, 200, {
+      ready: quotaGb > 0,
+      quotaGb,
+      usedGb,
+      workspaceBytes,
+      venvBytes,
+      totalAgentBytes: workspaceBytes + venvBytes,
+      hasVenv,
+      searchAllowed,
+      searchConfigured,
+      files,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/ai/agent/sandbox') {
+    if (method !== 'DELETE') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    const target = url.searchParams.get('target') === 'venv' ? 'venv' : 'all';
+    const baseDir = agentBaseDirForUser(user.id);
+    if (baseDir && existsSync(baseDir)) {
+      if (target === 'venv') {
+        await rm(join(baseDir, 'venv'), { recursive: true, force: true }).catch(() => undefined);
+      } else {
+        await rm(baseDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+      invalidateAgentBytesCache(user.id);
+    }
+    sendJson(res, 200, {
+      ok: true,
+      target,
+      usedGb: cloudUsedGb(user.id),
+      quotaGb: Number(user.storage_quota_gb) || 0,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/ai/agent/exec') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    enforceRateLimit(
+      `ai-agent-exec:${user.id}`,
+      60,
+      5 * 60 * 1000,
+      'Agent gọi quá nhiều công cụ trong thời gian ngắn. Thử lại sau vài phút.',
+    );
+
+    const body = await readJson(req);
+    const tool = typeof body.tool === 'string' ? body.tool.trim() : '';
+    const args = body.args && typeof body.args === 'object' ? body.args : {};
+
+    // Web search does not require disk quota, only Admin permission.
+    if (tool === 'web_search') {
+      const allowed =
+        user.role === 'admin' || user.search_ai_enabled === 1 || user.search_ai_enabled === true;
+      if (!allowed) {
+        sendJson(res, 200, {
+          ok: false,
+          tool,
+          error: 'Tài khoản chưa được Admin cấp quyền dùng công cụ Web Search.',
+        });
+        return true;
+      }
+      try {
+        const result = await runOrzWebSearch(args.query, args.limit);
+        sendJson(res, 200, { ok: true, tool, result });
+      } catch (err) {
+        sendJson(res, 200, {
+          ok: false,
+          tool,
+          error: err instanceof Error ? err.message : 'Tìm kiếm web thất bại.',
+        });
+      }
+      return true;
+    }
+
+    if (cloudQuotaBytes(user) <= 0) {
+      sendJson(res, 200, {
+        ok: false,
+        tool,
+        error: 'Tài khoản chưa được cấp dung lượng Cloud (0 GB). Hãy nhờ Admin cấp dung lượng để chạy Agent Sandbox.',
+      });
+      return true;
+    }
+
+    const dirs = ensureAgentDirs(user.id);
+
+    try {
+      if (tool === 'list_files') {
+        const files = listWorkspaceFilesSync(dirs.workspaceDir, typeof args.path === 'string' ? args.path : '');
+        sendJson(res, 200, {
+          ok: true,
+          tool,
+          result: { files, count: files.length },
+          usedGb: cloudUsedGb(user.id),
+        });
+        return true;
+      }
+
+      if (tool === 'read_file') {
+        const { abs, rel } = resolveWorkspacePath(dirs.workspaceDir, args.path);
+        if (!existsSync(abs) || lstatSync(abs).isDirectory()) {
+          throw httpError(404, `Không tìm thấy file "${rel}".`);
+        }
+        const fileStat = lstatSync(abs);
+        if (fileStat.size > AGENT_MAX_FILE_BYTES) {
+          throw httpError(413, 'File quá lớn để đọc trực tiếp (>2 MB).');
+        }
+        const raw = await readFile(abs, 'utf8');
+        const lines = raw.split(/\r?\n/);
+        const startLine = Math.max(1, Number(args.start_line) || 1);
+        const endLine = Math.min(lines.length, Number(args.end_line) || lines.length);
+        const sliced = lines.slice(startLine - 1, endLine).join('\n');
+        const truncated = sliced.length > AGENT_READ_MAX_CHARS;
+        sendJson(res, 200, {
+          ok: true,
+          tool,
+          result: {
+            path: rel,
+            totalLines: lines.length,
+            startLine,
+            endLine,
+            truncated,
+            content: truncated ? sliced.slice(0, AGENT_READ_MAX_CHARS) + '\n...[truncated]' : sliced,
+          },
+        });
+        return true;
+      }
+
+      if (tool === 'write_file') {
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+          throw httpError(400, 'Thiếu tham số path.');
+        }
+        const content = typeof args.content === 'string' ? args.content : '';
+        const nextBytes = Buffer.byteLength(content, 'utf8');
+        if (nextBytes > AGENT_MAX_FILE_BYTES) {
+          throw httpError(413, 'File vượt quá giới hạn 2 MB.');
+        }
+        const { abs, rel } = resolveWorkspacePath(dirs.workspaceDir, args.path);
+        if (rel === '.') throw httpError(400, 'Đường dẫn file không hợp lệ.');
+        const prevBytes = existsSync(abs) && lstatSync(abs).isFile() ? lstatSync(abs).size : 0;
+        const delta = Math.max(0, nextBytes - prevBytes);
+        if (delta > 0) assertCloudQuota(user.id, user, delta);
+        mkdirSync(dirname(abs), { recursive: true, mode: 0o700 });
+        await writeFile(abs, content, { encoding: 'utf8', mode: 0o600 });
+        invalidateAgentBytesCache(user.id);
+        sendJson(res, 200, {
+          ok: true,
+          tool,
+          result: { path: rel, sizeBytes: nextBytes },
+          usedGb: cloudUsedGb(user.id),
+        });
+        return true;
+      }
+
+      if (tool === 'edit_file') {
+        const { abs, rel } = resolveWorkspacePath(dirs.workspaceDir, args.path);
+        if (!existsSync(abs) || !lstatSync(abs).isFile()) {
+          throw httpError(404, `Không tìm thấy file "${rel}".`);
+        }
+        const target = typeof args.target === 'string' ? args.target : '';
+        const replacement = typeof args.replacement === 'string' ? args.replacement : '';
+        if (!target) throw httpError(400, 'Thiếu nội dung target cần thay thế.');
+        const original = await readFile(abs, 'utf8');
+        if (!original.includes(target)) {
+          throw httpError(400, `Không tìm thấy đoạn target khớp chính xác trong "${rel}".`);
+        }
+        const updated = original.split(target).join(replacement);
+        const nextBytes = Buffer.byteLength(updated, 'utf8');
+        if (nextBytes > AGENT_MAX_FILE_BYTES) {
+          throw httpError(413, 'File vượt quá giới hạn 2 MB.');
+        }
+        const delta = Math.max(0, nextBytes - Buffer.byteLength(original, 'utf8'));
+        if (delta > 0) assertCloudQuota(user.id, user, delta);
+        await writeFile(abs, updated, { encoding: 'utf8', mode: 0o600 });
+        invalidateAgentBytesCache(user.id);
+        sendJson(res, 200, {
+          ok: true,
+          tool,
+          result: { path: rel, sizeBytes: nextBytes },
+          usedGb: cloudUsedGb(user.id),
+        });
+        return true;
+      }
+
+      if (tool === 'delete_file') {
+        const { abs, rel } = resolveWorkspacePath(dirs.workspaceDir, args.path);
+        if (rel === '.') throw httpError(400, 'Không thể xóa thư mục gốc workspace.');
+        if (!existsSync(abs)) throw httpError(404, `Không tìm thấy "${rel}".`);
+        await rm(abs, { recursive: true, force: true });
+        invalidateAgentBytesCache(user.id);
+        sendJson(res, 200, {
+          ok: true,
+          tool,
+          result: { deleted: rel },
+          usedGb: cloudUsedGb(user.id),
+        });
+        return true;
+      }
+
+      if (tool === 'run_python') {
+        const pyBin = await ensureUserVenv(user, dirs);
+        const env = buildAgentEnv(dirs.workspaceDir, dirs.venvDir, dirs.tmpDir);
+        const extraArgs = Array.isArray(args.args)
+          ? args.args.slice(0, 16).map((a) => String(a))
+          : [];
+        let cmdArgs;
+        let tempScript = null;
+        if (typeof args.path === 'string' && args.path.trim()) {
+          const { abs, rel } = resolveWorkspacePath(dirs.workspaceDir, args.path);
+          if (!existsSync(abs) || !lstatSync(abs).isFile()) {
+            throw httpError(404, `Không tìm thấy script "${rel}".`);
+          }
+          cmdArgs = [abs, ...extraArgs];
+        } else if (typeof args.code === 'string' && args.code.trim()) {
+          tempScript = join(dirs.tmpDir, `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.py`);
+          await writeFile(tempScript, args.code, { encoding: 'utf8', mode: 0o600 });
+          cmdArgs = [tempScript, ...extraArgs];
+        } else {
+          throw httpError(400, 'Cần truyền path (file .py) hoặc code để chạy Python.');
+        }
+
+        const runRes = await spawnSandboxed(pyBin, cmdArgs, {
+          cwd: dirs.workspaceDir,
+          env,
+          timeoutMs: 20_000,
+        });
+        if (tempScript) await unlink(tempScript).catch(() => undefined);
+        invalidateAgentBytesCache(user.id);
+        const overQuota = cloudUsedBytes(user.id) > cloudQuotaBytes(user);
+        sendJson(res, 200, {
+          ok: runRes.exitCode === 0 && !runRes.timedOut,
+          tool,
+          result: {
+            ...runRes,
+            ...(overQuota
+              ? { warning: 'Dung lượng workspace/venv đã vượt quá Cloud quota. Hãy xóa bớt file hoặc reset venv.' }
+              : {}),
+          },
+          usedGb: cloudUsedGb(user.id),
+        });
+        return true;
+      }
+
+      if (tool === 'pip_install') {
+        const rawPkgs = Array.isArray(args.packages)
+          ? args.packages
+          : typeof args.packages === 'string'
+            ? args.packages.split(/\s+/).filter(Boolean)
+            : [];
+        const pkgs = rawPkgs.map((p) => String(p).trim()).filter(Boolean);
+        if (pkgs.length === 0 || pkgs.length > 8) {
+          throw httpError(400, 'Cần truyền từ 1 đến 8 tên gói Python hợp lệ.');
+        }
+        for (const p of pkgs) {
+          if (!AGENT_PIP_PKG_RE.test(p)) {
+            throw httpError(400, `Tên gói không hợp lệ: "${p}".`);
+          }
+        }
+        assertCloudQuota(user.id, user, 10 * 1024 * 1024);
+        await ensureUserVenv(user, dirs);
+        const pipBin = join(dirs.venvDir, 'bin', 'pip');
+        const env = buildAgentEnv(dirs.workspaceDir, dirs.venvDir, dirs.tmpDir);
+        const runRes = await spawnSandboxed(
+          pipBin,
+          ['install', '--no-cache-dir', '--disable-pip-version-check', ...pkgs],
+          {
+            cwd: dirs.workspaceDir,
+            env,
+            timeoutMs: 90_000,
+          },
+        );
+        invalidateAgentBytesCache(user.id);
+        const usedBytesNow = cloudUsedBytes(user.id);
+        const overQuota = usedBytesNow > cloudQuotaBytes(user);
+        sendJson(res, 200, {
+          ok: runRes.exitCode === 0 && !runRes.timedOut && !overQuota,
+          tool,
+          result: {
+            packages: pkgs,
+            ...runRes,
+            ...(overQuota
+              ? {
+                  warning:
+                    'Cài gói xong nhưng dung lượng venv đã vượt quá Cloud quota của bạn. Hãy gỡ bớt gói hoặc reset venv.',
+                }
+              : {}),
+          },
+          usedGb: usedBytesNow / 1024 ** 3,
+        });
+        return true;
+      }
+
+      if (tool === 'run_node') {
+        const env = buildAgentEnv(dirs.workspaceDir, dirs.venvDir, dirs.tmpDir);
+        const extraArgs = Array.isArray(args.args)
+          ? args.args.slice(0, 16).map((a) => String(a))
+          : [];
+        let cmdArgs;
+        let tempScript = null;
+        if (typeof args.path === 'string' && args.path.trim()) {
+          const { abs, rel } = resolveWorkspacePath(dirs.workspaceDir, args.path);
+          if (!existsSync(abs) || !lstatSync(abs).isFile()) {
+            throw httpError(404, `Không tìm thấy script "${rel}".`);
+          }
+          cmdArgs = [abs, ...extraArgs];
+        } else if (typeof args.code === 'string' && args.code.trim()) {
+          tempScript = join(dirs.tmpDir, `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.mjs`);
+          await writeFile(tempScript, args.code, { encoding: 'utf8', mode: 0o600 });
+          cmdArgs = [tempScript, ...extraArgs];
+        } else {
+          throw httpError(400, 'Cần truyền path (file .js/.mjs) hoặc code để chạy Node.js.');
+        }
+
+        const runRes = await spawnSandboxed(process.execPath, cmdArgs, {
+          cwd: dirs.workspaceDir,
+          env,
+          timeoutMs: 20_000,
+        });
+        if (tempScript) await unlink(tempScript).catch(() => undefined);
+        invalidateAgentBytesCache(user.id);
+        sendJson(res, 200, {
+          ok: runRes.exitCode === 0 && !runRes.timedOut,
+          tool,
+          result: runRes,
+          usedGb: cloudUsedGb(user.id),
+        });
+        return true;
+      }
+
+      throw httpError(400, `Công cụ không được hỗ trợ: "${tool}".`);
+    } catch (err) {
+      sendJson(res, 200, {
+        ok: false,
+        tool,
+        error: err instanceof Error ? err.message : 'Thực thi công cụ thất bại.',
+        usedGb: cloudUsedGb(user.id),
+      });
+      return true;
+    }
   }
 
   return false;

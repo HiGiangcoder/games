@@ -37,11 +37,23 @@ export interface AiClone {
   createdAt: string;
 }
 
+export interface AiAgentStep {
+  id: string;
+  index: number;
+  thought?: string;
+  tool: string;
+  args: Record<string, unknown>;
+  status: 'running' | 'ok' | 'error';
+  output?: string;
+  durationMs?: number;
+}
+
 export interface AiMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   thinking?: string;
+  agentSteps?: AiAgentStep[];
   createdAt: string;
   model?: string;
   provider?: AiProviderId;
@@ -74,6 +86,7 @@ export interface AiProviderSettings {
 }
 
 export interface CloudflareAiStatus {
+  allowed?: boolean;
   configured: boolean;
   source: 'env' | 'db' | null;
   accountIdHint: string | null;
@@ -573,6 +586,80 @@ export async function fetchGeminiModels(
     })
     .filter((m) => m.id && !/embedding|tts|imagen|lyria|veo/i.test(m.id));
   if (list.length === 0) throw new Error('Không tìm thấy model text nào khả dụng trên API key này.');
+  return list;
+}
+
+export async function fetchOpenRouterModels(
+  apiKey: string,
+): Promise<ProviderModelOption[]> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) throw new Error('Hãy nhập OpenRouter API Key trước.');
+  const res = await fetch('https://openrouter.ai/api/v1/models', {
+    headers: {
+      Authorization: `Bearer ${cleanKey}`,
+      'HTTP-Referer': window.location.origin,
+      'X-Title': 'NTG AI Studio',
+    },
+  });
+  const data = (await res.json().catch(() => null)) as {
+    error?: { message?: string } | string;
+    data?: Array<{
+      id?: string;
+      name?: string;
+      pricing?: { prompt?: string; completion?: string };
+      architecture?: {
+        modality?: string;
+        output_modalities?: string[];
+      };
+    }>;
+  } | null;
+  if (!res.ok) {
+    const errMsg =
+      typeof data?.error === 'string'
+        ? data.error
+        : data?.error?.message || `Không lấy được danh sách model OpenRouter (${res.status}).`;
+    throw new Error(errMsg);
+  }
+
+  const freeModels: ProviderModelOption[] = [];
+  const paidModels: ProviderModelOption[] = [];
+
+  for (const m of data?.data ?? []) {
+    const id = String(m.id ?? '').trim();
+    if (!id) continue;
+
+    const outMods = m.architecture?.output_modalities;
+    if (Array.isArray(outMods) && outMods.length > 0 && !outMods.includes('text')) {
+      continue;
+    }
+    const modality = m.architecture?.modality;
+    if (!Array.isArray(outMods) && typeof modality === 'string' && modality.includes('->')) {
+      const outPart = modality.split('->')[1] ?? '';
+      if (!outPart.includes('text')) continue;
+    }
+
+    const promptPrice = m.pricing?.prompt !== undefined ? Number(m.pricing.prompt) : NaN;
+    const completionPrice =
+      m.pricing?.completion !== undefined ? Number(m.pricing.completion) : NaN;
+    const isFree =
+      id.endsWith(':free') ||
+      id === 'openrouter/free' ||
+      (promptPrice === 0 && completionPrice === 0);
+
+    const name = String(m.name ?? '').trim();
+    const label = name && name !== id ? `${name} (${id})` : id;
+
+    if (isFree) {
+      freeModels.push({ id, label, tier: 'Miễn phí (Free)' });
+    } else {
+      paidModels.push({ id, label, tier: 'Trả phí / Khả dụng trên key' });
+    }
+  }
+
+  const list = [...freeModels, ...paidModels];
+  if (list.length === 0) {
+    throw new Error('Không tìm thấy model text nào khả dụng trên OpenRouter API key này.');
+  }
   return list;
 }
 

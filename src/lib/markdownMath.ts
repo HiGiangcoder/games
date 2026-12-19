@@ -43,17 +43,37 @@ function isDigit(char: string | undefined): boolean {
   return char != null && char >= '0' && char <= '9';
 }
 
+function isEscaped(source: string, pos: number): boolean {
+  let backslashes = 0;
+  for (let i = pos - 1; i >= 0 && source[i] === '\\'; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function findUnescaped(source: string, needle: string, from: number): number {
+  let pos = from;
+  while (pos < source.length) {
+    const idx = source.indexOf(needle, pos);
+    if (idx === -1) return -1;
+    if (!isEscaped(source, idx)) return idx;
+    pos = idx + 1;
+  }
+  return -1;
+}
+
+const MATH_ENV_RE =
+  /^\\begin\{(equation\*?|align\*?|aligned|gather\*?|gathered|multline\*?|eqnarray\*?|split|cases|rcases|dcases|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|array|CD)\}/;
+
 /**
  * Extracts math segments from Markdown source.
  *
- * Supported delimiters (common in AI-chat markdown):
- *  - display: `$$...$$`, `\[...\]`
+ * Supported delimiters:
+ *  - display: `$$...$$`, `\[...\]`, and top-level LaTeX math environments (`\begin{align}...\end{align}`, etc.)
  *  - inline:  `$...$`, `\(...\)`
  *
- * Dollar rules are deliberately conservative to avoid treating prices like
- * "$5 and $10" as math: an opening `$` may not be preceded by a digit or `$`,
- * a closing `$` may not be followed by a digit or `$`, and inline math may
- * not span a blank line. Code spans/fences are protected first.
+ * Dollar rules avoid treating prices like "$5 and $10" as math while still
+ * supporting common LaTeX like "$2x + 1$", "$10\text{ kg}$", and "$ x^2 $".
  */
 function extractMath(source: string, segments: MathSegment[]): string {
   let result = '';
@@ -68,13 +88,13 @@ function extractMath(source: string, segments: MathSegment[]): string {
   while (index < source.length) {
     const rest = source.slice(index);
 
-    // Display delimiters first (longest match wins).
-    const displayDollar = rest.startsWith('$$');
-    const displayBracket = rest.startsWith('\\[');
+    // 1) Display delimiters: $$...$$ and \[...\]
+    const displayDollar = rest.startsWith('$$') && !isEscaped(source, index);
+    const displayBracket = rest.startsWith('\\[') && !isEscaped(source, index);
     if (displayDollar || displayBracket) {
       const closer = displayDollar ? '$$' : '\\]';
       const start = index + 2;
-      const end = source.indexOf(closer, start);
+      const end = findUnescaped(source, closer, start);
       if (end !== -1) {
         const tex = source.slice(start, end);
         if (tex.trim().length > 0) {
@@ -85,10 +105,27 @@ function extractMath(source: string, segments: MathSegment[]): string {
       }
     }
 
-    const inlineParen = rest.startsWith('\\(');
+    // 2) Top-level LaTeX math environments without surrounding $$...$$
+    if (rest.startsWith('\\begin{') && !isEscaped(source, index)) {
+      const envMatch = MATH_ENV_RE.exec(rest);
+      if (envMatch) {
+        const envName = envMatch[1];
+        const endTag = `\\end{${envName}}`;
+        const end = source.indexOf(endTag, index + envMatch[0].length);
+        if (end !== -1) {
+          const fullEnv = source.slice(index, end + endTag.length);
+          pushSegment(fullEnv, true, fullEnv);
+          index = end + endTag.length;
+          continue;
+        }
+      }
+    }
+
+    // 3) Inline \(...\)
+    const inlineParen = rest.startsWith('\\(') && !isEscaped(source, index);
     if (inlineParen) {
       const start = index + 2;
-      const end = source.indexOf('\\)', start);
+      const end = findUnescaped(source, '\\)', start);
       if (end !== -1) {
         const tex = source.slice(start, end);
         if (tex.trim().length > 0 && !/\n\s*\n/.test(tex)) {
@@ -99,29 +136,30 @@ function extractMath(source: string, segments: MathSegment[]): string {
       }
     }
 
+    // 4) Inline $...$
     if (source[index] === '$') {
       const prev = index > 0 ? source[index - 1] : undefined;
-      const openerOk = prev !== '$' && prev !== '\\' && !isDigit(prev);
+      const openerOk = prev !== '$' && !isEscaped(source, index) && !isDigit(prev);
       if (openerOk) {
         let searchFrom = index + 1;
         let matched = false;
         while (!matched && searchFrom < source.length) {
-          const close = source.indexOf('$', searchFrom);
+          const close = findUnescaped(source, '$', searchFrom);
           if (close === -1) break;
-          if (source[close - 1] === '\\') {
-            searchFrom = close + 1;
-            continue;
-          }
           const tex = source.slice(index + 1, close);
           const next = source[close + 1];
           const closerOk = next !== '$' && !isDigit(next);
-          const validBody =
-            tex.trim().length > 0 && !/\n\s*\n/.test(tex) && !tex.startsWith(' ') && !tex.endsWith(' ');
-          // A digit followed by letters right after $ almost always means currency/text.
-          const openerNext = source[index + 1];
-          const looksLikeCurrency = isDigit(openerNext) && /[A-Za-z]/.test(tex);
-          if (closerOk && validBody && !looksLikeCurrency) {
-            pushSegment(tex, false, source.slice(index, close + 1));
+          const trimmed = tex.trim();
+          const hasBlankLine = /\n\s*\n/.test(tex);
+          const hasMathSignal = /[\\^_{}=<>+\-*/|()]/.test(trimmed);
+          const paddedOk = (!tex.startsWith(' ') && !tex.endsWith(' ')) || hasMathSignal;
+          // Avoid treating currency like "$5 and $10" or "$100 per month" as math,
+          // while allowing "$2x + 1$", "$3a^2$", "$10\text{ km}$", "$0 \le x \le 1$".
+          const openerNext = trimmed[0];
+          const looksLikeCurrency =
+            isDigit(openerNext) && /\s+[A-Za-z]{2,}/.test(trimmed) && !/[\\^_{}=<>]/.test(trimmed);
+          if (closerOk && trimmed.length > 0 && !hasBlankLine && paddedOk && !looksLikeCurrency) {
+            pushSegment(trimmed, false, source.slice(index, close + 1));
             index = close + 1;
             matched = true;
           } else {
@@ -140,7 +178,8 @@ function extractMath(source: string, segments: MathSegment[]): string {
     const nextDollar = source.indexOf('$', index);
     const nextParen = source.indexOf('\\(', index);
     const nextBracket = source.indexOf('\\[', index);
-    const candidates = [nextDollar, nextParen, nextBracket].filter((n) => n !== -1);
+    const nextBegin = source.indexOf('\\begin{', index);
+    const candidates = [nextDollar, nextParen, nextBracket, nextBegin].filter((n) => n !== -1);
     const next = candidates.length ? Math.min(...candidates) : source.length;
     const stop = next === index ? index + 1 : next;
     result += source.slice(index, stop);
@@ -247,13 +286,23 @@ function sanitizeMarkdownHtml(html: string): string {
   return doc.body.innerHTML;
 }
 
-function renderMathSegment(segment: MathSegment): string {
+function normalizeTexForKatex(tex: string): string {
+  // KaTeX does not natively support eqnarray / multline; map them cleanly to align/gathered.
+  return tex
+    .replace(/\\begin\{eqnarray\*?\}/g, '\\begin{aligned}')
+    .replace(/\\end\{eqnarray\*?\}/g, '\\end{aligned}')
+    .replace(/\\begin\{multline\*?\}/g, '\\begin{gathered}')
+    .replace(/\\end\{multline\*?\}/g, '\\end{gathered}');
+}
+
+function renderMathSegment(segment: MathSegment, macros: Record<string, string>): string {
   try {
-    return katex.renderToString(segment.tex, {
+    return katex.renderToString(normalizeTexForKatex(segment.tex), {
       displayMode: segment.display,
       throwOnError: false,
       strict: 'ignore',
       trust: false,
+      macros,
     });
   } catch {
     return segment.raw;
@@ -284,9 +333,72 @@ export function renderMarkdownWithMath(source: string): string {
   const parsed = marked.parse(withMathPlaceholders, { gfm: true, breaks: true });
   let html = sanitizeMarkdownHtml(typeof parsed === 'string' ? parsed : '');
 
+  const macros: Record<string, string> = {};
   for (let i = 0; i < segments.length; i += 1) {
-    html = html.split(placeholder(MATH_PLACEHOLDER_PREFIX, i)).join(renderMathSegment(segments[i]));
+    html = html
+      .split(placeholder(MATH_PLACEHOLDER_PREFIX, i))
+      .join(renderMathSegment(segments[i], macros));
   }
 
   return html;
+}
+
+/**
+ * Splits a Markdown document into presentation slides on standalone `---` lines,
+ * ignoring `---` inside fenced code blocks and stripping optional leading YAML frontmatter.
+ */
+export function splitMarkdownSlides(source: string): string[] {
+  const normalized = source.replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  let startLine = 0;
+
+  // Skip leading YAML frontmatter (`---` on line 0 closed by `---`).
+  if (lines.length >= 3 && lines[0].trim() === '---') {
+    for (let i = 1; i < lines.length; i += 1) {
+      if (lines[i].trim() === '---') {
+        startLine = i + 1;
+        break;
+      }
+    }
+  }
+
+  const slides: string[] = [];
+  let current: string[] = [];
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+
+  for (let i = startLine; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (fenceChar) {
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(trimmed)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      current.push(line);
+      continue;
+    }
+
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      fenceChar = fenceMatch[1][0] as '`' | '~';
+      fenceLen = fenceMatch[1].length;
+      current.push(line);
+      continue;
+    }
+
+    if (/^-{3,}$/.test(trimmed)) {
+      slides.push(current.join('\n').trim());
+      current = [];
+      continue;
+    }
+
+    current.push(line);
+  }
+
+  slides.push(current.join('\n').trim());
+  const nonEmpty = slides.filter((s) => s.length > 0);
+  return nonEmpty.length > 0 ? nonEmpty : [''];
 }

@@ -12,10 +12,19 @@ import { getProfile, subscribeProfile } from '@/lib/auth';
 import { createCloudFile, getCloudRoots } from '@/lib/cloudFiles';
 import { renderMarkdownWithMath } from '@/lib/markdownMath';
 import {
+  formatBytesCompact,
+  getAgentSandboxStatus,
+  resetAgentSandbox,
+  runAiAgentLoop,
+  type AgentSandboxStatus,
+} from '@/lib/aiAgent';
+import { createGameStorage } from '@/lib/storage';
+import {
   AI_PROVIDERS,
   BUILT_IN_SKILLS,
   compileCloneSystemPrompt,
   fetchGeminiModels,
+  fetchOpenRouterModels,
   getCloudflareAiStatus,
   isProviderReady,
   loadAiClones,
@@ -31,6 +40,7 @@ import {
   saveCloudflareAiConfig,
   sendAiChatCompletion,
   threadToMarkdown,
+  type AiAgentStep,
   type AiClone,
   type AiMessage,
   type AiProviderId,
@@ -38,9 +48,62 @@ import {
   type AiSkill,
   type AiThread,
   type CloudflareAiStatus,
+  type ProviderModelOption,
   type SkillCategory,
 } from '@/lib/aiStudio';
 import './AiChatPage.css';
+
+const aiUiStorage = createGameStorage('ai-studio');
+
+function AgentStepsTrace({
+  steps,
+  live = false,
+  statusText,
+}: {
+  steps: AiAgentStep[];
+  live?: boolean;
+  statusText?: string;
+}) {
+  if (steps.length === 0 && !live) return null;
+  const toolSummary = Array.from(new Set(steps.map((s) => s.tool))).slice(0, 3).join(', ');
+  const summaryLabel = live
+    ? statusText || `Agent đang chạy (${steps.length} bước)…`
+    : `🤖 Đã chạy ${steps.length} bước Agent${toolSummary ? ` (${toolSummary}${steps.length > 3 ? '…' : ''})` : ''}`;
+
+  return (
+    <details className={`ai-agent-trace ${live ? 'is-live' : ''}`} open={live || undefined}>
+      <summary>{summaryLabel}</summary>
+      <ol className="ai-agent-steps">
+        {steps.map((step) => {
+          const icon = step.status === 'running' ? '⏳' : step.status === 'ok' ? '✓' : '✕';
+          let argsText = '';
+          try {
+            argsText = JSON.stringify(step.args, null, 2);
+          } catch {
+            argsText = '';
+          }
+          return (
+            <li key={step.id} className={`ai-agent-step is-${step.status}`}>
+              <div className="ai-agent-step-head">
+                <span className="ai-agent-step-icon" aria-hidden="true">
+                  {icon}
+                </span>
+                <strong>{step.tool}</strong>
+                {typeof step.durationMs === 'number' && (
+                  <span className="ai-agent-step-ms">{step.durationMs}ms</span>
+                )}
+              </div>
+              {argsText && argsText !== '{}' && (
+                <pre className="ai-agent-step-code">{argsText}</pre>
+              )}
+              {step.output && <pre className="ai-agent-step-output">{step.output}</pre>}
+            </li>
+          );
+        })}
+      </ol>
+    </details>
+  );
+}
 
 const AVATAR_PRESETS = ['✨', '💻', '📐', '📝', '🧠', '🎨', '🔬', '🚀', '🦉', '⚡', '🦊', '🌐'];
 const ACCENT_PRESETS = ['#7dd3fc', '#34d399', '#c4b5fd', '#fcd34d', '#fb7185', '#f97316'];
@@ -55,6 +118,7 @@ type SettingsTab = 'clone' | 'skills' | 'provider';
 
 export default function AiChatPage() {
   const [isAdmin, setIsAdmin] = useState<boolean>(() => getProfile().role === 'admin');
+  const [isSignedIn, setIsSignedIn] = useState<boolean>(() => Boolean(getProfile().username));
   const [clones, setClones] = useState<AiClone[]>(() => loadAiClones());
   const [skills, setSkills] = useState<AiSkill[]>(() => loadAiSkills());
   const [threads, setThreads] = useState<AiThread[]>(() => loadAiThreads());
@@ -88,6 +152,19 @@ export default function AiChatPage() {
   const [liveGeminiModels, setLiveGeminiModels] = useState<Array<{ id: string; label: string }> | null>(null);
   const [loadingGeminiModels, setLoadingGeminiModels] = useState(false);
 
+  // Live OpenRouter model list fetched from GET /api/v1/models (filtered to models the API key can use)
+  const [liveOpenrouterModels, setLiveOpenrouterModels] = useState<ProviderModelOption[] | null>(null);
+  const [loadingOpenrouterModels, setLoadingOpenrouterModels] = useState(false);
+  const loadedOpenrouterKeyRef = useRef('');
+
+  // Autonomous Agent Mode (sandboxed workspace + Python venv + Web Search)
+  const [agentMode, setAgentMode] = useState<boolean>(() => aiUiStorage.get<boolean>('agentMode', false));
+  const [agentStatus, setAgentStatus] = useState<AgentSandboxStatus | null>(null);
+  const [agentPanelOpen, setAgentPanelOpen] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [liveAgentSteps, setLiveAgentSteps] = useState<AiAgentStep[]>([]);
+  const [agentLiveStatus, setAgentLiveStatus] = useState('');
+
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -114,12 +191,13 @@ export default function AiChatPage() {
     () =>
       subscribeProfile((profile) => {
         setIsAdmin(profile.role === 'admin');
+        setIsSignedIn(Boolean(profile.username));
       }),
     [],
   );
 
   useEffect(() => {
-    if (!isAdmin) {
+    if (!isSignedIn) {
       setCfStatus(null);
       return;
     }
@@ -128,7 +206,7 @@ export default function AiChatPage() {
       .then((status) => {
         if (cancelled) return;
         setCfStatus(status);
-        if (status.configured) {
+        if (status.allowed && status.configured) {
           setSettings((prev) =>
             prev.defaultProvider === 'gemini' && !prev.geminiApiKey.trim()
               ? { ...prev, defaultProvider: 'cloudflare' }
@@ -142,12 +220,74 @@ export default function AiChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAdmin]);
+  }, [isSignedIn, isAdmin]);
 
   useEffect(() => saveAiClones(clones), [clones]);
   useEffect(() => saveAiSkills(skills), [skills]);
   useEffect(() => saveAiThreads(threads), [threads]);
   useEffect(() => saveAiSettings(settings), [settings]);
+  useEffect(() => aiUiStorage.set('agentMode', agentMode), [agentMode]);
+
+  const refreshAgentStatus = useCallback(async () => {
+    if (!isSignedIn) {
+      setAgentStatus(null);
+      return;
+    }
+    try {
+      const next = await getAgentSandboxStatus();
+      setAgentStatus(next);
+    } catch {
+      setAgentStatus(null);
+    }
+  }, [isSignedIn]);
+
+  useEffect(() => {
+    if (!isSignedIn) {
+      setAgentStatus(null);
+      return;
+    }
+    if (agentMode || agentPanelOpen) {
+      void refreshAgentStatus();
+    }
+  }, [isSignedIn, agentMode, agentPanelOpen, refreshAgentStatus]);
+
+  // Auto-load usable OpenRouter models for the configured API key when opening Providers tab
+  useEffect(() => {
+    const key = settings.openrouterApiKey.trim();
+    if (!key) {
+      loadedOpenrouterKeyRef.current = '';
+      setLiveOpenrouterModels(null);
+      return;
+    }
+    if (!settingsOpen || settingsTab !== 'provider') return;
+    if (loadedOpenrouterKeyRef.current === key) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setLoadingOpenrouterModels(true);
+      void fetchOpenRouterModels(key)
+        .then((list) => {
+          if (cancelled) return;
+          loadedOpenrouterKeyRef.current = key;
+          setLiveOpenrouterModels(list);
+          setSettings((prev) =>
+            list.some((m) => m.id === prev.openrouterModel)
+              ? prev
+              : { ...prev, openrouterModel: list[0].id },
+          );
+        })
+        .catch(() => {
+          // Silent on background auto-fetch; manual refresh shows error banner.
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingOpenrouterModels(false);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [settingsOpen, settingsTab, settings.openrouterApiKey]);
 
   // Auto-dismiss transient toast notice
   useEffect(() => {
@@ -185,9 +325,11 @@ export default function AiChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, sending, streamingText]);
 
+  const canUseCloudflare = isAdmin || Boolean(cfStatus?.allowed);
+
   const effective = useMemo(
-    () => resolveEffectiveProvider(activeClone, settings, isAdmin),
-    [activeClone, settings, isAdmin],
+    () => resolveEffectiveProvider(activeClone, settings, canUseCloudflare),
+    [activeClone, settings, canUseCloudflare],
   );
 
   const providerReady = useMemo(
@@ -201,8 +343,8 @@ export default function AiChatPage() {
   }, [activeClone.skillIds, skills]);
 
   const visibleProviders = useMemo(
-    () => AI_PROVIDERS.filter((p) => !p.adminOnly || isAdmin),
-    [isAdmin],
+    () => AI_PROVIDERS.filter((p) => (p.id === 'cloudflare' ? canUseCloudflare : !p.adminOnly || isAdmin)),
+    [canUseCloudflare, isAdmin],
   );
 
   const compiledPromptPreview = useMemo(
@@ -379,6 +521,8 @@ export default function AiChatPage() {
     async (threadId: string, historyForApi: AiMessage[], latestUserText: string) => {
       setSending(true);
       setStreamingText('');
+      setLiveAgentSteps([]);
+      setAgentLiveStatus('');
       setError(null);
       const controller = new AbortController();
       abortRef.current = controller;
@@ -388,32 +532,71 @@ export default function AiChatPage() {
         const apiMessages = historyForApi
           .filter((m) => !m.error)
           .map((m) => ({ role: m.role, content: m.content }));
-        const { reply, thinking, model } = await sendAiChatCompletion({
-          provider: effective.provider,
-          model: effective.model,
-          systemPrompt,
-          messages: apiMessages,
-          temperature: activeClone.temperature,
-          settings,
-          signal: controller.signal,
-          onDelta: (partial) => setStreamingText(partial),
-        });
-        const assistantMsg: AiMessage = {
-          id: makeId('msg'),
-          role: 'assistant',
-          content: reply,
-          thinking,
-          createdAt: new Date().toISOString(),
-          provider: effective.provider,
-          model,
-        };
-        setThreads((prev) =>
-          prev.map((t) =>
-            t.id === threadId
-              ? { ...t, messages: [...t.messages, assistantMsg], updatedAt: new Date().toISOString() }
-              : t,
-          ),
-        );
+
+        if (agentMode) {
+          let currentSandbox = agentStatus;
+          if (isSignedIn && !currentSandbox) {
+            currentSandbox = await getAgentSandboxStatus().catch(() => null);
+            if (currentSandbox) setAgentStatus(currentSandbox);
+          }
+          const result = await runAiAgentLoop({
+            provider: effective.provider,
+            model: effective.model,
+            baseSystemPrompt: systemPrompt,
+            messages: apiMessages,
+            temperature: activeClone.temperature,
+            settings,
+            sandboxStatus: currentSandbox,
+            signal: controller.signal,
+            onStepUpdate: (nextSteps) => setLiveAgentSteps(nextSteps),
+            onStatus: (statusText) => setAgentLiveStatus(statusText),
+          });
+          const assistantMsg: AiMessage = {
+            id: makeId('msg'),
+            role: 'assistant',
+            content: result.reply,
+            thinking: result.thinking,
+            agentSteps: result.steps.length > 0 ? result.steps : undefined,
+            createdAt: new Date().toISOString(),
+            provider: effective.provider,
+            model: result.model,
+          };
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === threadId
+                ? { ...t, messages: [...t.messages, assistantMsg], updatedAt: new Date().toISOString() }
+                : t,
+            ),
+          );
+          if (isSignedIn) void refreshAgentStatus();
+        } else {
+          const { reply, thinking, model } = await sendAiChatCompletion({
+            provider: effective.provider,
+            model: effective.model,
+            systemPrompt,
+            messages: apiMessages,
+            temperature: activeClone.temperature,
+            settings,
+            signal: controller.signal,
+            onDelta: (partial) => setStreamingText(partial),
+          });
+          const assistantMsg: AiMessage = {
+            id: makeId('msg'),
+            role: 'assistant',
+            content: reply,
+            thinking,
+            createdAt: new Date().toISOString(),
+            provider: effective.provider,
+            model,
+          };
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === threadId
+                ? { ...t, messages: [...t.messages, assistantMsg], updatedAt: new Date().toISOString() }
+                : t,
+            ),
+          );
+        }
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {
           setNotice('Đã dừng phản hồi.');
@@ -440,10 +623,22 @@ export default function AiChatPage() {
       } finally {
         abortRef.current = null;
         setStreamingText('');
+        setLiveAgentSteps([]);
+        setAgentLiveStatus('');
         setSending(false);
       }
     },
-    [activeClone, effective.model, effective.provider, settings, skills],
+    [
+      activeClone,
+      agentMode,
+      agentStatus,
+      effective.model,
+      effective.provider,
+      isSignedIn,
+      refreshAgentStatus,
+      settings,
+      skills,
+    ],
   );
 
   const handleSend = async (overrideText?: string) => {
@@ -874,6 +1069,9 @@ export default function AiChatPage() {
                           <div className="ai-thought-text">{msg.thinking}</div>
                         </details>
                       )}
+                      {msg.agentSteps && msg.agentSteps.length > 0 && (
+                        <AgentStepsTrace steps={msg.agentSteps} />
+                      )}
                       {msg.role === 'assistant' ? (
                         <MarkdownBubble text={msg.content} />
                       ) : (
@@ -916,6 +1114,13 @@ export default function AiChatPage() {
                     {activeClone.avatar}
                   </span>
                   <div className="ai-turn-body">
+                    {agentMode && (liveAgentSteps.length > 0 || agentLiveStatus) && (
+                      <AgentStepsTrace
+                        steps={liveAgentSteps}
+                        live
+                        statusText={agentLiveStatus}
+                      />
+                    )}
                     {streamingText ? (
                       <MarkdownBubble text={streamingText} />
                     ) : (
@@ -935,6 +1140,125 @@ export default function AiChatPage() {
 
         {/* Floating minimal composer */}
         <div className="ai-composer-shell">
+          <div className="ai-agent-bar">
+            <button
+              type="button"
+              className={`ai-agent-toggle ${agentMode ? 'is-active' : ''}`}
+              onClick={() => setAgentMode((v) => !v)}
+              title="Bật Agent Mode để AI tự tạo file, chạy Python (venv riêng) / Node và tìm kiếm web"
+            >
+              🤖 Agent Mode {agentMode ? '· Bật' : ''}
+            </button>
+            {agentMode && isSignedIn && agentStatus && (
+              <>
+                <button
+                  type="button"
+                  className={`ai-agent-pill ${agentStatus.quotaGb <= 0 ? 'is-warn' : ''}`}
+                  onClick={() => setAgentPanelOpen((v) => !v)}
+                  title="Xem file trong workspace sandbox và quản lý venv"
+                >
+                  📦 {formatBytesCompact(agentStatus.totalAgentBytes)} / {agentStatus.quotaGb.toFixed(2)} GB
+                </button>
+                <span
+                  className={`ai-agent-pill ${agentStatus.searchAllowed && agentStatus.searchConfigured ? 'is-ok' : 'is-muted'}`}
+                >
+                  🔍{' '}
+                  {agentStatus.searchAllowed && agentStatus.searchConfigured
+                    ? 'Web Search: Bật'
+                    : agentStatus.searchAllowed
+                      ? 'Web Search: Chưa có key'
+                      : 'Web Search: Chưa cấp quyền'}
+                </span>
+              </>
+            )}
+            {agentMode && !isSignedIn && (
+              <span className="ai-agent-pill is-warn">⚠ Cần đăng nhập để dùng Sandbox</span>
+            )}
+          </div>
+
+          {agentMode && agentPanelOpen && isSignedIn && agentStatus && (
+            <div className="ai-agent-panel" role="region" aria-label="Agent Sandbox">
+              <div className="ai-agent-panel-head">
+                <strong>Sandbox Workspace ({agentStatus.files.length} mục)</strong>
+                <div className="ai-row-actions">
+                  <button
+                    type="button"
+                    className="btn ai-sm-btn"
+                    disabled={agentBusy}
+                    onClick={() => void refreshAgentStatus()}
+                  >
+                    ↻
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ai-sm-btn"
+                    disabled={agentBusy || !agentStatus.hasVenv}
+                    onClick={() => {
+                      if (!window.confirm('Xóa Python venv của tài khoản để giải phóng dung lượng?')) return;
+                      setAgentBusy(true);
+                      void resetAgentSandbox('venv')
+                        .then(() => refreshAgentStatus())
+                        .then(() => setNotice('Đã xóa Python venv.'))
+                        .catch((err: unknown) =>
+                          setError(err instanceof Error ? err.message : 'Không xóa được venv.'),
+                        )
+                        .finally(() => setAgentBusy(false));
+                    }}
+                  >
+                    🗑 Xóa venv ({formatBytesCompact(agentStatus.venvBytes)})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ai-sm-btn ai-btn-danger"
+                    disabled={agentBusy || agentStatus.totalAgentBytes === 0}
+                    onClick={() => {
+                      if (!window.confirm('Reset toàn bộ workspace & venv của Agent?')) return;
+                      setAgentBusy(true);
+                      void resetAgentSandbox('all')
+                        .then(() => refreshAgentStatus())
+                        .then(() => setNotice('Đã reset toàn bộ Agent Sandbox.'))
+                        .catch((err: unknown) =>
+                          setError(err instanceof Error ? err.message : 'Không reset được sandbox.'),
+                        )
+                        .finally(() => setAgentBusy(false));
+                    }}
+                  >
+                    Reset sandbox
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ai-sm-btn"
+                    onClick={() => setAgentPanelOpen(false)}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+              <p className="ai-muted-note">
+                Cloud đã dùng: <strong>{agentStatus.usedGb.toFixed(3)} GB</strong> /{' '}
+                {agentStatus.quotaGb.toFixed(2)} GB (bao gồm file workspace:{' '}
+                {formatBytesCompact(agentStatus.workspaceBytes)} + venv:{' '}
+                {formatBytesCompact(agentStatus.venvBytes)}).
+              </p>
+              {agentStatus.files.length === 0 ? (
+                <p className="ai-muted-note">Workspace trống — AI sẽ tự tạo file khi chạy Agent Mode.</p>
+              ) : (
+                <ul className="ai-agent-file-list">
+                  {agentStatus.files.slice(0, 60).map((f) => (
+                    <li key={f.path}>
+                      <span>
+                        {f.isDir ? '📁' : '📄'} {f.path}
+                      </span>
+                      {!f.isDir && (
+                        <span className="ai-muted-note">{formatBytesCompact(f.sizeBytes)}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {slashSkills.length > 0 && (
             <div className="ai-slash-bar">
               {slashSkills.map((s) => (
@@ -1363,14 +1687,18 @@ export default function AiChatPage() {
                     </label>
                   </div>
 
-                  {/* ADMIN-ONLY: CLOUDFLARE WORKERS AI */}
-                  {isAdmin && (
+                  {/* ADMIN / SHARED: CLOUDFLARE WORKERS AI */}
+                  {canUseCloudflare && (
                     <div className="ai-provider-box ai-provider-cf">
                       <div className="ai-provider-box-head">
-                        <strong>⚡ Cloudflare Workers AI (Admin · Free Neurons)</strong>
+                        <strong>
+                          ⚡ Cloudflare Workers AI ({isAdmin ? 'Admin · Free Neurons' : 'Được Admin chia sẻ'})
+                        </strong>
                         <span className={`ai-status-dot ${cfStatus?.configured ? 'is-ok' : ''}`}>
                           {cfStatus?.configured
-                            ? `Sẵn sàng (${cfStatus.source === 'env' ? '.env' : cfStatus.accountIdHint})`
+                            ? isAdmin
+                              ? `Sẵn sàng (${cfStatus.source === 'env' ? '.env' : cfStatus.accountIdHint})`
+                              : 'Sẵn sàng'
                             : 'Chưa cấu hình'}
                         </span>
                       </div>
@@ -1391,7 +1719,7 @@ export default function AiChatPage() {
                           )}
                         </select>
                       </label>
-                      {cfStatus?.source !== 'env' && (
+                      {isAdmin && cfStatus?.source !== 'env' && (
                         <div className="ai-grid-2">
                           <label className="ai-field">
                             <span>Account ID</span>
@@ -1413,7 +1741,7 @@ export default function AiChatPage() {
                           </label>
                         </div>
                       )}
-                      {cfStatus?.source !== 'env' && (
+                      {isAdmin && cfStatus?.source !== 'env' && (
                         <button
                           type="button"
                           className="btn btn-primary ai-sm-btn"
@@ -1570,32 +1898,107 @@ export default function AiChatPage() {
 
                       <div className="ai-provider-box">
                         <div className="ai-provider-box-head">
-                          <strong>OpenRouter (:free)</strong>
+                          <strong>OpenRouter</strong>
                           <a className="ai-ext-link" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">
                             Lấy Key ↗
                           </a>
                         </div>
-                        <div className="ai-grid-2">
-                          <label className="ai-field">
-                            <span>API Key</span>
-                            <input
-                              type={showKey ? 'text' : 'password'}
-                              value={settings.openrouterApiKey}
-                              onChange={(e) => setSettings((s) => ({ ...s, openrouterApiKey: e.target.value }))}
-                              placeholder="sk-or-..."
-                            />
-                          </label>
-                          <label className="ai-field">
-                            <span>Model</span>
+                        <label className="ai-field">
+                          <span>API Key (tự lọc model khả dụng theo key qua /api/v1/models)</span>
+                          <input
+                            type={showKey ? 'text' : 'password'}
+                            value={settings.openrouterApiKey}
+                            onChange={(e) => setSettings((s) => ({ ...s, openrouterApiKey: e.target.value }))}
+                            placeholder="sk-or-..."
+                          />
+                        </label>
+                        <div className="ai-row-between">
+                          <label className="ai-field" style={{ flex: 1 }}>
+                            <span>
+                              Model{' '}
+                              {liveOpenrouterModels
+                                ? `(${liveOpenrouterModels.length} model khả dụng)`
+                                : '(mặc định)'}
+                            </span>
                             <select
                               value={settings.openrouterModel}
                               onChange={(e) => setSettings((s) => ({ ...s, openrouterModel: e.target.value }))}
                             >
-                              {AI_PROVIDERS.find((p) => p.id === 'openrouter')!.models.map((m) => (
-                                <option key={m.id} value={m.id}>{m.label}</option>
-                              ))}
+                              {(() => {
+                                const source =
+                                  liveOpenrouterModels ??
+                                  AI_PROVIDERS.find((p) => p.id === 'openrouter')!.models;
+                                const hasSelected = source.some((m) => m.id === settings.openrouterModel);
+                                const grouped = Array.from(
+                                  source.reduce((map, m) => {
+                                    const tier = m.tier ?? 'Gợi ý mặc định';
+                                    const list = map.get(tier) ?? [];
+                                    list.push(m);
+                                    map.set(tier, list);
+                                    return map;
+                                  }, new Map<string, ProviderModelOption[]>()),
+                                );
+                                return (
+                                  <>
+                                    {!hasSelected && settings.openrouterModel && (
+                                      <option value={settings.openrouterModel}>
+                                        {settings.openrouterModel}
+                                      </option>
+                                    )}
+                                    {liveOpenrouterModels ? (
+                                      grouped.map(([tier, items]) => (
+                                        <optgroup key={tier} label={tier}>
+                                          {items.map((m) => (
+                                            <option key={m.id} value={m.id}>
+                                              {m.label}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      ))
+                                    ) : (
+                                      source.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                          {m.label}
+                                        </option>
+                                      ))
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </select>
                           </label>
+                          <button
+                            type="button"
+                            className="btn ai-sm-btn"
+                            style={{ alignSelf: 'flex-end' }}
+                            disabled={loadingOpenrouterModels || !settings.openrouterApiKey.trim()}
+                            onClick={() => {
+                              const key = settings.openrouterApiKey.trim();
+                              setLoadingOpenrouterModels(true);
+                              setError(null);
+                              void fetchOpenRouterModels(key)
+                                .then((list) => {
+                                  loadedOpenrouterKeyRef.current = key;
+                                  setLiveOpenrouterModels(list);
+                                  setSettings((prev) =>
+                                    list.some((m) => m.id === prev.openrouterModel)
+                                      ? prev
+                                      : { ...prev, openrouterModel: list[0].id },
+                                  );
+                                  setNotice(`Đã tải ${list.length} model khả dụng từ OpenRouter.`);
+                                })
+                                .catch((err: unknown) => {
+                                  setError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Không tải được DS model OpenRouter.',
+                                  );
+                                })
+                                .finally(() => setLoadingOpenrouterModels(false));
+                            }}
+                          >
+                            {loadingOpenrouterModels ? '…' : '↻ Tải DS'}
+                          </button>
                         </div>
                       </div>
 

@@ -13,6 +13,10 @@ export interface AdminUserRow {
   privacyConsentAt: string | null;
   /** Cloud workspace quota in GB; new accounts start at 0. */
   storageQuotaGb?: number;
+  /** Whether admin granted this account access to shared Cloudflare Workers AI. */
+  cfAiEnabled?: boolean;
+  /** Whether admin granted this account access to shared Web Search AI (search.orzntg.id.vn). */
+  searchAiEnabled?: boolean;
   createdAt: string | null;
   updatedAt: string | null;
 }
@@ -132,6 +136,43 @@ export async function setAdminUserStorageQuota(target: AdminUserRow, quotaGb: nu
     method: 'PATCH',
     body: JSON.stringify({ storageQuotaGb: quotaGb }),
   });
+}
+
+export async function setAdminUserCfAiEnabled(target: AdminUserRow, enabled: boolean): Promise<void> {
+  await backendFetch(`/api/admin/users/${encodeURIComponent(target.id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ cfAiEnabled: enabled }),
+  });
+}
+
+export async function setAdminUserSearchAiEnabled(
+  target: AdminUserRow,
+  enabled: boolean,
+): Promise<void> {
+  await backendFetch(`/api/admin/users/${encodeURIComponent(target.id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ searchAiEnabled: enabled }),
+  });
+}
+
+export interface AdminSearchAiStatus {
+  allowed: boolean;
+  configured: boolean;
+  source: 'env' | 'db' | null;
+  keyHint: string | null;
+  endpoint: string;
+}
+
+export async function fetchAdminSearchAiStatus(): Promise<AdminSearchAiStatus> {
+  return backendFetch<AdminSearchAiStatus>('/api/ai/search/status');
+}
+
+export async function saveAdminSearchAiConfig(apiKey: string): Promise<AdminSearchAiStatus> {
+  await backendFetch('/api/ai/search/config', {
+    method: 'PUT',
+    body: JSON.stringify({ apiKey }),
+  });
+  return fetchAdminSearchAiStatus();
 }
 
 export interface AdminCloudRoot {

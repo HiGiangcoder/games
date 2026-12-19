@@ -22,6 +22,142 @@
   color: var(--text-secondary);
 }
 
+.admin-taskbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(10, 19, 44, 0.85);
+  backdrop-filter: blur(8px);
+}
+
+.admin-taskbar-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.admin-taskbar-tab:hover {
+  color: var(--text-primary);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.admin-taskbar-tab.is-active {
+  color: #e0f2fe;
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.admin-taskbar-pill {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.admin-taskbar-tab.is-active .admin-taskbar-pill {
+  background: rgba(56, 189, 248, 0.28);
+  color: #e0f2fe;
+}
+
+.admin-taskbar-pill.is-alert {
+  background: rgba(248, 113, 113, 0.25);
+  color: #fecaca;
+}
+
+.admin-taskbar-pill.is-ok {
+  background: rgba(52, 211, 153, 0.22);
+  color: #a7f3d0;
+}
+
+.admin-ai-desc {
+  margin: 0 0 14px;
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.admin-ai-desc code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.14);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.82rem;
+  color: #e0f2fe;
+}
+
+.admin-ai-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.admin-ai-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(10, 19, 44, 0.55);
+  font-size: 0.82rem;
+}
+
+.admin-ai-stat strong {
+  font-size: 1.25rem;
+  color: #e0f2fe;
+}
+
+.admin-ai-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 560px;
+}
+
+.admin-ai-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.admin-ai-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.admin-ai-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.86rem;
+}
+
 .admin-alert {
   margin: 0;
   padding: 10px 12px;

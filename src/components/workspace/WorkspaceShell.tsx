@@ -84,7 +84,15 @@ export function useWorkspaceCtx(): WorkspaceContextValue {
   return ctx;
 }
 
-export function WorkspacePreviewActions() {
+export function WorkspacePreviewActions({
+  onPresent,
+  presentDisabled = false,
+  presentTitle = 'Trình chiếu (Presentation)',
+}: {
+  onPresent?: () => void;
+  presentDisabled?: boolean;
+  presentTitle?: string;
+} = {}) {
   const {
     kind,
     busy,
@@ -117,6 +125,17 @@ export function WorkspacePreviewActions() {
       <button type="button" className="btn ws-action-btn" disabled={busy} onClick={() => void handleSave()} title="Lưu (Ctrl/Cmd+S)">
         {busy ? 'Đang lưu…' : 'Lưu'}
       </button>
+      {onPresent && (
+        <button
+          type="button"
+          className="btn ws-action-btn ws-present-btn"
+          disabled={presentDisabled}
+          onClick={onPresent}
+          title={presentTitle}
+        >
+          🎞 Present
+        </button>
+      )}
       {kind === 'markdown' && (
         <button
           type="button"
@@ -408,6 +427,12 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const renameCancelRef = useRef(false);
+  const [saveAsModal, setSaveAsModal] = useState<{
+    mode: 'save' | 'new-file' | 'compile' | 'export-pdf';
+    name: string;
+    error: string | null;
+  } | null>(null);
+  const saveAsInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const savedSnapshotRef = useRef<{ name: string; source: string }>({
     name: defaultFileName,
@@ -479,14 +504,14 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         resetToScaffold('main.tex', TEX_SCAFFOLD);
       }
     } else {
-      if (routeFolderId) {
+      if (routeFileId) {
+        void openDoc(routeFileId);
+      } else if (routeFolderId) {
         const file =
           files.find((f) => f.folderId === routeFolderId && f.name.toLowerCase() === 'main.md') ??
           files.find((f) => f.folderId === routeFolderId && f.kind === 'md');
         if (file) void openDoc(file.id);
         else resetToScaffold('main.md', PROJECT_MD_SCAFFOLD);
-      } else if (routeFileId) {
-        void openDoc(routeFileId);
       } else {
         const last = workspaceStorage.get<string | null>('markdown:lastFileId', null);
         const lastFile = last ? files.find((f) => f.id === last) : null;
@@ -525,6 +550,39 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     () => buildFolderPath(folderById, currentFolder?.id ?? null),
     [folderById, currentFolder?.id],
   );
+  const currentProjectLink = useMemo(
+    () => (currentFolder ? `${meta.projectRoute}/${currentFolder.id}` : '/'),
+    [currentFolder, meta.projectRoute],
+  );
+
+  // Automatically sync the project link box and expand ancestor folders when selecting a folder.
+  useEffect(() => {
+    setFolderLinkInput(currentProjectLink);
+    if (!currentFolder) return;
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      let cursor: CloudFolderMeta | undefined = currentFolder;
+      const seen = new Set<string>();
+      while (cursor && !seen.has(cursor.id)) {
+        seen.add(cursor.id);
+        next.add(cursor.id);
+        cursor = cursor.parentId ? folderById.get(cursor.parentId) : undefined;
+      }
+      return next;
+    });
+  }, [currentProjectLink, currentFolder, folderById]);
+
+  useEffect(() => {
+    if (!saveAsModal) return;
+    const id = requestAnimationFrame(() => {
+      const input = saveAsInputRef.current;
+      if (!input) return;
+      input.focus();
+      const dotIdx = input.value.lastIndexOf('.');
+      input.setSelectionRange(0, dotIdx > 0 ? dotIdx : input.value.length);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [saveAsModal !== null]);
   const isProject =
     kind === 'latex'
       ? Boolean(routeFolderId ?? currentFile?.folderId)
@@ -634,47 +692,87 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     }
   }, [folderLinkInput, navigateToFolder, kind, navigate, effectiveRootKey, roots, nodes, loadTree]);
 
-  const handleSave = useCallback(async () => {
-    setBusy(true);
-    setSaveError(null);
-    setSavedAt(null);
-    try {
-      let saved: CloudFileDoc;
-      if (currentFile) {
-        saved = await saveCloudFile(currentFile.id, {
-          name: fileName.trim() || currentFile.name,
-          content: source,
-        });
-      } else {
-        saved = await createCloudFile({
-          rootKey: effectiveRootKey,
-          folderId: currentFolder?.id ?? null,
-          name: fileName.trim() || (kind === 'latex' ? 'main.tex' : 'note.md'),
-          source: kind,
-          content: source,
-        });
-      }
-      setCurrentFile(saved);
-      setFileName(saved.name);
-      savedSnapshotRef.current = { name: saved.name, source: saved.content ?? source };
-      setSavedAt(new Date().toLocaleTimeString());
-      await loadTree();
-      // Update the default link to the saved document.
+  const suggestNewFileName = useCallback(() => {
+    const ext = kind === 'latex' ? '.tex' : '.md';
+    const base = kind === 'latex' ? 'main' : currentFolder ? 'main' : 'note';
+    return nextAvailableName(
+      base,
+      ext,
+      filesInCurrent.map((f) => f.name),
+    );
+  }, [currentFolder, filesInCurrent, kind]);
+
+  const navigateToSavedDoc = useCallback(
+    (doc: CloudFileDoc, replace = false) => {
       if (kind === 'markdown') {
-        if (currentFolder?.template === 'md-project') {
-          navigate(`/markdown/p/${currentFolder.id}`, { replace: true });
+        if (doc.folderId) {
+          navigate(`/markdown/p/${doc.folderId}?file=${encodeURIComponent(doc.id)}`, { replace });
         } else {
-          navigate(`/markdown/${saved.id}`, { replace: true });
+          navigate(`/markdown/${doc.id}`, { replace });
         }
-      } else if (saved.folderId) {
-        navigate(`/latex/${saved.folderId}`, { replace: true });
+      } else if (doc.folderId) {
+        navigate(`/latex/${doc.folderId}?file=${encodeURIComponent(doc.id)}`, { replace });
       }
-    } catch (err) {
-      setSaveError(errorMessage(err));
-    } finally {
-      setBusy(false);
+    },
+    [kind, navigate],
+  );
+
+  const runSaveWithName = useCallback(
+    async (explicitName?: string): Promise<CloudFileDoc | null> => {
+      setBusy(true);
+      setSaveError(null);
+      setSavedAt(null);
+      try {
+        let saved: CloudFileDoc;
+        if (currentFile) {
+          saved = await saveCloudFile(currentFile.id, {
+            name: (explicitName ?? fileName).trim() || currentFile.name,
+            content: source,
+          });
+        } else {
+          const finalName =
+            (explicitName ?? fileName).trim() || (kind === 'latex' ? 'main.tex' : 'note.md');
+          saved = await createCloudFile({
+            rootKey: effectiveRootKey,
+            folderId: currentFolder?.id ?? null,
+            name: finalName,
+            source: kind,
+            content: source,
+          });
+        }
+        setCurrentFile(saved);
+        setFileName(saved.name);
+        savedSnapshotRef.current = { name: saved.name, source: saved.content ?? source };
+        setSavedAt(new Date().toLocaleTimeString());
+        await loadTree();
+        navigateToSavedDoc(saved, true);
+        return saved;
+      } catch (err) {
+        setSaveError(errorMessage(err));
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [
+      currentFile,
+      fileName,
+      source,
+      effectiveRootKey,
+      currentFolder,
+      kind,
+      loadTree,
+      navigateToSavedDoc,
+    ],
+  );
+
+  const handleSave = useCallback(async () => {
+    if (!currentFile) {
+      setSaveAsModal({ mode: 'save', name: suggestNewFileName(), error: null });
+      return;
     }
-  }, [currentFile, fileName, source, effectiveRootKey, currentFolder, kind, loadTree, navigate]);
+    await runSaveWithName();
+  }, [currentFile, runSaveWithName, suggestNewFileName]);
 
   const setLatexEngine = useCallback((engine: LatexEngine) => {
     setLatexEngineState(engine);
@@ -762,6 +860,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       }
       if (e.key === 'Escape') {
         setShareOpen(false);
+        setSaveAsModal(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -791,54 +890,79 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         setFileName(doc.name);
         setSource(doc.content ?? '');
         savedSnapshotRef.current = { name: doc.name, source: doc.content ?? '' };
-        if (kind === 'markdown' && doc.folderId) {
-          const folder = folderById.get(doc.folderId);
-          if (folder?.template === 'md-project') navigate(`/markdown/p/${folder.id}`);
-          else navigate(`/markdown/${doc.id}`);
-        } else if (kind === 'markdown') {
-          navigate(`/markdown/${doc.id}`);
-        }
+        navigateToSavedDoc(doc, false);
       } catch (err) {
         setSaveError(errorMessage(err));
       }
     },
-    [folderById, kind, navigate],
+    [navigateToSavedDoc, setCompilePdfUrl],
   );
 
   const handleCreateFile = useCallback(async () => {
     setSaveError(null);
-    try {
-      const ext = kind === 'latex' ? '.tex' : '.md';
-      const base =
-        kind === 'latex' ? 'main' : currentFolder?.template === 'md-project' ? 'main' : 'note';
-      const name = nextAvailableName(base, ext, filesInCurrent.map((f) => f.name));
-      const doc = await createCloudFile({
-        rootKey: effectiveRootKey,
-        folderId: currentFolder?.id ?? null,
-        name,
-        source: kind,
-        content: meta.scaffold,
-      });
-      setCurrentFile(doc);
-      setFileName(doc.name);
-      setSource(doc.content ?? meta.scaffold);
-      savedSnapshotRef.current = { name: doc.name, source: doc.content ?? meta.scaffold };
-      setCompilePdfUrl(null);
-      setCompileResult(null);
-      if (kind === 'markdown') navigate(`/markdown/${doc.id}`);
-      else if (doc.folderId) navigate(`/latex/${doc.folderId}`);
-      await loadTree();
-    } catch (err) {
-      setSaveError(errorMessage(err));
+    setSaveAsModal({ mode: 'new-file', name: suggestNewFileName(), error: null });
+  }, [suggestNewFileName]);
+
+  const handleConfirmSaveAs = useCallback(async () => {
+    if (!saveAsModal) return;
+    const raw = saveAsModal.name.trim();
+    if (!raw) {
+      setSaveAsModal((prev) => (prev ? { ...prev, error: 'Hãy nhập tên file.' } : null));
+      return;
     }
+    const ext = meta.ext;
+    const finalName = raw.toLowerCase().endsWith(ext) ? raw : `${raw}${ext}`;
+    const clash = filesInCurrent.some((f) => f.name.toLowerCase() === finalName.toLowerCase());
+    if (clash) {
+      setSaveAsModal((prev) =>
+        prev
+          ? { ...prev, error: `Đã có file "${finalName}" trong thư mục ${currentPath}.` }
+          : null,
+      );
+      return;
+    }
+    const mode = saveAsModal.mode;
+    setSaveAsModal(null);
+    if (mode === 'new-file') {
+      setBusy(true);
+      setSaveError(null);
+      try {
+        const doc = await createCloudFile({
+          rootKey: effectiveRootKey,
+          folderId: currentFolder?.id ?? null,
+          name: finalName,
+          source: kind,
+          content: meta.scaffold,
+        });
+        setCurrentFile(doc);
+        setFileName(doc.name);
+        setSource(doc.content ?? meta.scaffold);
+        savedSnapshotRef.current = { name: doc.name, source: doc.content ?? meta.scaffold };
+        setCompilePdfUrl(null);
+        setCompileResult(null);
+        navigateToSavedDoc(doc, false);
+        await loadTree();
+      } catch (err) {
+        setSaveError(errorMessage(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    await runSaveWithName(finalName);
   }, [
-    currentFolder,
-    effectiveRootKey,
+    saveAsModal,
+    meta.ext,
+    meta.scaffold,
     filesInCurrent,
+    currentPath,
+    effectiveRootKey,
+    currentFolder,
     kind,
     loadTree,
-    meta.scaffold,
-    navigate,
+    navigateToSavedDoc,
+    runSaveWithName,
+    setCompilePdfUrl,
   ]);
 
   const handleDeleteFolder = useCallback(
@@ -1260,7 +1384,10 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                 </div>
 
                 <div className="ws-folder-link">
-                  <label className="ws-sidebar-label" htmlFor="ws-folder-link-input">Link / đường dẫn thư mục</label>
+                  <div className="ws-folder-link-top">
+                    <label className="ws-sidebar-label" htmlFor="ws-folder-link-input">Link project / thư mục</label>
+                    <span className="ws-folder-path-pill" title={currentPath}>{currentPath}</span>
+                  </div>
                   <div className="ws-folder-link-row">
                     <input
                       id="ws-folder-link-input"
@@ -1277,12 +1404,25 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                       placeholder={currentPath === '/' ? '/project/con (hoặc dán link)' : currentPath}
                       aria-label="Folder link or path"
                     />
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Copy link project"
+                      onClick={() =>
+                        void navigator.clipboard
+                          ?.writeText(`${window.location.origin}${currentProjectLink}`)
+                          .then(() => setNotice(`Đã copy link project: ${currentProjectLink}`))
+                          .catch(() => undefined)
+                      }
+                    >
+                      ⧉
+                    </button>
                     <button type="button" className="btn" onClick={() => void handleFolderLink()}>
                       Mở
                     </button>
                   </div>
                   <p className="ws-folder-link-hint">
-                    Dán link (<code>/latex/...</code>, <code>/markdown/p/...</code>) hoặc nhập đường dẫn. Thư mục chưa có sẽ tự được tạo.
+                    Chọn thư mục bên dưới để tự gán link project, hoặc nhập đường dẫn mới (chưa có sẽ tự tạo).
                   </p>
                 </div>
                 <button type="button" className="btn" onClick={() => uploadInputRef.current?.click()}>
@@ -1516,6 +1656,65 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
 
           <div className="ws-main">{children}</div>
         </div>
+
+        {saveAsModal && (
+          <div
+            className="ws-saveas-backdrop"
+            role="presentation"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setSaveAsModal(null);
+            }}
+          >
+            <div className="ws-saveas-modal" role="dialog" aria-modal="true" aria-label="Đặt tên file">
+              <h2 className="ws-saveas-title">
+                {saveAsModal.mode === 'new-file' ? 'Tạo file mới' : 'Lưu file mới'}
+              </h2>
+              <p className="ws-saveas-dest">
+                Thư mục: <code>{currentPath}</code>
+              </p>
+              <label className="ws-saveas-field">
+                <span>Tên file ({meta.ext})</span>
+                <input
+                  ref={saveAsInputRef}
+                  type="text"
+                  className="ws-saveas-input"
+                  value={saveAsModal.name}
+                  onChange={(e) =>
+                    setSaveAsModal((prev) => (prev ? { ...prev, name: e.target.value, error: null } : null))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleConfirmSaveAs();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setSaveAsModal(null);
+                    }
+                  }}
+                  placeholder={kind === 'latex' ? 'main.tex' : 'note.md'}
+                />
+              </label>
+              {saveAsModal.error && (
+                <p className="ws-saveas-error" role="alert">
+                  {saveAsModal.error}
+                </p>
+              )}
+              <div className="ws-saveas-actions">
+                <button type="button" className="btn" onClick={() => setSaveAsModal(null)}>
+                  Huỷ
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => void handleConfirmSaveAs()}
+                >
+                  {saveAsModal.mode === 'new-file' ? 'Tạo file' : 'Lưu'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
     </WorkspaceContext.Provider>
   );
