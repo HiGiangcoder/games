@@ -193,9 +193,19 @@ export async function saveSharedContent(token: string, fileId: string, content: 
 
 export type LatexEngine = 'pdflatex' | 'xelatex';
 
+export interface LatexCompileDiagnostic {
+  line: number | null;
+  message: string;
+  context?: string;
+  hint?: string;
+}
+
 export interface LatexCompileResult {
   ok: boolean;
   engine: LatexEngine;
+  actualEngine?: LatexEngine;
+  warnings?: string[];
+  errors?: LatexCompileDiagnostic[];
   log?: string;
   error?: string;
   pdfFile?: CloudFileMeta | null;

@@ -332,6 +332,12 @@ export function openDatabase(path) {
       updated_by TEXT,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS hidden_games (
+      game_id TEXT PRIMARY KEY,
+      hidden_by TEXT,
+      hidden_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   // Idempotent schema upgrades for pre-existing production SQLite databases.

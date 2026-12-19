@@ -1,0 +1,119 @@
+.space-invaders-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  width: 100%;
+  padding: 0.45rem;
+  user-select: none;
+}
+
+.space-invaders-frame {
+  position: relative;
+  width: min(100%, 760px);
+  aspect-ratio: 760 / 540;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(192, 132, 252, 0.34);
+  background: #030612;
+  box-shadow: 0 22px 48px -20px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  touch-action: none;
+}
+
+.space-invaders-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.space-invaders-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  padding: 1.5rem;
+  text-align: center;
+  background: rgba(3, 6, 18, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.space-invaders-overlay h2 {
+  margin: 0;
+  font-size: 1.85rem;
+  color: #e9d5ff;
+  letter-spacing: -0.02em;
+}
+
+.space-invaders-overlay p {
+  margin: 0;
+  color: var(--text-secondary, #b4c6e7);
+  font-size: 0.92rem;
+}
+
+.space-invaders-overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.space-invaders-touchpad {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  width: min(100%, 420px);
+  touch-action: none;
+}
+
+.space-invaders-pad-btn {
+  flex: 1 1 0;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid rgba(192, 132, 252, 0.35);
+  background: rgba(17, 24, 52, 0.85);
+  color: #f3e8ff;
+  font-size: 1rem;
+  font-weight: 700;
+  touch-action: none;
+  transition: background-color 120ms ease, transform 80ms ease;
+}
+
+.space-invaders-pad-btn:active {
+  background: rgba(192, 132, 252, 0.32);
+  transform: scale(0.97);
+}
+
+.space-invaders-pad-fire {
+  flex: 1.4 1 0;
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(14, 116, 144, 0.38);
+  color: #e0f2fe;
+}
+
+.space-invaders-pad-fire:active {
+  background: rgba(56, 189, 248, 0.42);
+}
+
+.space-invaders-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.65rem;
+  font-size: 0.74rem;
+  color: var(--text-muted, #7b90b8);
+}
+
+@media (max-width: 640px) {
+  .space-invaders-frame {
+    border-radius: 10px;
+  }
+
+  .space-invaders-legend {
+    font-size: 0.68rem;
+  }
+}

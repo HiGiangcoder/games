@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { Link } from 'react-router-dom';
 import { CATEGORY_LABELS, getAllGames } from '@/games/registry';
+import { useHiddenGameIds } from '@/lib/gameVisibility';
 import type { GameDefinition } from '@/games/types';
 import { isAmbientActive, subscribeAmbient } from '@/lib/ambientMotion';
 import './GameShowcaseHero.css';
@@ -727,9 +728,13 @@ interface SlideTransitionState {
 }
 
 export function GameShowcaseHero() {
+  const { hiddenIds } = useHiddenGameIds();
   const games = useMemo(
-    () => getAllGames().filter((g) => (g.status ?? 'playable') !== 'coming-soon'),
-    [],
+    () =>
+      getAllGames().filter(
+        (g) => (g.status ?? 'playable') !== 'coming-soon' && !hiddenIds.has(g.id),
+      ),
+    [hiddenIds],
   );
   const [slideState, setSlideState] = useState<SlideTransitionState>({
     currentIndex: 0,

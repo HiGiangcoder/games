@@ -59,7 +59,14 @@ function LatexPanes() {
           <div className="ws-pane-head ws-pane-head-preview">
             <div className="ws-pane-head-left">
               <span className="ws-pane-label">PDF Preview</span>
-              {compileResult?.ok && <span className="ws-pane-meta ws-pane-meta-ok">Biên dịch thành công</span>}
+              {compileResult?.ok && (
+                <span className="ws-pane-meta ws-pane-meta-ok">
+                  Biên dịch thành công
+                  {compileResult.actualEngine && compileResult.actualEngine !== compileResult.engine
+                    ? ` (${compileResult.actualEngine})`
+                    : ''}
+                </span>
+              )}
             </div>
             <WorkspacePreviewActions
               onPresent={() => setPresenting(true)}
@@ -78,13 +85,57 @@ function LatexPanes() {
               <p className="latex-preview-hint">Mỗi lần chạy tối đa 60 giây.</p>
             </div>
           ) : compilePdfUrl ? (
-            <iframe className="latex-pdf-frame" title="LaTeX PDF preview" src={compilePdfUrl} />
+            <>
+              {compileResult?.ok && compileResult.warnings && compileResult.warnings.length > 0 && (
+                <div className="latex-compile-warnings" role="status">
+                  <p className="latex-compile-warnings-title">
+                    Lưu ý biên dịch ({compileResult.warnings.length})
+                  </p>
+                  <ul>
+                    {compileResult.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <iframe className="latex-pdf-frame" title="LaTeX PDF preview" src={compilePdfUrl} />
+            </>
           ) : compileResult && !compileResult.ok ? (
             <div className="latex-compile-error" role="alert">
               <p className="latex-compile-error-title">
-                Biên dịch thất bại ({compileResult.engine})
+                Biên dịch thất bại ({compileResult.actualEngine || compileResult.engine})
               </p>
-              <p className="latex-preview-hint">Kiểm tra log bên dưới để sửa lỗi rồi bấm Compile lại.</p>
+              <p className="latex-preview-hint">
+                {compileResult.error || 'Kiểm tra log bên dưới để sửa lỗi rồi bấm Compile lại.'}
+              </p>
+              {compileResult.errors && compileResult.errors.length > 0 && (
+                <ul className="latex-error-list">
+                  {compileResult.errors.map((diag, idx) => (
+                    <li key={idx} className="latex-error-item">
+                      <div className="latex-error-head">
+                        {diag.line !== null && (
+                          <span className="latex-error-line">Dòng {diag.line}</span>
+                        )}
+                        <span className="latex-error-msg">{diag.message}</span>
+                      </div>
+                      {diag.context && <code className="latex-error-context">{diag.context}</code>}
+                      {diag.hint && <p className="latex-error-hint">{diag.hint}</p>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {compileResult.warnings && compileResult.warnings.length > 0 && (
+                <div className="latex-compile-warnings">
+                  <p className="latex-compile-warnings-title">
+                    Lưu ý thêm ({compileResult.warnings.length})
+                  </p>
+                  <ul>
+                    {compileResult.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <pre className="latex-compile-log">{compileResult.log || compileResult.error || 'Không có log.'}</pre>
             </div>
           ) : (

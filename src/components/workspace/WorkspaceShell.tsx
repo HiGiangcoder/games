@@ -292,10 +292,30 @@ function splitFileName(name: string): { base: string; ext: string } {
   return { base, ext: match?.[2] ?? '' };
 }
 
-const TEX_SCAFFOLD = `\\documentclass{article}
-\\begin{document}
+const TEX_SCAFFOLD = `\\documentclass[11pt]{article}
+\\usepackage{iftex}
+\\ifPDFTeX
+  \\usepackage[utf8]{inputenc}
+  \\usepackage[T5]{fontenc}
+\\else
+  \\usepackage{fontspec}
+  \\setmainfont{DejaVu Serif}
+  \\setsansfont{DejaVu Sans}
+  \\setmonofont{DejaVu Sans Mono}
+\\fi
+\\usepackage[margin=2.2cm]{geometry}
+\\usepackage{amsmath,amssymb}
+\\usepackage{graphicx}
+\\usepackage{hyperref}
 
-Hello NTG! Start writing your LaTeX document here.
+\\title{Tài liệu mới}
+\\author{}
+\\date{\\today}
+
+\\begin{document}
+\\maketitle
+
+Xin chào! Bắt đầu soạn thảo tài liệu LaTeX của bạn tại đây.
 
 \\end{document}
 `;
@@ -1555,13 +1575,33 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                       <button
                         type="button"
                         className="ws-file-copy"
-                        title="Copy URL (dùng ![](url) trong Markdown / \\input trong LaTeX)"
-                        onClick={() =>
-                          void navigator.clipboard
-                            ?.writeText(`${window.location.origin}${cloudRawUrl(file.id)}`)
-                            .then(() => setNotice(`Đã copy URL của ${file.name}.`))
-                            .catch(() => undefined)
+                        title={
+                          kind === 'latex'
+                            ? file.kind === 'image'
+                              ? 'Copy \\includegraphics{...}'
+                              : file.kind === 'tex'
+                                ? 'Copy \\input{...}'
+                                : 'Copy tên file'
+                            : 'Copy URL (dùng ![](url) trong Markdown)'
                         }
+                        onClick={() => {
+                          const textToCopy =
+                            kind === 'latex'
+                              ? file.kind === 'image'
+                                ? `\\includegraphics[width=0.8\\linewidth]{${file.name}}`
+                                : file.kind === 'tex'
+                                  ? `\\input{${file.name}}`
+                                  : file.name
+                              : `${window.location.origin}${cloudRawUrl(file.id)}`;
+                          const okMsg =
+                            kind === 'latex'
+                              ? `Đã copy lệnh nhúng cho ${file.name}.`
+                              : `Đã copy URL của ${file.name}.`;
+                          void navigator.clipboard
+                            ?.writeText(textToCopy)
+                            .then(() => setNotice(okMsg))
+                            .catch(() => undefined);
+                        }}
                       >
                         ⧉
                       </button>

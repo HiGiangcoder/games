@@ -44,6 +44,7 @@ const KNOWN_AGENT_TOOLS = new Set([
   'read_file',
   'write_file',
   'save_to_cloud',
+  'compile_latex',
   'edit_file',
   'delete_file',
   'run_python',
@@ -104,6 +105,7 @@ export function buildAgentSystemPrompt(
   if (canUseSandbox) {
     toolDocs.push(
       `- **\`<save_to_cloud name="file.tex" folder="optional-folder">RAW_CONTENT</save_to_cloud>\`**: Create/update a \`.tex\` or \`.md\` file DIRECTLY in the user's Cloud LaTeX/Markdown Workspace (and mirror it in the sandbox). ALWAYS prefer this tag for \`.tex\`, Beamer slides, and \`.md\` documents — NO JSON escaping needed!`,
+      `- \`compile_latex\`: Compile a saved \`.tex\` file in the user's LaTeX Workspace with \`xelatex\` or \`pdflatex\` to verify zero errors and zero missing-image warnings. Args: \`{ "fileId"?: string, "name"?: string, "folder"?: string, "engine"?: "xelatex" | "pdflatex" }\``,
       `- **\`<write_file path="relative/path.py">RAW_CONTENT</write_file>\`**: Create or overwrite any file inside the sandbox workspace (NO JSON escaping needed!).`,
       `- \`list_files\`: List files/directories in your sandbox workspace. Args: \`{ "path"?: string }\``,
       `- \`read_file\`: Read a text file from your sandbox workspace. Args: \`{ "path": string, "start_line"?: number, "end_line"?: number }\``,
@@ -183,7 +185,7 @@ export function buildAgentSystemPrompt(
     examples.join('\n\n'),
     '',
     '## SOTA Operating Rules',
-    '1. **Act, do not instruct**: When asked to create a file (especially LaTeX Beamer or Markdown), immediately emit `<save_to_cloud name="...">...</save_to_cloud>` with COMPLETE, thorough, compilable content (e.g., 8–12 rich slides for a Beamer deck using `\\usepackage{iftex}` with `utf8`+`T5` under `\\ifPDFTeX` and `fontspec`+`\\setsansfont{DejaVu Sans}` under `\\else` so it compiles on both `pdflatex` and `xelatex`, never a 3-slide stub or `\\includegraphics{missing.png}` referencing nonexistent images!).',
+    '1. **Act, do not instruct**: When asked to create a file (especially LaTeX Beamer or Markdown), immediately emit `<save_to_cloud name="...">...</save_to_cloud>` with COMPLETE, thorough, compilable content (e.g., 8–12 rich slides for a Beamer deck using `\\usepackage{iftex}` with `utf8`+`T5` under `\\ifPDFTeX` and `fontspec`+`\\setsansfont{DejaVu Sans}` under `\\else` so it compiles on both `pdflatex` and `xelatex`). **NEVER** emit `\\includegraphics{...}` for files that do not exist in the user\'s Cloud folder — draw diagrams/flowcharts using `\\usepackage{tikz}` instead! After saving any `.tex` file, call `compile_latex` to verify zero errors and zero missing-image warnings (fix and re-compile if needed).',
     '2. **Inspect before editing**: Call `list_files` / `read_file` before modifying existing workspace files.',
     '3. **Verify code**: After writing Python/Node code, run it (`run_python` / `run_node`) and fix any errors until it succeeds.',
     canSearch
@@ -614,12 +616,14 @@ export async function runAiAgentLoop(params: {
       step.durationMs = Math.round(performance.now() - started);
       step.status = execRes.ok ? 'ok' : 'error';
       step.output = formatToolOutputForUi(execRes);
-      if (execRes.ok && execRes.tool === 'save_to_cloud' && execRes.result && typeof execRes.result === 'object') {
+      if (execRes.ok && (execRes.tool === 'save_to_cloud' || execRes.tool === 'compile_latex') && execRes.result && typeof execRes.result === 'object') {
         const r = execRes.result as Record<string, unknown>;
         if (typeof r.url === 'string' && r.url) {
           step.linkUrl = r.url;
           step.linkLabel =
-            r.kind === 'tex' ? 'Mở trong LaTeX Workspace ↗' : 'Mở trong Markdown Workspace ↗';
+            execRes.tool === 'compile_latex' || r.kind === 'tex'
+              ? 'Mở trong LaTeX Workspace ↗'
+              : 'Mở trong Markdown Workspace ↗';
         }
       }
       onStepUpdate?.([...steps]);

@@ -1,0 +1,22 @@
+title: "Cosmic Invaders"
+tagline: "Defend the starlit frontier against marching pixel armadas."
+description: "An arcade space shooter inspired by the golden era: battle a 5×11 formation of animated pixel invaders, take cover behind 4 destructible neon bunkers, intercept mystery UFOs, and unlock Spread Shot, Rapid Fire, and Energy Shield drops across endless waves."
+category: action
+window:
+  width: 1000
+  height: 640
+engine: "React + TypeScript"
+supportsTouch: true
+icon: "👾"
+accentColor: "#c084fc"
+tags: [space-invaders, shooter, action, arcade, classic, canvas, high-score]
+music: [classic-arcade, chiploop]
+controls:
+  - keys: "← → / A D"
+    action: "Move ship"
+  - keys: "Space / ↑"
+    action: "Fire laser"
+  - keys: "P"
+    action: "Pause / Resume"
+  - keys: "Touch Pad"
+    action: "Move & fire on mobile"

@@ -6,19 +6,30 @@ import { ZodiacMarquee } from '@/components/ZodiacMarquee';
 import { CATEGORY_LABELS, getAllGames, getAvailableCategories } from '@/games/registry';
 import type { GameCategory } from '@/games/types';
 import { useFreezeMode } from '@/lib/ambientMotion';
+import { useHiddenGameIds } from '@/lib/gameVisibility';
 import './HomePage.css';
 
 export function HomePage() {
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<GameCategory | 'all'>('all');
   const frozen = useFreezeMode();
+  const { hiddenIds } = useHiddenGameIds();
 
   useEffect(() => {
     document.title = 'ORZ Games — Browser Arcade';
   }, []);
 
-  const games = getAllGames();
+  const games = useMemo(
+    () => getAllGames().filter((game) => !hiddenIds.has(game.id)),
+    [hiddenIds],
+  );
   const categories = useMemo(() => getAvailableCategories(games), [games]);
+
+  useEffect(() => {
+    if (selectedCategory !== 'all' && !categories.includes(selectedCategory)) {
+      setSelectedCategory('all');
+    }
+  }, [categories, selectedCategory]);
 
   const filteredGames = useMemo(() => {
     const normalized = query.trim().toLowerCase();

@@ -52,6 +52,94 @@
   font-size: 0.88rem;
 }
 
+.latex-compile-warnings {
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(120, 53, 15, 0.28);
+  color: #fef3c7;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.latex-compile-warnings-title {
+  margin: 0 0 4px;
+  font-weight: 700;
+  color: #fde68a;
+  font-size: 0.8rem;
+}
+
+.latex-compile-warnings ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.latex-compile-warnings li + li {
+  margin-top: 2px;
+}
+
+.latex-error-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.latex-error-item {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(69, 10, 10, 0.55);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.latex-error-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.latex-error-line {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(248, 113, 113, 0.25);
+  color: #fee2e2;
+  white-space: nowrap;
+}
+
+.latex-error-msg {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #fecaca;
+  overflow-wrap: anywhere;
+}
+
+.latex-error-context {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  color: #fca5a5;
+  background: rgba(2, 6, 23, 0.55);
+  padding: 2px 6px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.latex-error-hint {
+  margin: 0;
+  font-size: 0.76rem;
+  color: #fde68a;
+}
+
 .latex-compile-log {
   flex: 1 1 auto;
   min-height: 0;

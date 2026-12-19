@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { appendFile, copyFile, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import {
   openDatabase,
   publicUser,
@@ -2333,9 +2333,432 @@ function runCloudProcess(command, args, cwd) {
   });
 }
 
+const TEX_AUX_EXTENSIONS = new Set([
+  '.aux',
+  '.log',
+  '.out',
+  '.toc',
+  '.nav',
+  '.snm',
+  '.bbl',
+  '.blg',
+  '.fls',
+  '.fdb_latexmk',
+  '.synctex',
+  '.vrb',
+]);
+const TEX_GRAPHIC_EXTENSIONS = [
+  '.pdf',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.eps',
+  '.bmp',
+  '.ps',
+  '.mps',
+  '.jp2',
+  '.ai',
+];
+const TEX_MAX_ASSET_BYTES = 25 * 1024 * 1024;
+
 function safeCloudLatexName(name, fallback = 'main.tex') {
   const cleaned = sanitizeCloudName(name, fallback).replace(/[^A-Za-z0-9._-]/g, '_');
   return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : fallback;
+}
+
+function normalizeLatexAssetKey(value) {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+}
+
+function hintForLatexError(message) {
+  const m = String(message ?? '');
+  if (/File `([^']+)' not found|File '([^']+)' not found/i.test(m)) {
+    return 'Kiểm tra lại tên file hoặc upload ảnh/file vào cùng thư mục dự án (hoặc xóa lệnh \\includegraphics nếu không dùng ảnh).';
+  }
+  if (/Undefined control sequence/i.test(m)) {
+    return 'Lệnh LaTeX bị sai chính tả hoặc thiếu \\usepackage{...} ở phần khai báo preamble.';
+  }
+  if (/fontspec Error|cannot be found|not loadable/i.test(m)) {
+    return 'Font chưa được cài trên máy chủ. Nên dùng DejaVu Sans, DejaVu Serif hoặc DejaVu Sans Mono.';
+  }
+  if (/Missing \$ inserted/i.test(m)) {
+    return 'Có ký tự đặc biệt (_, ^, &, %) ngoài chế độ toán. Hãy escape (\\_, \\%, \\&) hoặc bọc trong $...$.';
+  }
+  if (/Unicode character/i.test(m)) {
+    return 'Ký tự Unicode chưa được hỗ trợ ở pdflatex. Hãy chuyển sang engine xelatex hoặc thêm \\usepackage[utf8]{inputenc}\\usepackage[T5]{fontenc}.';
+  }
+  if (/ended by \\end\{|Emergency stop|Runaway argument|Missing \} inserted|Too many \}/i.test(m)) {
+    return 'Kiểm tra lại cặp \\begin{...} / \\end{...} hoặc các dấu ngoặc nhọn { } bị thiếu/thừa.';
+  }
+  return undefined;
+}
+
+function extractLatexDiagnostics(logText) {
+  const lines = String(logText ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const results = [];
+  const seen = new Set();
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i].trim();
+    if (!raw.startsWith('! ')) continue;
+    const message = raw.slice(2).trim();
+    let lineNum = null;
+    let context = undefined;
+
+    for (let j = i + 1; j < Math.min(lines.length, i + 14); j += 1) {
+      const next = lines[j];
+      const lineMatch = /^l\.(\d+)\s?(.*)$/.exec(next);
+      if (lineMatch) {
+        lineNum = Number(lineMatch[1]);
+        const snippet = lineMatch[2].trim();
+        if (snippet) context = snippet.slice(0, 160);
+        break;
+      }
+      if (next.trim().startsWith('! ')) break;
+    }
+
+    const dedupeKey = `${lineNum ?? ''}|${message}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const hint = hintForLatexError(message);
+    results.push({
+      line: lineNum,
+      message,
+      ...(context ? { context } : {}),
+      ...(hint ? { hint } : {}),
+    });
+    if (results.length >= 8) break;
+  }
+
+  return results;
+}
+
+function buildLatexAssetIndex() {
+  const exactPaths = new Set();
+  const lowerPathMap = new Map();
+  const lowerBaseMap = new Map();
+  const lowerStemMap = new Map();
+  const normBaseMap = new Map();
+  const normStemMap = new Map();
+  const svgMap = new Map();
+
+  const register = (relPath) => {
+    const posix = String(relPath).replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!posix) return;
+    const lowerRel = posix.toLowerCase();
+    const base = basename(posix);
+    const lowerBase = base.toLowerCase();
+    const ext = extname(lowerBase);
+    const stem = ext ? lowerBase.slice(0, -ext.length) : lowerBase;
+    const normBase = normalizeLatexAssetKey(base);
+    const normStem = normalizeLatexAssetKey(stem);
+
+    if (ext === '.svg') {
+      if (!svgMap.has(lowerRel)) svgMap.set(lowerRel, posix);
+      if (!svgMap.has(lowerBase)) svgMap.set(lowerBase, posix);
+      if (!svgMap.has(stem)) svgMap.set(stem, posix);
+      if (!svgMap.has(normStem)) svgMap.set(normStem, posix);
+      return;
+    }
+
+    exactPaths.add(posix);
+    if (!lowerPathMap.has(lowerRel)) lowerPathMap.set(lowerRel, posix);
+    if (!lowerBaseMap.has(lowerBase)) lowerBaseMap.set(lowerBase, posix);
+    if (!lowerStemMap.has(stem)) lowerStemMap.set(stem, posix);
+    if (!normBaseMap.has(normBase)) normBaseMap.set(normBase, posix);
+    if (!normStemMap.has(normStem)) normStemMap.set(normStem, posix);
+  };
+
+  const resolveImage = (rawTarget) => {
+    const cleaned = String(rawTarget ?? '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^(?:\.\/)+/, '');
+    if (!cleaned) return null;
+
+    const tryDirect = (candidate) => {
+      if (exactPaths.has(candidate)) return candidate;
+      const lower = lowerPathMap.get(candidate.toLowerCase());
+      return lower ?? null;
+    };
+
+    const direct = tryDirect(cleaned);
+    if (direct) return { rel: direct, isSvg: false };
+
+    const targetExt = extname(cleaned).toLowerCase();
+    if (!targetExt) {
+      for (const ext of TEX_GRAPHIC_EXTENSIONS) {
+        const hit = tryDirect(`${cleaned}${ext}`);
+        if (hit) return { rel: hit, isSvg: false };
+      }
+    }
+
+    const base = basename(cleaned);
+    const lowerBase = base.toLowerCase();
+    const baseHit = lowerBaseMap.get(lowerBase);
+    if (baseHit) return { rel: baseHit, isSvg: false };
+
+    if (!targetExt) {
+      for (const ext of TEX_GRAPHIC_EXTENSIONS) {
+        const hit = lowerBaseMap.get(`${lowerBase}${ext}`);
+        if (hit) return { rel: hit, isSvg: false };
+      }
+    }
+
+    const stem = targetExt ? lowerBase.slice(0, -targetExt.length) : lowerBase;
+    const stemHit = lowerStemMap.get(stem);
+    if (stemHit) return { rel: stemHit, isSvg: false };
+
+    const normBaseHit = normBaseMap.get(normalizeLatexAssetKey(base));
+    if (normBaseHit) return { rel: normBaseHit, isSvg: false };
+
+    const normStemHit = normStemMap.get(normalizeLatexAssetKey(stem));
+    if (normStemHit) return { rel: normStemHit, isSvg: false };
+
+    const svgHit =
+      svgMap.get(cleaned.toLowerCase()) ??
+      svgMap.get(lowerBase) ??
+      svgMap.get(stem) ??
+      svgMap.get(normalizeLatexAssetKey(stem));
+    if (svgHit) return { rel: svgHit, isSvg: true };
+
+    return null;
+  };
+
+  return { register, resolveImage };
+}
+
+function buildFolderRelPathMap(userId, rootFolderId) {
+  const relMap = new Map();
+  relMap.set(rootFolderId, '');
+  const descendants = cloudFolderDescendants(userId, rootFolderId);
+  const rows = db
+    .prepare('SELECT id, parent_id, name FROM cloud_folders WHERE user_id = ?')
+    .all(userId)
+    .filter((r) => descendants.has(r.id));
+  const byId = new Map(rows.map((r) => [r.id, r]));
+
+  for (const id of descendants) {
+    if (id === rootFolderId) continue;
+    const parts = [];
+    const seen = new Set();
+    let cursor = byId.get(id);
+    while (cursor && cursor.id !== rootFolderId && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      parts.unshift(safeCloudLatexName(cursor.name, cursor.id));
+      cursor = cursor.parent_id ? byId.get(cursor.parent_id) : undefined;
+    }
+    relMap.set(id, parts.join('/'));
+  }
+  return relMap;
+}
+
+function protectLatexVerbatimAndComments(source) {
+  const stash = [];
+  const put = (value) => {
+    const token = `\uE010${stash.length}\uE011`;
+    stash.push(value);
+    return token;
+  };
+
+  let s = String(source ?? '').replace(
+    /\\begin\{(verbatim|Verbatim|lstlisting|minted)\}[\s\S]*?\\end\{\1\}/g,
+    (m) => put(m),
+  );
+
+  // Protect unescaped % comments per line so commented-out \includegraphics are untouched.
+  s = s
+    .split('\n')
+    .map((line) => {
+      for (let i = 0; i < line.length; i += 1) {
+        if (line[i] === '%') {
+          let slashes = 0;
+          for (let j = i - 1; j >= 0 && line[j] === '\\'; j -= 1) slashes += 1;
+          if (slashes % 2 === 0) {
+            return line.slice(0, i) + put(line.slice(i));
+          }
+        }
+      }
+      return line;
+    })
+    .join('\n');
+
+  const restore = (text) =>
+    String(text).replace(/\uE010(\d+)\uE011/g, (m, i) => stash[Number(i)] ?? m);
+
+  return { masked: s, restore };
+}
+
+function makeMissingImageBox(label, kind = 'Missing image') {
+  return `{\\setlength{\\fboxsep}{8pt}\\fbox{\\parbox{0.72\\linewidth}{\\centering\\footnotesize\\ttfamily [${kind}: ${escapeLatexText(label)}]}}}`;
+}
+
+function findMissingGraphicsInSource(source, assetIndex) {
+  const { masked } = protectLatexVerbatimAndComments(source);
+  const missing = [];
+  const seen = new Set();
+  const re = /\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/g;
+  let match;
+  while ((match = re.exec(masked)) !== null) {
+    const rawTarget = match[1].trim();
+    if (!rawTarget || rawTarget.includes('\\')) continue;
+    if (/^https?:\/\//i.test(rawTarget) && !/\/api\/cloud\/files\/[A-Za-z0-9_-]+\/raw/i.test(rawTarget)) {
+      continue;
+    }
+    const resolved = assetIndex.resolveImage(rawTarget);
+    if (!resolved) {
+      if (!seen.has(rawTarget)) {
+        seen.add(rawTarget);
+        missing.push(rawTarget);
+      }
+    } else if (resolved.isSvg) {
+      if (!seen.has(rawTarget)) {
+        seen.add(rawTarget);
+        missing.push(`${rawTarget} (SVG không được TeX hỗ trợ)`);
+      }
+    }
+  }
+  return missing;
+}
+
+async function preprocessLatexSource(content, ctx) {
+  const { userId, workdir, assetIndex, addWarning, materializedIds } = ctx;
+  const { masked, restore } = protectLatexVerbatimAndComments(content);
+
+  const materializeById = async (fileId) => {
+    if (materializedIds.has(fileId)) return materializedIds.get(fileId);
+    const row = db.prepare('SELECT * FROM cloud_files WHERE id = ? AND user_id = ?').get(fileId, userId);
+    if (!row) return null;
+    const destName = safeCloudLatexName(row.name, row.id);
+    const destPath = join(workdir, destName);
+    if (row.content != null) {
+      mkdirSync(dirname(destPath), { recursive: true });
+      await writeFile(destPath, row.content, 'utf8');
+      assetIndex.register(destName);
+      materializedIds.set(fileId, destName);
+      return destName;
+    }
+    const rootRow = cloudRootByKey(row.root_key);
+    if (!rootRow) return null;
+    const srcPath = cloudBinaryPath(rootRow, row.user_id, row.id);
+    if (!existsSync(srcPath)) return null;
+    const st = await stat(srcPath).catch(() => null);
+    if (!st || st.size > TEX_MAX_ASSET_BYTES) return null;
+    mkdirSync(dirname(destPath), { recursive: true });
+    await copyFile(srcPath, destPath).catch(() => undefined);
+    assetIndex.register(destName);
+    materializedIds.set(fileId, destName);
+    return destName;
+  };
+
+  // Resolve Cloud raw URLs inside \input, \include, \bibliography, \includegraphics
+  let s = masked;
+  const urlMatches = [];
+  const cmdUrlRe =
+    /\\(includegraphics\*?|input|include|bibliography)((?:\[[^\]]*\])?)\{([^}]*\/api\/cloud\/files\/([A-Za-z0-9_-]+)\/raw[^}]*)\}/g;
+  let m;
+  while ((m = cmdUrlRe.exec(s)) !== null) {
+    urlMatches.push({ full: m[0], cmd: m[1], opts: m[2] ?? '', fileId: m[4] });
+  }
+  for (const hit of urlMatches) {
+    const localName = await materializeById(hit.fileId);
+    if (localName) {
+      s = s.replace(hit.full, `\\${hit.cmd}${hit.opts}{${localName}}`);
+    }
+  }
+
+  // Rewrite or replace \includegraphics targets
+  s = s.replace(/\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/g, (full, rawTarget) => {
+    const target = String(rawTarget).trim();
+    if (!target || target.includes('\\')) return full;
+    if (/^https?:\/\//i.test(target)) {
+      addWarning(
+        `Ảnh từ URL ngoài "${target}" không được TeX tải trực tiếp — đã thay tạm bằng khung giữ chỗ.`,
+      );
+      return makeMissingImageBox(target, 'External image');
+    }
+    const resolved = assetIndex.resolveImage(target);
+    if (!resolved) {
+      addWarning(
+        `Thiếu ảnh "${target}" — đã thay tạm bằng khung giữ chỗ. Hãy upload ảnh vào thư mục dự án hoặc xóa/sửa lệnh \\includegraphics.`,
+      );
+      return makeMissingImageBox(target, 'Missing image');
+    }
+    if (resolved.isSvg) {
+      addWarning(
+        `Ảnh "${target}" ở định dạng SVG không được TeX hỗ trợ trực tiếp — đã thay tạm bằng khung giữ chỗ. Hãy dùng PNG/JPG/PDF.`,
+      );
+      return makeMissingImageBox(target, 'SVG not supported');
+    }
+    return full.replace(`{${rawTarget}}`, `{${resolved.rel}}`);
+  });
+
+  return restore(s);
+}
+
+function hasFontspecWithoutGuard(source) {
+  const { masked } = protectLatexVerbatimAndComments(source);
+  const usesFontspec =
+    /\\usepackage(?:\[[^\]]*\])?\{[^}]*\b(?:fontspec|xeCJK|polyglossia)\b[^}]*\}|\\(?:setmainfont|setsansfont|setmonofont)\b/.test(
+      masked,
+    );
+  if (!usesFontspec) return false;
+  const hasGuard = /\\if(?:PDFTeX|pdfTeX|xetex|XeTeX|luatex|LuaTeX)\b/.test(masked);
+  return !hasGuard;
+}
+
+function hasT5FontencWithoutFontspec(source) {
+  const { masked } = protectLatexVerbatimAndComments(source);
+  const hasT5 = /\\usepackage\[[^\]]*\bT5\b[^\]]*\]\{fontenc\}/.test(masked);
+  const hasFontspec = /\\usepackage(?:\[[^\]]*\])?\{[^}]*\bfontspec\b[^}]*\}/.test(masked);
+  return hasT5 && !hasFontspec;
+}
+
+function substituteUnavailableFonts(source) {
+  const SAFE_FONT_RE = /^(?:DejaVu|Liberation|Latin Modern|lmr|lmss|lmtt|FreeSerif|FreeSans|FreeMono)/i;
+  const replaced = new Set();
+  const { masked, restore } = protectLatexVerbatimAndComments(source);
+
+  const replaceFontArg = (src, cmdRegex, fallbackFont) =>
+    src.replace(cmdRegex, (full, prefix, opts, fontName) => {
+      const trimmed = String(fontName ?? '').trim();
+      if (!trimmed || trimmed.includes('\\') || SAFE_FONT_RE.test(trimmed)) return full;
+      replaced.add(`${trimmed} → ${fallbackFont}`);
+      return `${prefix}${opts ?? ''}{${fallbackFont}}`;
+    });
+
+  let s = masked;
+  s = replaceFontArg(s, /(\\setmainfont)(\s*(?:\[[^\]]*\])?\s*)\{([^}]+)\}/g, 'DejaVu Serif');
+  s = replaceFontArg(s, /(\\setsansfont)(\s*(?:\[[^\]]*\])?\s*)\{([^}]+)\}/g, 'DejaVu Sans');
+  s = replaceFontArg(s, /(\\setmonofont)(\s*(?:\[[^\]]*\])?\s*)\{([^}]+)\}/g, 'DejaVu Sans Mono');
+  s = replaceFontArg(s, /(\\fontspec)(\s*(?:\[[^\]]*\])?\s*)\{([^}]+)\}/g, 'DejaVu Sans');
+  s = replaceFontArg(
+    s,
+    /(\\newfontfamily\s*\\[A-Za-z@]+)(\s*(?:\[[^\]]*\])?\s*)\{([^}]+)\}/g,
+    'DejaVu Sans',
+  );
+
+  return { source: restore(s), replaced: Array.from(replaced) };
+}
+
+function convertPdflatexPreambleToXelatex(source) {
+  const { masked, restore } = protectLatexVerbatimAndComments(source);
+  let s = masked;
+  s = s.replace(/\\usepackage(?:\[[^\]]*\])?\{inputenc\}\s*\n?/g, '');
+  s = s.replace(/\\usepackage\[[^\]]*\bT5\b[^\]]*\]\{fontenc\}\s*\n?/g, '');
+  if (!/\\usepackage(?:\[[^\]]*\])?\{[^}]*\bfontspec\b[^}]*\}/.test(s)) {
+    const inject =
+      '\\usepackage{fontspec}\n\\setmainfont{DejaVu Serif}\n\\setsansfont{DejaVu Sans}\n\\setmonofont{DejaVu Sans Mono}\n';
+    if (/\\begin\{document\}/.test(s)) {
+      s = s.replace(/\\begin\{document\}/, `${inject}\\begin{document}`);
+    } else {
+      s = `${inject}${s}`;
+    }
+  }
+  return restore(s);
 }
 
 /** `main.tex`/`note.md` -> `main.pdf`/`note.pdf` (same folder, same base name). */
@@ -2785,76 +3208,227 @@ function sendPdfBuffer(res, pdf, filename) {
   res.end(pdf);
 }
 
-async function runCloudLatex(file, engine) {
+async function runCloudLatex(file, requestedEngine) {
   const workdir = await mkdtemp(join(tmpdir(), 'orz-latex-'));
+  const warnings = [];
+  const warnSet = new Set();
+  const addWarning = (msg) => {
+    if (!msg || warnSet.has(msg)) return;
+    warnSet.add(msg);
+    warnings.push(msg);
+  };
+
   try {
     const jobBase =
       basename(file.name).replace(/\.tex$/i, '').replace(/[^A-Za-z0-9_-]/g, '_') || 'main';
     const mainName = `${jobBase}.tex`;
-    const writeText = async (name, content) => {
-      await writeFile(join(workdir, name), content, 'utf8');
-    };
-    const writeBinary = async (row) => {
+    const mainPdfLower = `${jobBase}.pdf`.toLowerCase();
+    const assetIndex = buildLatexAssetIndex();
+    const materializedIds = new Map([[file.id, mainName]]);
+    const siblingTexFiles = [];
+
+    const writeAssetFile = async (row, relPath) => {
+      if (row.id === file.id) return;
+      const posixRel = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!posixRel) return;
+      // Never copy a stale output PDF or TeX auxiliary files into workdir.
+      if (posixRel.toLowerCase() === mainPdfLower) return;
+      const ext = extname(posixRel).toLowerCase();
+      if (TEX_AUX_EXTENSIONS.has(ext)) return;
+
+      const destPath = join(workdir, posixRel);
+      if (row.content != null) {
+        mkdirSync(dirname(destPath), { recursive: true });
+        await writeFile(destPath, row.content, 'utf8');
+        assetIndex.register(posixRel);
+        materializedIds.set(row.id, posixRel);
+        if (ext === '.tex') siblingTexFiles.push({ path: destPath, content: row.content });
+        return;
+      }
+
       const rootRow = cloudRootByKey(row.root_key);
       if (!rootRow) return;
       const source = cloudBinaryPath(rootRow, row.user_id, row.id);
       if (!existsSync(source)) return;
-      await copyFile(source, join(workdir, safeCloudLatexName(row.name, row.id))).catch(() => undefined);
+      const st = await stat(source).catch(() => null);
+      if (!st || st.size > TEX_MAX_ASSET_BYTES) {
+        if (st && st.size > TEX_MAX_ASSET_BYTES) {
+          addWarning(`Bỏ qua file tài nguyên quá lớn (>25 MB): "${row.name}".`);
+        }
+        return;
+      }
+      mkdirSync(dirname(destPath), { recursive: true });
+      await copyFile(source, destPath).catch(() => undefined);
+      assetIndex.register(posixRel);
+      materializedIds.set(row.id, posixRel);
     };
 
-    const rows = file.folder_id
-      ? db
-          .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND folder_id = ? ORDER BY name ASC')
-          .all(file.user_id, file.folder_id)
-      : [file];
-    for (const row of rows) {
-      if (row.id === file.id) continue;
-      const destinationName = safeCloudLatexName(row.name, row.id);
-      if (row.content != null) await writeText(destinationName, row.content);
-      else await writeBinary(row);
+    if (file.folder_id) {
+      const folderRelMap = buildFolderRelPathMap(file.user_id, file.folder_id);
+      const rows = db
+        .prepare('SELECT * FROM cloud_files WHERE user_id = ? ORDER BY name ASC')
+        .all(file.user_id)
+        .filter((r) => r.folder_id && folderRelMap.has(r.folder_id));
+      for (const row of rows) {
+        const folderRel = folderRelMap.get(row.folder_id) || '';
+        const safeName = safeCloudLatexName(row.name, row.id);
+        const relPath = folderRel ? `${folderRel}/${safeName}` : safeName;
+        await writeAssetFile(row, relPath);
+      }
+    } else {
+      const rows = db
+        .prepare(
+          'SELECT * FROM cloud_files WHERE user_id = ? AND root_key = ? AND folder_id IS NULL ORDER BY name ASC',
+        )
+        .all(file.user_id, file.root_key);
+      for (const row of rows) {
+        await writeAssetFile(row, safeCloudLatexName(row.name, row.id));
+      }
     }
-    await writeText(mainName, file.content ?? '');
+
+    const preprocessCtx = {
+      userId: file.user_id,
+      workdir,
+      assetIndex,
+      addWarning,
+      materializedIds,
+    };
+
+    // Preprocess sibling .tex files too (only temp copies in workdir).
+    for (const sib of siblingTexFiles) {
+      const processedSib = await preprocessLatexSource(sib.content, preprocessCtx);
+      if (processedSib !== sib.content) {
+        await writeFile(sib.path, processedSib, 'utf8');
+      }
+    }
+
+    let mainSource = await preprocessLatexSource(file.content ?? '', preprocessCtx);
+    const mainPath = join(workdir, mainName);
+    await writeFile(mainPath, mainSource, 'utf8');
 
     const args = [`-interaction=nonstopmode`, `-halt-on-error`, `-output-directory=${workdir}`, mainName];
-    let result = await runCloudProcess(engine, args, workdir);
-    // Second pass so \ref / table-of-contents style aux data settles.
-    if (result.code === 0) {
-      const second = await runCloudProcess(engine, args, workdir);
-      result = {
-        ...second,
-        stdout: `${result.stdout}\n${second.stdout}`,
-        stderr: `${result.stderr}\n${second.stderr}`,
-      };
+    let actualEngine = requestedEngine;
+
+    // Pre-check: if pdflatex was requested on an unguarded fontspec/XeTeX document, switch early.
+    if (actualEngine === 'pdflatex' && hasFontspecWithoutGuard(mainSource)) {
+      actualEngine = 'xelatex';
+      addWarning('Tài liệu sử dụng fontspec/XeTeX nên hệ thống tự chuyển sang xelatex.');
+    }
+
+    const readLogAndCombined = (procRes) => {
+      const logPath = join(workdir, `${jobBase}.log`);
+      let logText = '';
+      if (existsSync(logPath)) {
+        try {
+          logText = readFileSync(logPath, 'utf8');
+        } catch {
+          logText = '';
+        }
+      }
+      const parts = [];
+      if (logText.trim()) parts.push(logText);
+      else if (procRes.stdout?.trim()) parts.push(procRes.stdout);
+      if (procRes.stderr?.trim()) parts.push(procRes.stderr);
+      return parts.join('\n');
+    };
+
+    let result = await runCloudProcess(actualEngine, args, workdir);
+    let combined = readLogAndCombined(result);
+
+    // Recovery 1: missing system font under xelatex -> substitute with DejaVu family.
+    if (
+      result.code !== 0 &&
+      !result.timedOut &&
+      actualEngine === 'xelatex' &&
+      /cannot be found|Package fontspec Error|Font .* not loadable/i.test(combined)
+    ) {
+      const sub = substituteUnavailableFonts(mainSource);
+      if (sub.replaced.length > 0) {
+        mainSource = sub.source;
+        await writeFile(mainPath, mainSource, 'utf8');
+        addWarning(
+          `Một số font chưa được cài trên máy chủ nên đã tự thay thế: ${sub.replaced.join(', ')}.`,
+        );
+        result = await runCloudProcess('xelatex', args, workdir);
+        combined = readLogAndCombined(result);
+      }
+    }
+
+    // Recovery 2: pdflatex failed on Unicode / fontspec -> switch to xelatex with DejaVu fonts.
+    if (
+      result.code !== 0 &&
+      !result.timedOut &&
+      actualEngine === 'pdflatex' &&
+      /cannot-use-pdftex|Fatal fontspec error|Unicode character|Package fontspec Error/i.test(combined)
+    ) {
+      actualEngine = 'xelatex';
+      mainSource = convertPdflatexPreambleToXelatex(mainSource);
+      await writeFile(mainPath, mainSource, 'utf8');
+      addWarning('pdfLaTeX gặp lỗi Unicode/fontspec — hệ thống tự chuyển sang xelatex (font DejaVu).');
+      result = await runCloudProcess('xelatex', args, workdir);
+      combined = readLogAndCombined(result);
+    }
+
+    // Recovery 3: xelatex failed on legacy T5 fontenc without fontspec -> switch to pdflatex.
+    if (
+      result.code !== 0 &&
+      !result.timedOut &&
+      actualEngine === 'xelatex' &&
+      hasT5FontencWithoutFontspec(mainSource)
+    ) {
+      actualEngine = 'pdflatex';
+      addWarning('Tài liệu dùng bảng mã T5/pdflatex — hệ thống tự chuyển sang pdflatex.');
+      result = await runCloudProcess('pdflatex', args, workdir);
+      combined = readLogAndCombined(result);
+    }
+
+    // Run bibtex (best-effort) + follow-up passes so \ref, \cite, TOC settle cleanly.
+    if (result.code === 0 && !result.timedOut) {
+      const auxPath = join(workdir, `${jobBase}.aux`);
+      const needsBibtex =
+        existsSync(auxPath) && /\\bibdata\{/.test(readFileSync(auxPath, 'utf8'));
+      if (needsBibtex) {
+        await runCloudProcess('bibtex', [jobBase], workdir);
+        const pass2 = await runCloudProcess(actualEngine, args, workdir);
+        if (pass2.code === 0 && !pass2.timedOut) {
+          result = await runCloudProcess(actualEngine, args, workdir);
+        } else {
+          result = pass2;
+        }
+      } else {
+        result = await runCloudProcess(actualEngine, args, workdir);
+      }
+      combined = readLogAndCombined(result);
     }
 
     const pdfPath = join(workdir, `${jobBase}.pdf`);
     if (result.code === 0 && existsSync(pdfPath)) {
       const pdf = await readFile(pdfPath);
-      return { ok: true, engine, pdf };
+      return {
+        ok: true,
+        engine: requestedEngine,
+        actualEngine,
+        pdf,
+        warnings,
+      };
     }
 
-    let log = '';
-    const logPath = join(workdir, `${jobBase}.log`);
-    if (existsSync(logPath)) {
-      try {
-        log = readFileSync(logPath, 'utf8');
-      } catch {
-        log = '';
-      }
-    }
-    const combined = [log, result.stdout, result.stderr].filter(Boolean).join('\n');
     const trimmed =
       combined.length > CLOUD_LATEX_LOG_MAX_CHARS
         ? combined.slice(-CLOUD_LATEX_LOG_MAX_CHARS)
         : combined;
+    const errors = extractLatexDiagnostics(combined);
     return {
       ok: false,
-      engine,
+      engine: requestedEngine,
+      actualEngine,
       error: result.timedOut
         ? 'Compilation timed out after 60 seconds.'
         : result.code === 0
           ? 'Tài liệu không tạo ra trang PDF nào (nội dung đang trống). Thêm nội dung giữa \\begin{document} và \\end{document} rồi compile lại.'
           : 'LaTeX compilation failed.',
+      errors,
+      warnings,
       log: trimmed || 'No compiler log was produced.',
     };
   } finally {
@@ -3322,16 +3896,24 @@ async function handleCloud(req, res, pathname, method, url) {
       }
       enforceRateLimit(
         `cloud-latex-compile:${user.id}`,
-        12,
+        30,
         5 * 60 * 1000,
         'Too many compilations in a short time. Please wait a few minutes.',
       );
       const result = await runCloudLatex(file, engine);
       if (!result.ok) {
-        sendJson(res, 200, { ok: false, engine, error: result.error, log: result.log });
+        sendJson(res, 200, {
+          ok: false,
+          engine,
+          actualEngine: result.actualEngine,
+          error: result.error,
+          errors: result.errors,
+          warnings: result.warnings,
+          log: result.log,
+        });
         return true;
       }
-      // Cache the freshly built PDF beside the binary store keyed by engine;
+      // Cache the freshly built PDF beside the binary store keyed by requested engine;
       // the pdf endpoint re-compiles lazily if this copy is absent or stale.
       const rootRow = cloudRootByKey(file.root_key);
       if (rootRow) {
@@ -3351,7 +3933,13 @@ async function handleCloud(req, res, pathname, method, url) {
       } catch {
         pdfFile = null;
       }
-      sendJson(res, 200, { ok: true, engine, pdfFile });
+      sendJson(res, 200, {
+        ok: true,
+        engine,
+        actualEngine: result.actualEngine,
+        warnings: result.warnings,
+        pdfFile,
+      });
       return true;
     }
 
@@ -3551,8 +4139,76 @@ async function handleCloud(req, res, pathname, method, url) {
   return false;
 }
 
+const GAME_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function listHiddenGameIds() {
+  return db
+    .prepare('SELECT game_id FROM hidden_games ORDER BY game_id ASC')
+    .all()
+    .map((r) => r.game_id);
+}
+
+async function handleGamesConfig(req, res, pathname, method) {
+  if (pathname === '/api/games/hidden') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    sendJson(res, 200, { hiddenGameIds: listHiddenGameIds() });
+    return true;
+  }
+  return false;
+}
+
 async function handleAdmin(req, res, pathname, method, url) {
   if (!pathname.startsWith('/api/admin/')) return false;
+
+  if (pathname === '/api/admin/games/hidden') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    requireAdmin(req);
+    const rows = db
+      .prepare('SELECT game_id, hidden_by, hidden_at FROM hidden_games ORDER BY game_id ASC')
+      .all();
+    sendJson(res, 200, {
+      hiddenGameIds: rows.map((r) => r.game_id),
+      rows: rows.map((r) => ({
+        gameId: r.game_id,
+        hiddenBy: r.hidden_by ?? null,
+        hiddenAt: r.hidden_at ? normalizeTimestamp(r.hidden_at) : null,
+      })),
+    });
+    return true;
+  }
+
+  const gameVisAction = pathname.match(/^\/api\/admin\/games\/([^/]+)\/visibility$/);
+  if (gameVisAction) {
+    if (method !== 'PUT') throw httpError(405, 'Method not allowed.');
+    const admin = requireAdmin(req);
+    const gameId = decodeURIComponent(gameVisAction[1]).trim().toLowerCase();
+    if (!gameId || gameId.length > 64 || !GAME_SLUG_RE.test(gameId)) {
+      throw httpError(400, 'Invalid game id.');
+    }
+    const body = await readJson(req);
+    const hidden = Boolean(body.hidden);
+    if (hidden) {
+      db.prepare(
+        `INSERT OR REPLACE INTO hidden_games (game_id, hidden_by, hidden_at)
+         VALUES (?, ?, ?)`,
+      ).run(gameId, admin.username, nowIso());
+    } else {
+      db.prepare('DELETE FROM hidden_games WHERE game_id = ?').run(gameId);
+    }
+    logAccess({
+      user: admin,
+      eventType: hidden ? 'admin_hide_game' : 'admin_show_game',
+      req,
+      metadata: { gameId, hidden },
+    });
+    sendJson(res, 200, {
+      ok: true,
+      gameId,
+      hidden,
+      hiddenGameIds: listHiddenGameIds(),
+    });
+    return true;
+  }
 
   if (pathname === '/api/admin/users') {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
@@ -5042,6 +5698,37 @@ async function handleAi(req, res, pathname, method) {
           // Ignore mirror failure; primary Cloud file is already saved.
         }
 
+        // Check for missing \includegraphics assets when saving .tex so the AI notices immediately.
+        const texWarnings = [];
+        if (kind === 'tex') {
+          const idx = buildLatexAssetIndex();
+          if (folderId) {
+            const folderRelMap = buildFolderRelPathMap(user.id, folderId);
+            const siblings = db
+              .prepare('SELECT name, folder_id FROM cloud_files WHERE user_id = ?')
+              .all(user.id)
+              .filter((r) => r.folder_id && folderRelMap.has(r.folder_id));
+            for (const sib of siblings) {
+              const relDir = folderRelMap.get(sib.folder_id) || '';
+              const safeSib = safeCloudLatexName(sib.name, 'asset');
+              idx.register(relDir ? `${relDir}/${safeSib}` : safeSib);
+            }
+          } else {
+            const siblings = db
+              .prepare('SELECT name FROM cloud_files WHERE user_id = ? AND root_key = ? AND folder_id IS NULL')
+              .all(user.id, rootRow.key);
+            for (const sib of siblings) {
+              idx.register(safeCloudLatexName(sib.name, 'asset'));
+            }
+          }
+          const missing = findMissingGraphicsInSource(content, idx);
+          if (missing.length > 0) {
+            texWarnings.push(
+              `Thiếu ảnh được tham chiếu trong \\includegraphics: ${missing.join(', ')}. Hãy thay bằng sơ đồ TikZ hoặc xóa lệnh \\includegraphics.`,
+            );
+          }
+        }
+
         const openUrl =
           kind === 'tex'
             ? folderId
@@ -5061,6 +5748,125 @@ async function handleAi(req, res, pathname, method) {
             folderId,
             url: openUrl,
             sizeBytes: nextBytes,
+            ...(texWarnings.length > 0 ? { warnings: texWarnings } : {}),
+          },
+          usedGb: cloudUsedGb(user.id),
+        });
+        return true;
+      }
+
+      if (tool === 'compile_latex') {
+        const engine = args.engine === 'pdflatex' ? 'pdflatex' : 'xelatex';
+        let fileRow = null;
+        if (typeof args.fileId === 'string' && CLOUD_ID_RE.test(args.fileId.trim())) {
+          const found = db.prepare('SELECT * FROM cloud_files WHERE id = ? AND user_id = ?').get(args.fileId.trim(), user.id);
+          if (found && found.kind === 'tex') fileRow = found;
+        }
+        if (!fileRow && typeof args.name === 'string' && args.name.trim()) {
+          const safeName = sanitizeCloudName(args.name.trim(), 'main.tex');
+          if (typeof args.folder === 'string' && args.folder.trim()) {
+            const rootRow = defaultCloudRootRow();
+            if (rootRow) {
+              const parts = args.folder
+                .replace(/\\/g, '/')
+                .split('/')
+                .map((p) => p.trim())
+                .filter((p) => p && p !== '.' && p !== '..')
+                .slice(0, 6);
+              let fid = null;
+              let matchedAll = true;
+              for (const part of parts) {
+                const sf = sanitizeCloudName(part, 'folder');
+                const f = db
+                  .prepare(
+                    `SELECT id FROM cloud_folders
+                     WHERE user_id = ? AND root_key = ?
+                       AND ${fid ? 'parent_id = ?' : 'parent_id IS NULL'}
+                       AND lower(name) = lower(?)`,
+                  )
+                  .get(...(fid ? [user.id, rootRow.key, fid, sf] : [user.id, rootRow.key, sf]));
+                if (!f) {
+                  matchedAll = false;
+                  break;
+                }
+                fid = f.id;
+              }
+              if (matchedAll) {
+                fileRow = db
+                  .prepare(
+                    `SELECT * FROM cloud_files
+                     WHERE user_id = ? AND root_key = ?
+                       AND ${fid ? 'folder_id = ?' : 'folder_id IS NULL'}
+                       AND lower(name) = lower(?) AND kind = 'tex'`,
+                  )
+                  .get(...(fid ? [user.id, rootRow.key, fid, safeName] : [user.id, rootRow.key, safeName]));
+              }
+            }
+          }
+          if (!fileRow) {
+            fileRow = db
+              .prepare(
+                "SELECT * FROM cloud_files WHERE user_id = ? AND lower(name) = lower(?) AND kind = 'tex' ORDER BY updated_at DESC LIMIT 1",
+              )
+              .get(user.id, safeName);
+          }
+        }
+        if (!fileRow) {
+          throw httpError(404, 'Không tìm thấy file .tex để biên dịch.');
+        }
+        const texFile = await ensureTextFileContent(fileRow);
+        if (!texFile || texFile.kind !== 'tex' || texFile.content == null) {
+          throw httpError(400, 'File được chọn không phải là tài liệu .tex.');
+        }
+
+        const result = await runCloudLatex(texFile, engine);
+        const openUrl = texFile.folder_id
+          ? `/latex/${texFile.folder_id}?file=${texFile.id}`
+          : `/latex?file=${texFile.id}`;
+
+        if (!result.ok) {
+          sendJson(res, 200, {
+            ok: false,
+            tool,
+            error: result.error,
+            result: {
+              ok: false,
+              engine,
+              actualEngine: result.actualEngine,
+              warnings: result.warnings,
+              errors: result.errors,
+              url: openUrl,
+              logSnippet: String(result.log ?? '').slice(-2500),
+            },
+          });
+          return true;
+        }
+
+        const rootRow = cloudRootByKey(texFile.root_key);
+        if (rootRow) {
+          const dir = join(rootRow.path, texFile.user_id);
+          mkdirSync(dir, { recursive: true });
+          await writeFile(cloudLatexCachePath(rootRow, texFile.user_id, texFile.id, engine), result.pdf, {
+            mode: 0o600,
+          }).catch(() => undefined);
+        }
+        let pdfFile = null;
+        try {
+          pdfFile = await storePdfBesideSource(texFile, result.pdf);
+        } catch {
+          pdfFile = null;
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          tool,
+          result: {
+            ok: true,
+            engine,
+            actualEngine: result.actualEngine,
+            warnings: result.warnings,
+            pdfFile: pdfFile ? { id: pdfFile.id, name: pdfFile.name } : null,
+            url: openUrl,
           },
           usedGb: cloudUsedGb(user.id),
         });
@@ -5295,6 +6101,7 @@ const server = createServer(async (req, res) => {
       (await handleAi(req, res, pathname, method)) ||
       (await handleChat(req, res, pathname, method, url)) ||
       (await handleMultiplayer(req, res, pathname, method, url)) ||
+      (await handleGamesConfig(req, res, pathname, method)) ||
       (await handleAdmin(req, res, pathname, method, url)) ||
       (await handlePresence(req, res, pathname, method)) ||
       (await handleVoice(req, res, pathname, method)) ||

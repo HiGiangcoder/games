@@ -1,5 +1,6 @@
 import { backendFetch } from '@/lib/backend';
 import { getCurrentUserId } from '@/lib/auth';
+import { setHiddenGameIdsLocal } from '@/lib/gameVisibility';
 
 export interface AdminUserRow {
   id: string;
@@ -94,6 +95,41 @@ export async function fetchAdminReports(): Promise<AdminReportRow[]> {
 export async function fetchAdminDataRequests(): Promise<AdminDataRequestRow[]> {
   const data = await backendFetch<{ requests: AdminDataRequestRow[] }>('/api/admin/data-requests');
   return data.requests ?? [];
+}
+
+export interface AdminHiddenGameRow {
+  gameId: string;
+  hiddenBy: string | null;
+  hiddenAt: string | null;
+}
+
+export async function fetchAdminHiddenGames(): Promise<{
+  hiddenGameIds: string[];
+  rows: AdminHiddenGameRow[];
+}> {
+  const data = await backendFetch<{
+    hiddenGameIds?: string[];
+    rows?: AdminHiddenGameRow[];
+  }>('/api/admin/games/hidden');
+  const hiddenGameIds = Array.isArray(data.hiddenGameIds) ? data.hiddenGameIds : [];
+  setHiddenGameIdsLocal(hiddenGameIds);
+  return {
+    hiddenGameIds,
+    rows: Array.isArray(data.rows) ? data.rows : [],
+  };
+}
+
+export async function setAdminGameHidden(gameId: string, hidden: boolean): Promise<string[]> {
+  const data = await backendFetch<{ hiddenGameIds?: string[] }>(
+    `/api/admin/games/${encodeURIComponent(gameId)}/visibility`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ hidden }),
+    },
+  );
+  const next = Array.isArray(data.hiddenGameIds) ? data.hiddenGameIds : [];
+  setHiddenGameIdsLocal(next);
+  return next;
 }
 
 export async function fetchAdminLogs(): Promise<AdminLogRow[]> {

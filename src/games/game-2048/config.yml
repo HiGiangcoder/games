@@ -1,0 +1,22 @@
+title: "2048"
+tagline: "Slide, merge matching tiles, and chase the elusive 2048."
+description: "The timeless sliding number puzzle rebuilt for the starlit arcade. Play Classic 4×4 or Expanded 5×5, chain smooth merges with up to 5 undos, and push past 2048 in Endless mode with swipe or keyboard controls."
+category: puzzle
+window:
+  width: 900
+  height: 640
+engine: "React + TypeScript"
+supportsTouch: true
+icon: "🔢"
+accentColor: "#f59e0b"
+tags: [2048, puzzle, classic, numbers, high-score]
+music: [cozy-puzzle-title, cozy-puzzle-in-game-2, cozy-puzzle-in-game-3]
+controls:
+  - keys: "← ↑ ↓ → / WASD"
+    action: "Slide tiles"
+  - keys: "Z"
+    action: "Undo last move"
+  - keys: "R"
+    action: "New game"
+  - keys: "Swipe"
+    action: "Slide on touch screens"

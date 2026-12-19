@@ -1,0 +1,22 @@
+title: "Neon Breakout"
+tagline: "Smash luminous brick walls with combos, multiballs, and fireballs."
+description: "A high-energy arcade brick breaker featuring 6 handcrafted neon layouts that loop into endless higher-speed tiers. Chain paddle-angle bounces, catch Wide, Multiball, Fireball, Slow, and Extra-Life capsules, and climb the high-score board."
+category: arcade
+window:
+  width: 1000
+  height: 640
+engine: "React + TypeScript"
+supportsTouch: true
+icon: "🏓"
+accentColor: "#38bdf8"
+tags: [breakout, arkanoid, arcade, classic, canvas, high-score]
+music: [classic-arcade, chiploop, keep-your-dream-alive]
+controls:
+  - keys: "Mouse / Touch"
+    action: "Move paddle & tap to launch"
+  - keys: "← → / A D"
+    action: "Move paddle"
+  - keys: "Space"
+    action: "Launch ball / Pause"
+  - keys: "R"
+    action: "Restart game"

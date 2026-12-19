@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getProfile, subscribeProfile, type AuthProfile } from '@/lib/auth';
 import { formatChatPreview } from '@/lib/chat';
+import { CATEGORY_LABELS, getAllGames } from '@/games/registry';
 import {
   createAdminCloudRoot,
   deleteAdminCloudRoot,
@@ -9,6 +10,7 @@ import {
   deleteAdminProfile,
   fetchAdminCloudRoots,
   fetchAdminDataRequests,
+  fetchAdminHiddenGames,
   fetchAdminLogs,
   fetchAdminMessages,
   fetchAdminReports,
@@ -17,6 +19,7 @@ import {
   handleAdminDataRequest,
   resolveAdminReport,
   saveAdminSearchAiConfig,
+  setAdminGameHidden,
   setAdminUserCfAiEnabled,
   setAdminUserDisabled,
   setAdminUserRole,
@@ -25,6 +28,7 @@ import {
   updateAdminCloudRoot,
   type AdminCloudRoot,
   type AdminDataRequestRow,
+  type AdminHiddenGameRow,
   type AdminLogRow,
   type AdminMessageRow,
   type AdminReportRow,
@@ -39,12 +43,13 @@ function formatDate(value: string | null): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-type AdminTab = 'users' | 'ai' | 'moderation' | 'storage' | 'logs';
+type AdminTab = 'users' | 'games' | 'ai' | 'moderation' | 'storage' | 'logs';
 
 function readInitialAdminTab(): AdminTab {
   const hash = window.location.hash.replace(/^#/, '');
   if (
     hash === 'users' ||
+    hash === 'games' ||
     hash === 'ai' ||
     hash === 'moderation' ||
     hash === 'storage' ||
@@ -68,6 +73,9 @@ export function AdminPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [quotaDrafts, setQuotaDrafts] = useState<Record<string, string>>({});
   const [cloudRoots, setCloudRoots] = useState<AdminCloudRoot[]>([]);
+  const [hiddenGameRows, setHiddenGameRows] = useState<AdminHiddenGameRow[]>([]);
+  const [gameQuery, setGameQuery] = useState('');
+  const [gameFilter, setGameFilter] = useState<'all' | 'visible' | 'hidden'>('all');
   const [rootDraft, setRootDraft] = useState({ key: '', label: '', path: '' });
   const [searchStatus, setSearchStatus] = useState<AdminSearchAiStatus | null>(null);
   const [searchApiKeyDraft, setSearchApiKeyDraft] = useState('');
@@ -101,6 +109,9 @@ export function AdminPage() {
         .catch(() => undefined);
       fetchAdminSearchAiStatus()
         .then(setSearchStatus)
+        .catch(() => undefined);
+      fetchAdminHiddenGames()
+        .then((res) => setHiddenGameRows(res.rows))
         .catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load admin data.');
@@ -162,6 +173,23 @@ export function AdminPage() {
   const moderationAlertCount = openReportsCount + pendingRequestsCount;
   const cfSharedCount = users.filter((u) => u.role === 'admin' || u.cfAiEnabled).length;
   const searchSharedCount = users.filter((u) => u.role === 'admin' || u.searchAiEnabled).length;
+  const allGames = getAllGames();
+  const hiddenByGameId = new Map(hiddenGameRows.map((row) => [row.gameId, row]));
+  const hiddenGamesCount = allGames.filter((g) => hiddenByGameId.has(g.id)).length;
+  const visibleGamesCount = allGames.length - hiddenGamesCount;
+  const normalizedGameQuery = gameQuery.trim().toLowerCase();
+  const filteredGamesList = allGames.filter((g) => {
+    const isHidden = hiddenByGameId.has(g.id);
+    if (gameFilter === 'visible' && isHidden) return false;
+    if (gameFilter === 'hidden' && !isHidden) return false;
+    if (!normalizedGameQuery) return true;
+    return (
+      g.title.toLowerCase().includes(normalizedGameQuery) ||
+      g.id.toLowerCase().includes(normalizedGameQuery) ||
+      g.category.toLowerCase().includes(normalizedGameQuery) ||
+      g.tagline.toLowerCase().includes(normalizedGameQuery)
+    );
+  });
 
   const selectTab = (tab: AdminTab) => {
     setActiveTab(tab);
@@ -200,6 +228,19 @@ export function AdminPage() {
           <span aria-hidden="true">👥</span>
           <span>Tài khoản &amp; Quyền</span>
           <span className="admin-taskbar-pill">{users.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'games'}
+          className={`admin-taskbar-tab ${activeTab === 'games' ? 'is-active' : ''}`}
+          onClick={() => selectTab('games')}
+        >
+          <span aria-hidden="true">🎮</span>
+          <span>Quản lý Game</span>
+          <span className={`admin-taskbar-pill ${hiddenGamesCount > 0 ? 'is-alert' : ''}`}>
+            {hiddenGamesCount > 0 ? `${hiddenGamesCount} ẩn` : allGames.length}
+          </span>
         </button>
         <button
           type="button"
@@ -262,6 +303,154 @@ export function AdminPage() {
         <p className="admin-alert" role="status">
           {notice}
         </p>
+      )}
+
+      {activeTab === 'games' && (
+        <section className="admin-card">
+          <div className="admin-card-head">
+            <div>
+              <h2>Quản lý hiển thị Game</h2>
+              <p className="admin-muted" style={{ margin: '4px 0 0', fontSize: '0.84rem' }}>
+                Tổng <strong>{allGames.length}</strong> game · Đang hiển thị{' '}
+                <strong>{visibleGamesCount}</strong> · Đang ẩn <strong>{hiddenGamesCount}</strong>.
+                Game bị ẩn sẽ biến mất khỏi trang chủ và carousel; chỉ tài khoản Admin vẫn mở xem
+                trước được.
+              </p>
+            </div>
+            <div className="admin-search">
+              <input
+                type="search"
+                value={gameQuery}
+                onChange={(e) => setGameQuery(e.target.value)}
+                placeholder="Tìm theo tên, id hoặc thể loại..."
+                aria-label="Tìm kiếm game"
+              />
+            </div>
+          </div>
+
+          <div className="admin-game-filter-pills" role="group" aria-label="Lọc trạng thái game">
+            <button
+              type="button"
+              className={`pill-btn ${gameFilter === 'all' ? 'active' : ''}`}
+              onClick={() => setGameFilter('all')}
+            >
+              Tất cả ({allGames.length})
+            </button>
+            <button
+              type="button"
+              className={`pill-btn ${gameFilter === 'visible' ? 'active' : ''}`}
+              onClick={() => setGameFilter('visible')}
+            >
+              Đang hiển thị ({visibleGamesCount})
+            </button>
+            <button
+              type="button"
+              className={`pill-btn ${gameFilter === 'hidden' ? 'active' : ''}`}
+              onClick={() => setGameFilter('hidden')}
+            >
+              Đang ẩn ({hiddenGamesCount})
+            </button>
+          </div>
+
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Game</th>
+                  <th>Thể loại</th>
+                  <th>Trạng thái</th>
+                  <th>Hành động</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredGamesList.map((game) => {
+                  const hiddenMeta = hiddenByGameId.get(game.id);
+                  const isHidden = Boolean(hiddenMeta);
+                  const rowBusy = busyId === `game:${game.id}`;
+                  return (
+                    <tr key={game.id} className={isHidden ? 'admin-game-row-hidden' : ''}>
+                      <td>
+                        <div className="admin-game-cell">
+                          <span
+                            className="admin-game-icon"
+                            style={{
+                              borderColor: `${game.accentColor}66`,
+                              background: `${game.accentColor}1f`,
+                            }}
+                            aria-hidden="true"
+                          >
+                            {game.icon}
+                          </span>
+                          <div>
+                            <strong>{game.title}</strong>{' '}
+                            <code className="admin-muted" style={{ fontSize: '0.74rem' }}>
+                              {game.id}
+                            </code>
+                            <div className="admin-muted" style={{ fontSize: '0.78rem' }}>
+                              {game.tagline}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td>{CATEGORY_LABELS[game.category]}</td>
+                      <td>
+                        {isHidden ? (
+                          <div>
+                            <span className="admin-badge admin-badge-disabled" style={{ marginLeft: 0 }}>
+                              Đang ẩn
+                            </span>
+                            {(hiddenMeta?.hiddenBy || hiddenMeta?.hiddenAt) && (
+                              <div className="admin-muted" style={{ fontSize: '0.72rem', marginTop: 4 }}>
+                                {hiddenMeta.hiddenBy ? `@${hiddenMeta.hiddenBy}` : 'admin'} ·{' '}
+                                {formatDate(hiddenMeta.hiddenAt ?? null)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="admin-badge" style={{ marginLeft: 0 }}>
+                            Đang hiển thị
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="admin-actions">
+                          <button
+                            type="button"
+                            className={isHidden ? 'btn btn-primary' : 'btn btn-danger'}
+                            disabled={rowBusy || busyId !== null}
+                            onClick={() =>
+                              void runAction(
+                                `game:${game.id}`,
+                                async () => {
+                                  await setAdminGameHidden(game.id, !isHidden);
+                                },
+                                isHidden
+                                  ? `Đã hiển thị lại "${game.title}".`
+                                  : `Đã ẩn "${game.title}" khỏi sảnh game.`,
+                              )
+                            }
+                          >
+                            {rowBusy ? 'Đang lưu…' : isHidden ? 'Hiện lại' : 'Ẩn game'}
+                          </button>
+                          <Link to={`/play/${game.id}`} className="btn">
+                            Mở ↗
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredGamesList.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="admin-muted" style={{ textAlign: 'center', padding: 18 }}>
+                      Không có game nào khớp bộ lọc.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
       )}
 
       {activeTab === 'ai' && (
