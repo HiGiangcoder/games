@@ -1,15 +1,25 @@
 FROM node:22-alpine
 
-# LaTeX compilation for the Cloud workspace (pdflatex + xelatex).
+# LaTeX compilation for the Cloud workspace (pdflatex + xelatex + Beamer).
 # Alpine ships TeX Live as "collections" (no hyphen in the names), so the
 # packages are texlive-latexrecommended / texlive-xetex (NOT
-# texlive-latex-recommended). fontconfig + DejaVu give xelatex/fontspec a
-# Vietnamese-capable system font.
+# texlive-latex-recommended). Beamer requires pgfmath.sty (texmf-dist-pictures);
+# Vietnamese T5/babel requires texmf-dist-langother; fontconfig + DejaVu give
+# xelatex/fontspec a Vietnamese-capable system font. python3 + py3-pip power
+# the sandboxed AI Agent venv runtime.
 RUN apk add --no-cache \
       texlive-latexrecommended \
       texlive-xetex \
+      texmf-dist-pictures \
+      texmf-dist-langother \
+      texmf-dist-fontsrecommended \
+      texmf-dist-latexextra \
+      texmf-dist-mathscience \
       fontconfig \
       font-dejavu \
+      font-liberation \
+      python3 \
+      py3-pip \
   && rm -rf /var/cache/apk/*
 
 WORKDIR /app

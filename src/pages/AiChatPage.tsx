@@ -7,8 +7,10 @@ import {
   useState,
   type KeyboardEvent,
 } from 'react';
+import { Link } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import { getProfile, subscribeProfile } from '@/lib/auth';
+import { backendUrl } from '@/lib/backend';
 import { createCloudFile, getCloudRoots } from '@/lib/cloudFiles';
 import { renderMarkdownWithMath } from '@/lib/markdownMath';
 import {
@@ -45,6 +47,7 @@ import {
   type AiMessage,
   type AiProviderId,
   type AiProviderSettings,
+  type AiResponseDepth,
   type AiSkill,
   type AiThread,
   type CloudflareAiStatus,
@@ -97,6 +100,13 @@ function AgentStepsTrace({
                 <pre className="ai-agent-step-code">{argsText}</pre>
               )}
               {step.output && <pre className="ai-agent-step-output">{step.output}</pre>}
+              {step.linkUrl && (
+                <div className="ai-agent-step-link-row">
+                  <Link to={step.linkUrl} className="btn btn-primary ai-sm-btn ai-agent-open-link">
+                    {step.linkLabel || 'Mở file trong Workspace ↗'}
+                  </Link>
+                </div>
+              )}
             </li>
           );
         })}
@@ -348,8 +358,8 @@ export default function AiChatPage() {
   );
 
   const compiledPromptPreview = useMemo(
-    () => compileCloneSystemPrompt(activeClone, skills),
-    [activeClone, skills],
+    () => compileCloneSystemPrompt(activeClone, skills, '', settings.responseDepth),
+    [activeClone, skills, settings.responseDepth],
   );
 
   const openSettings = (tab: SettingsTab) => {
@@ -528,7 +538,12 @@ export default function AiChatPage() {
       abortRef.current = controller;
 
       try {
-        const systemPrompt = compileCloneSystemPrompt(activeClone, skills, latestUserText);
+        const systemPrompt = compileCloneSystemPrompt(
+          activeClone,
+          skills,
+          latestUserText,
+          settings.responseDepth,
+        );
         const apiMessages = historyForApi
           .filter((m) => !m.error)
           .map((m) => ({ role: m.role, content: m.content }));
@@ -1246,9 +1261,19 @@ export default function AiChatPage() {
                 <ul className="ai-agent-file-list">
                   {agentStatus.files.slice(0, 60).map((f) => (
                     <li key={f.path}>
-                      <span>
-                        {f.isDir ? '📁' : '📄'} {f.path}
-                      </span>
+                      {f.isDir ? (
+                        <span>📁 {f.path}</span>
+                      ) : (
+                        <a
+                          className="ai-agent-file-link"
+                          href={backendUrl(`/api/ai/agent/file?path=${encodeURIComponent(f.path)}`)}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`Tải xuống ${f.path}`}
+                        >
+                          📄 {f.path}
+                        </a>
+                      )}
                       {!f.isDir && (
                         <span className="ai-muted-note">{formatBytesCompact(f.sizeBytes)}</span>
                       )}
@@ -1686,6 +1711,23 @@ export default function AiChatPage() {
                       </select>
                     </label>
                   </div>
+
+                  <label className="ai-field">
+                    <span>Độ chi tiết câu trả lời</span>
+                    <select
+                      value={settings.responseDepth}
+                      onChange={(e) =>
+                        setSettings((s) => ({
+                          ...s,
+                          responseDepth: e.target.value as AiResponseDepth,
+                        }))
+                      }
+                    >
+                      <option value="detailed">📚 Chi tiết &amp; Đầy đủ (mặc định — phân tích sâu, code/slide hoàn chỉnh)</option>
+                      <option value="balanced">⚖️ Cân bằng (rõ ràng, vừa đủ)</option>
+                      <option value="concise">⚡ Ngắn gọn (đi thẳng vào ý chính)</option>
+                    </select>
+                  </label>
 
                   {/* ADMIN / SHARED: CLOUDFLARE WORKERS AI */}
                   {canUseCloudflare && (

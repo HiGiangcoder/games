@@ -2425,8 +2425,8 @@ function escapeLatexText(text) {
     .replace(/\^/g, '\\textasciicircum{}');
 }
 
-/** Inline Markdown (links, emphasis, code, $math$) -> LaTeX fragment. */
-function inlineMdToLatex(text) {
+/** Inline Markdown (code, math, images, links, emphasis, strikethrough) -> LaTeX fragment. */
+function inlineMdToLatex(text, imageMap = null) {
   const stash = [];
   const put = (value) => {
     const token = '\uE000' + stash.length + '\uE001';
@@ -2434,16 +2434,32 @@ function inlineMdToLatex(text) {
     return token;
   };
   let s = String(text);
+  // Stash inline code spans BEFORE math so code like `$HOME` is not misparsed as math.
+  s = s.replace(/`([^`\n]+)`/g, (_m, g) => put('\\texttt{' + escapeLatexText(g) + '}'));
   s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_m, g) => put('\\[' + g + '\\]'));
   s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_m, g) => put('\\[' + g + '\\]'));
   s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_m, g) => put('\\(' + g + '\\)'));
-  s = s.replace(/\$([^$\n]+?)\$/g, (m, g) =>
-    /^\s|\s$/.test(g) ? m : put('\\(' + g + '\\)'),
-  );
-  s = s.replace(/`([^`\n]+)`/g, (_m, g) => put('\\texttt{' + escapeLatexText(g) + '}'));
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt) =>
-    put(alt ? '\\textit{' + escapeLatexText(alt) + '}' : ''),
-  );
+  s = s.replace(/\$([^$\n]+?)\$/g, (m, g) => {
+    const trimmed = g.trim();
+    if (!trimmed) return m;
+    const hasMathSignal = /[\\^_{}=<>+\-*/|()]/.test(trimmed);
+    const padded = /^\s|\s$/.test(g);
+    if (padded && !hasMathSignal) return m;
+    const looksLikeCurrency =
+      /^[0-9]/.test(trimmed) && /\s+[A-Za-z]{2,}/.test(trimmed) && !/[\\^_{}=<>]/.test(trimmed);
+    if (looksLikeCurrency) return m;
+    return put('\\(' + trimmed + '\\)');
+  });
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt, rawUrl) => {
+    const cleanTarget = String(rawUrl || '').trim();
+    if (imageMap && !/^https?:\/\//i.test(cleanTarget)) {
+      const localName = imageMap.get(basename(cleanTarget).toLowerCase());
+      if (localName) {
+        return put(`\\begin{center}\\includegraphics[width=0.9\\linewidth,keepaspectratio]{${localName}}\\end{center}`);
+      }
+    }
+    return put(alt ? '\\textit{' + escapeLatexText(alt) + '}' : '');
+  });
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, url) =>
     put(
       '\\href{' +
@@ -2461,27 +2477,46 @@ function inlineMdToLatex(text) {
     .replace(/(^|[^\w])__([^\n_]+?)__(?=[^\w]|$)/g, (_m, pre, g) => pre + put('\\textbf{' + escapeLatexText(g) + '}'))
     .replace(/\*([^\n*]+?)\*/g, (_m, g) => put('\\textit{' + escapeLatexText(g) + '}'))
     .replace(/(^|[^\w])_([^\n_]+?)_(?=[^\w]|$)/g, (_m, pre, g) => pre + put('\\textit{' + escapeLatexText(g) + '}'))
-    .replace(/~~([^\n~]+?)~~/g, (_m, g) => put(escapeLatexText(g)));
+    .replace(/~~([^\n~]+?)~~/g, (_m, g) => put('\\sout{' + escapeLatexText(g) + '}'));
   s = escapeLatexText(s);
   return s.replace(/\uE000(\d+)\uE001/g, (m, i) => stash[Number(i)] ?? m);
 }
 
+const MD_LATEX_MATH_ENV_RE =
+  /^\s*\\begin\{(equation\*?|align\*?|aligned|gather\*?|gathered|multline\*?|eqnarray\*?|split|cases|rcases|dcases|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|array|CD)\}/;
+
 /**
  * Render a Markdown document to a print-ready LaTeX body (headings,
- * paragraphs, lists, fenced/indented code, quotes, tables as stacked
- * rows, math passed through). Deliberately a small, safe subset: the
- * server has TeX Live but no headless browser / wkhtmltopdf, and adding
- * a new native dependency just for Markdown export is not worth it.
+ * paragraphs, lists, fenced code, blockquotes, GFM booktabs tables,
+ * math delimiters & top-level math environments, local sibling images).
  */
-function markdownToLatexBody(markdown) {
+function markdownToLatexBody(markdown, imageMap = null) {
   const lines = String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n');
+  let startLine = 0;
+  // Skip optional leading YAML frontmatter (`---` ... `---`).
+  if (lines.length >= 3 && lines[0].trim() === '---') {
+    for (let i = 1; i < lines.length; i += 1) {
+      if (lines[i].trim() === '---') {
+        startLine = i + 1;
+        break;
+      }
+    }
+  }
+
   const out = [];
   let para = [];
+  let quoteLines = [];
   let listType = null;
   const flushPara = () => {
     if (para.length) {
-      out.push(`${inlineMdToLatex(para.join(' '))}\n`);
+      out.push(`${inlineMdToLatex(para.join(' '), imageMap)}\n`);
       para = [];
+    }
+  };
+  const flushQuote = () => {
+    if (quoteLines.length) {
+      out.push('\\begin{quote}', `${inlineMdToLatex(quoteLines.join(' '), imageMap)}`, '\\end{quote}', '');
+      quoteLines = [];
     }
   };
   const closeList = () => {
@@ -2494,11 +2529,12 @@ function markdownToLatexBody(markdown) {
   const splitCells = (line) =>
     line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
 
-  for (let i = 0; i < lines.length; i += 1) {
+  for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
     const fence = line.match(/^\s*(```+|~~~+)/);
     if (fence) {
       flushPara();
+      flushQuote();
       closeList();
       const marker = fence[1][0];
       const code = [];
@@ -2517,6 +2553,7 @@ function markdownToLatexBody(markdown) {
     }
     if (/^\s*\$\$\s*$/.test(line)) {
       flushPara();
+      flushQuote();
       closeList();
       const mathLines = [];
       i += 1;
@@ -2529,42 +2566,95 @@ function markdownToLatexBody(markdown) {
       }
       continue;
     }
+    const envMatch = MD_LATEX_MATH_ENV_RE.exec(line);
+    if (envMatch) {
+      flushPara();
+      flushQuote();
+      closeList();
+      const envName = envMatch[1];
+      const endTag = `\\end{${envName}}`;
+      const envLines = [line];
+      while (!line.includes(endTag) && i + 1 < lines.length) {
+        i += 1;
+        envLines.push(lines[i]);
+        if (lines[i].includes(endTag)) break;
+      }
+      out.push(...envLines, '');
+      continue;
+    }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       flushPara();
+      flushQuote();
       closeList();
       const level = heading[1].length;
       const cmd =
         level === 1 ? 'section*' : level === 2 ? 'subsection*' : level === 3 ? 'subsubsection*' : 'paragraph*';
-      out.push(`\\${cmd}{${inlineMdToLatex(heading[2].trim())}}`, '');
+      out.push(`\\${cmd}{${inlineMdToLatex(heading[2].trim(), imageMap)}}`, '');
       continue;
     }
     if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
       flushPara();
+      flushQuote();
       closeList();
       out.push('\\bigskip\\noindent\\rule{\\textwidth}{0.4pt}\\bigskip', '');
       continue;
     }
     if (line.includes('|') && i + 1 < lines.length && isSeparatorRow(lines[i + 1])) {
       flushPara();
+      flushQuote();
       closeList();
-      const rows = [splitCells(line)];
+      const headerCells = splitCells(line);
+      const sepCells = splitCells(lines[i + 1]);
+      const colAlign = headerCells.map((_h, idx) => {
+        const spec = sepCells[idx] ?? '';
+        const left = spec.startsWith(':');
+        const right = spec.endsWith(':');
+        if (left && right) return 'c';
+        if (right) return 'r';
+        return 'l';
+      });
+      const colCount = Math.max(1, headerCells.length);
+      const bodyRows = [];
       i += 2;
       while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-        rows.push(splitCells(lines[i]));
+        bodyRows.push(splitCells(lines[i]));
         i += 1;
       }
       i -= 1;
-      rows.forEach((cells, rowIndex) => {
-        const rendered = cells.map((c) => inlineMdToLatex(c));
-        out.push(rowIndex === 0 ? `\\textbf{${rendered.join(' | ')}}` : rendered.join(' | '), '');
-      });
+      const padRow = (cells) => {
+        const outCells = [];
+        for (let c = 0; c < colCount; c += 1) {
+          outCells.push(inlineMdToLatex(cells[c] ?? '', imageMap));
+        }
+        return outCells;
+      };
+      out.push(
+        '\\begin{center}',
+        `\\begin{tabular}{${colAlign.join('')}}`,
+        '\\toprule',
+        `${padRow(headerCells).map((c) => `\\textbf{${c}}`).join(' & ')} \\\\`,
+        '\\midrule',
+        ...bodyRows.map((r) => `${padRow(r).join(' & ')} \\\\`),
+        '\\bottomrule',
+        '\\end{tabular}',
+        '\\end{center}',
+        '',
+      );
+      continue;
+    }
+    const quoteMatch = line.match(/^\s*>\s?(.*)$/);
+    if (quoteMatch) {
+      flushPara();
+      closeList();
+      if (quoteMatch[1].trim()) quoteLines.push(quoteMatch[1].trim());
       continue;
     }
     const unordered = line.match(/^\s*[-*+]\s+(.*)$/);
     const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
     if (unordered || ordered) {
       flushPara();
+      flushQuote();
       const wanted = ordered ? 'enumerate' : 'itemize';
       if (listType !== wanted) {
         closeList();
@@ -2572,18 +2662,21 @@ function markdownToLatexBody(markdown) {
         listType = wanted;
       }
       const item = (unordered?.[1] ?? ordered?.[1] ?? '').replace(/^\[[ xX]\]\s+/, '');
-      out.push(`\\item ${inlineMdToLatex(item)}`);
+      out.push(`\\item ${inlineMdToLatex(item, imageMap)}`);
       continue;
     }
     if (!line.trim()) {
       flushPara();
+      flushQuote();
       closeList();
       continue;
     }
+    flushQuote();
     closeList();
-    para.push(line.trim().replace(/^>\s?/, ''));
+    para.push(line.trim());
   }
   flushPara();
+  flushQuote();
   closeList();
   return out.join('\n');
 }
@@ -2591,11 +2684,32 @@ function markdownToLatexBody(markdown) {
 async function runCloudMarkdownPdf(file) {
   const workdir = await mkdtemp(join(tmpdir(), 'orz-mdpdf-'));
   try {
+    // Copy sibling image assets from the same Cloud folder so ![alt](img.png) renders.
+    const imageMap = new Map();
+    if (file.folder_id) {
+      const siblingRows = db
+        .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND folder_id = ? ORDER BY name ASC')
+        .all(file.user_id, file.folder_id);
+      for (const row of siblingRows) {
+        if (row.id === file.id || row.kind !== 'image' || !row.storage_path) continue;
+        const rootRow = cloudRootByKey(row.root_key);
+        if (!rootRow) continue;
+        const srcPath = cloudBinaryPath(rootRow, row.user_id, row.id);
+        if (!existsSync(srcPath)) continue;
+        const safeName = safeCloudLatexName(row.name, row.id);
+        await copyFile(srcPath, join(workdir, safeName)).catch(() => undefined);
+        imageMap.set(row.name.toLowerCase(), safeName);
+        imageMap.set(safeName.toLowerCase(), safeName);
+      }
+    }
+
     const title = file.name.replace(/\.(md|markdown)$/i, '') || 'document';
     const preamble = [
       '\\documentclass[11pt]{article}',
       '\\usepackage[margin=2.2cm]{geometry}',
-      '\\usepackage{amsmath,amssymb}',
+      '\\usepackage{amsmath,amssymb,mathtools,amsthm}',
+      '\\usepackage{booktabs,array}',
+      '\\usepackage[normalem]{ulem}',
       '\\usepackage[colorlinks=true,urlcolor=blue]{hyperref}',
       '\\usepackage{xcolor}',
       '\\usepackage{graphicx}',
@@ -2606,7 +2720,7 @@ async function runCloudMarkdownPdf(file) {
       '\\setsansfont{DejaVu Sans}',
       '\\setmonofont{DejaVu Sans Mono}',
     ].join('\n');
-    const body = markdownToLatexBody(file.content ?? '');
+    const body = markdownToLatexBody(file.content ?? '', imageMap);
     const makeDoc = (fontLines) =>
       `${preamble}\n${fontLines}\n\\title{${escapeLatexText(title)}}\n\\author{}\n\\date{}\n\\begin{document}\n\\maketitle\n${body}\n\\end{document}\n`;
 
@@ -2614,8 +2728,8 @@ async function runCloudMarkdownPdf(file) {
     const xeArgs = ['-interaction=nonstopmode', '-halt-on-error', '-output-directory=' + workdir, 'main.tex'];
     let result = await runCloudProcess('xelatex', xeArgs, workdir);
     if (result.code !== 0) {
-      // Fall back to pdflatex (no fontspec) where xelatex/fonts are absent.
-      await writeFile(join(workdir, 'main.tex'), makeDoc('\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}'), 'utf8');
+      // Fall back to pdflatex (with Vietnamese T5 encoding) where xelatex/fonts are absent.
+      await writeFile(join(workdir, 'main.tex'), makeDoc('\\usepackage[utf8]{inputenc}\n\\usepackage[T5]{fontenc}'), 'utf8');
       result = await runCloudProcess('pdflatex', xeArgs, workdir);
     }
     const pdfPath = join(workdir, 'main.pdf');
@@ -4202,7 +4316,7 @@ async function handleAi(req, res, pathname, method) {
     const tempNum = Number(body.temperature);
     const temperature = Number.isFinite(tempNum) ? Math.max(0, Math.min(2, tempNum)) : 0.7;
     const maxNum = Number(body.maxTokens);
-    const maxTokens = Number.isFinite(maxNum) ? Math.max(64, Math.min(4096, Math.round(maxNum))) : 2048;
+    const maxTokens = Number.isFinite(maxNum) ? Math.max(64, Math.min(8192, Math.round(maxNum))) : 4096;
 
     const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai/run/${model}`;
     const controller = new AbortController();
@@ -4670,6 +4784,48 @@ async function handleAi(req, res, pathname, method) {
     return true;
   }
 
+  if (pathname === '/api/ai/agent/file') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    const user = requireUser(req);
+    const rawPath = url.searchParams.get('path') || '';
+    if (!rawPath.trim()) throw httpError(400, 'Thiếu tham số path.');
+    const baseDir = agentBaseDirForUser(user.id);
+    if (!baseDir) throw httpError(404, 'Không tìm thấy workspace.');
+    const workspaceDir = join(baseDir, 'workspace');
+    if (!existsSync(workspaceDir)) throw httpError(404, 'Không tìm thấy workspace.');
+    const { abs, rel } = resolveWorkspacePath(workspaceDir, rawPath);
+    if (rel === '.' || !existsSync(abs) || !lstatSync(abs).isFile()) {
+      throw httpError(404, `Không tìm thấy file "${rel}".`);
+    }
+    const fileStat = lstatSync(abs);
+    const fileName = basename(abs).replace(/["\r\n]/g, '_');
+    const ext = fileName.split('.').pop()?.toLowerCase() || '';
+    const mime =
+      ext === 'tex' || ext === 'md' || ext === 'txt' || ext === 'py' || ext === 'js' || ext === 'mjs' || ext === 'ts' || ext === 'json' || ext === 'csv'
+        ? 'text/plain; charset=utf-8'
+        : ext === 'pdf'
+          ? 'application/pdf'
+          : ext === 'png'
+            ? 'image/png'
+            : ext === 'jpg' || ext === 'jpeg'
+              ? 'image/jpeg'
+              : ext === 'svg'
+                ? 'image/svg+xml'
+                : 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': String(fileStat.size),
+      'Content-Disposition': `attachment; filename="${fileName}"`,
+      'X-Content-Type-Options': 'nosniff',
+    });
+    const stream = createReadStream(abs);
+    stream.on('error', () => {
+      if (!res.destroyed) res.destroy();
+    });
+    stream.pipe(res);
+    return true;
+  }
+
   if (pathname === '/api/ai/agent/exec') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
     const user = requireUser(req);
@@ -4783,6 +4939,129 @@ async function handleAi(req, res, pathname, method) {
           ok: true,
           tool,
           result: { path: rel, sizeBytes: nextBytes },
+          usedGb: cloudUsedGb(user.id),
+        });
+        return true;
+      }
+
+      if (tool === 'save_to_cloud') {
+        const rawName = typeof args.name === 'string' ? args.name.trim() : '';
+        if (!rawName) throw httpError(400, 'Thiếu tham số name (tên file .tex hoặc .md).');
+        const safeName = sanitizeCloudName(rawName, 'document.tex');
+        const kind = cloudFileKind(safeName);
+        if (kind !== 'tex' && kind !== 'md') {
+          throw httpError(400, 'save_to_cloud chỉ hỗ trợ file .tex hoặc .md.');
+        }
+        const content = typeof args.content === 'string' ? args.content : '';
+        const nextBytes = cloudTextBytes(content);
+        if (nextBytes > CLOUD_TEXT_MAX_BYTES) {
+          throw httpError(413, 'Tài liệu vượt quá giới hạn 2 MB.');
+        }
+        const rootRow = defaultCloudRootRow();
+        if (!rootRow) throw httpError(500, 'Chưa có ổ lưu trữ Cloud nào hoạt động.');
+
+        // Optionally find or create nested folder(s) under the default Cloud root.
+        let folderId = null;
+        if (typeof args.folder === 'string' && args.folder.trim()) {
+          const parts = args.folder
+            .replace(/\\/g, '/')
+            .split('/')
+            .map((p) => p.trim())
+            .filter((p) => p && p !== '.' && p !== '..')
+            .slice(0, 6);
+          for (const part of parts) {
+            const safeFolderName = sanitizeCloudName(part, 'folder');
+            const existingFolder = db
+              .prepare(
+                `SELECT * FROM cloud_folders
+                 WHERE user_id = ? AND root_key = ?
+                   AND ${folderId ? 'parent_id = ?' : 'parent_id IS NULL'}
+                   AND lower(name) = lower(?)`,
+              )
+              .get(
+                ...(folderId
+                  ? [user.id, rootRow.key, folderId, safeFolderName]
+                  : [user.id, rootRow.key, safeFolderName]),
+              );
+            if (existingFolder) {
+              folderId = existingFolder.id;
+            } else {
+              const newFolderId = uid('cfld');
+              mkdirSync(join(rootRow.path, user.id), { recursive: true });
+              const template = kind === 'md' ? 'md-project' : null;
+              db.prepare(
+                'INSERT INTO cloud_folders (id, user_id, root_key, parent_id, name, template) VALUES (?, ?, ?, ?, ?, ?)',
+              ).run(newFolderId, user.id, rootRow.key, folderId, safeFolderName, template);
+              folderId = newFolderId;
+            }
+          }
+        }
+
+        const existingFile = db
+          .prepare(
+            `SELECT * FROM cloud_files
+             WHERE user_id = ? AND root_key = ?
+               AND ${folderId ? 'folder_id = ?' : 'folder_id IS NULL'}
+               AND lower(name) = lower(?)`,
+          )
+          .get(
+            ...(folderId
+              ? [user.id, rootRow.key, folderId, safeName]
+              : [user.id, rootRow.key, safeName]),
+          );
+
+        const prevBytes = existingFile ? cloudTextBytes(existingFile.content) : 0;
+        const delta = Math.max(0, nextBytes - prevBytes);
+        if (delta > 0) assertCloudQuota(user.id, user, delta);
+
+        const source = kind === 'md' ? 'markdown' : 'latex';
+        let fileRow;
+        if (existingFile) {
+          db.prepare(
+            'UPDATE cloud_files SET name = ?, kind = ?, content = ?, storage_path = NULL, size_bytes = 0, updated_at = ? WHERE id = ?',
+          ).run(safeName, kind, content, nowIso(), existingFile.id);
+          fileRow = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(existingFile.id);
+        } else {
+          const newId = uid('cfile');
+          db.prepare(
+            `INSERT INTO cloud_files (id, user_id, folder_id, root_key, name, kind, source, content, storage_path, size_bytes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+          ).run(newId, user.id, folderId, rootRow.key, safeName, kind, source, content);
+          fileRow = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(newId);
+        }
+
+        // Best-effort mirror inside the Agent sandbox workspace so run_python/list_files can see it too.
+        try {
+          const { abs, rel } = resolveWorkspacePath(dirs.workspaceDir, safeName);
+          if (rel !== '.' && cloudUsedBytes(user.id) + nextBytes <= cloudQuotaBytes(user)) {
+            mkdirSync(dirname(abs), { recursive: true, mode: 0o700 });
+            await writeFile(abs, content, { encoding: 'utf8', mode: 0o600 });
+            invalidateAgentBytesCache(user.id);
+          }
+        } catch {
+          // Ignore mirror failure; primary Cloud file is already saved.
+        }
+
+        const openUrl =
+          kind === 'tex'
+            ? folderId
+              ? `/latex/${folderId}?file=${fileRow.id}`
+              : `/latex?file=${fileRow.id}`
+            : folderId
+              ? `/markdown/p/${folderId}?file=${fileRow.id}`
+              : `/markdown/${fileRow.id}`;
+
+        sendJson(res, 200, {
+          ok: true,
+          tool,
+          result: {
+            fileId: fileRow.id,
+            name: fileRow.name,
+            kind,
+            folderId,
+            url: openUrl,
+            sizeBytes: nextBytes,
+          },
           usedGb: cloudUsedGb(user.id),
         });
         return true;

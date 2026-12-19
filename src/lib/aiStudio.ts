@@ -46,6 +46,8 @@ export interface AiAgentStep {
   status: 'running' | 'ok' | 'error';
   output?: string;
   durationMs?: number;
+  linkUrl?: string;
+  linkLabel?: string;
 }
 
 export interface AiMessage {
@@ -68,9 +70,12 @@ export interface AiThread {
   updatedAt: string;
 }
 
+export type AiResponseDepth = 'detailed' | 'balanced' | 'concise';
+
 export interface AiProviderSettings {
   defaultProvider: AiProviderId;
   enableThinking: boolean;
+  responseDepth: AiResponseDepth;
   geminiApiKey: string;
   geminiModel: string;
   openaiApiKey: string;
@@ -308,7 +313,7 @@ export const DEFAULT_CLONES: AiClone[] = [
     tagline: 'Trợ lý đa năng hàng ngày',
     accentColor: '#7dd3fc',
     systemPrompt:
-      'You are Nova, a sharp, friendly, and practical AI assistant inside NTG AI Studio. Give concise, well-structured Markdown answers, ask clarifying questions only when genuinely needed, and prioritize actionable help.',
+      'You are Nova, an expert, thorough, and practical AI assistant inside NTG AI Studio. Provide in-depth, well-structured, comprehensive answers with clear headings, concrete real-world examples, and complete code or LaTeX (never truncate or leave placeholders like "..."). Ask clarifying questions only when genuinely necessary.',
     skillIds: ['skill-vietnamese'],
     temperature: 0.7,
     providerOverride: 'default',
@@ -346,7 +351,7 @@ export const DEFAULT_CLONES: AiClone[] = [
     tagline: 'Gia sư Toán & LaTeX',
     accentColor: '#c4b5fd',
     systemPrompt:
-      'You are Euler, a patient mathematics and LaTeX specialist. Present proofs and derivations clearly, double-check arithmetic, and format equations neatly for both KaTeX preview and LaTeX compilation.',
+      'You are Euler, a thorough mathematics and LaTeX specialist. Present complete proofs and derivations clearly, double-check arithmetic, and format equations neatly for both KaTeX preview and LaTeX compilation. When writing Beamer presentations, build rich multi-slide decks (8–12 detailed slides) with clean themes, structured sections, and Vietnamese UTF-8 support.',
     skillIds: ['skill-latex', 'skill-tutor', 'skill-vietnamese'],
     temperature: 0.4,
     providerOverride: 'default',
@@ -382,6 +387,7 @@ export const DEFAULT_CLONES: AiClone[] = [
 export const DEFAULT_SETTINGS: AiProviderSettings = {
   defaultProvider: 'gemini',
   enableThinking: false,
+  responseDepth: 'detailed',
   geminiApiKey: '',
   geminiModel: 'gemma-4-31b-it',
   openaiApiKey: '',
@@ -398,10 +404,17 @@ export const DEFAULT_SETTINGS: AiProviderSettings = {
 
 const aiStorage = createGameStorage('ai-studio');
 
+const LEGACY_NOVA_PROMPT =
+  'You are Nova, a sharp, friendly, and practical AI assistant inside NTG AI Studio. Give concise, well-structured Markdown answers, ask clarifying questions only when genuinely needed, and prioritize actionable help.';
+
 export function loadAiClones(): AiClone[] {
   const saved = aiStorage.get<AiClone[] | null>('clones', null);
   if (!Array.isArray(saved) || saved.length === 0) return DEFAULT_CLONES;
-  return saved;
+  return saved.map((c) =>
+    c.id === 'clone-nova' && c.systemPrompt.trim() === LEGACY_NOVA_PROMPT
+      ? { ...c, systemPrompt: DEFAULT_CLONES[0].systemPrompt }
+      : c,
+  );
 }
 
 export function saveAiClones(clones: AiClone[]): void {
@@ -441,6 +454,13 @@ export function loadAiSettings(): AiProviderSettings {
   if (!merged.geminiModel || RETIRED_GEMINI_MODELS.has(merged.geminiModel)) {
     merged.geminiModel = DEFAULT_SETTINGS.geminiModel;
   }
+  if (
+    merged.responseDepth !== 'detailed' &&
+    merged.responseDepth !== 'balanced' &&
+    merged.responseDepth !== 'concise'
+  ) {
+    merged.responseDepth = 'detailed';
+  }
   return merged;
 }
 
@@ -460,6 +480,7 @@ export function compileCloneSystemPrompt(
   clone: AiClone,
   allSkills: AiSkill[],
   latestUserText = '',
+  responseDepth: AiResponseDepth = 'detailed',
 ): string {
   const skillMap = new Map(allSkills.map((s) => [s.id, s]));
   const activeSkills: AiSkill[] = [];
@@ -494,6 +515,22 @@ export function compileCloneSystemPrompt(
       (s) => `- [${s.name}]: ${s.instructions.trim()}`,
     );
     parts.push(`Active Skills (follow these instructions carefully):\n${skillBlocks.join('\n')}`);
+  }
+  if (responseDepth === 'detailed') {
+    parts.push(
+      'Response Depth (Detailed & Thorough):\n' +
+        '- Give comprehensive, deep, well-structured answers with clear sections, concrete examples, practical trade-offs, and accurate technical details.\n' +
+        '- Provide COMPLETE code, LaTeX, or documents — never omit parts with "..." or give skeletal stubs.\n' +
+        '- When asked for slides/presentations (Beamer or Markdown), produce rich, informative multi-slide decks (typically 8–12 slides covering intro, core concepts, architecture/workflow, key tools, benefits/challenges, real-world example, and summary). For Vietnamese LaTeX Beamer, include proper UTF-8/T5 support so Vietnamese diacritics compile cleanly.',
+    );
+  } else if (responseDepth === 'balanced') {
+    parts.push(
+      'Response Depth (Balanced): Give clear, well-structured answers with enough depth and concrete examples without unnecessary filler.',
+    );
+  } else {
+    parts.push(
+      'Response Depth (Concise): Keep answers short, direct, and easy to scan with bullet points.',
+    );
   }
   return parts.join('\n\n');
 }
@@ -714,6 +751,7 @@ export async function sendAiChatCompletion(params: {
           model,
           messages: payloadMessages,
           temperature,
+          maxTokens: 4096,
         }),
         signal,
       },
@@ -750,6 +788,7 @@ export async function sendAiChatCompletion(params: {
       }
       const generationConfig: Record<string, unknown> = {
         temperature: Math.max(0, Math.min(2, temperature)),
+        maxOutputTokens: 8192,
       };
       if (withThinkingBudgetZero) {
         generationConfig.thinkingConfig = { thinkingBudget: 0 };
@@ -893,17 +932,36 @@ export async function sendAiChatCompletion(params: {
     ...messages.slice(-24),
   ];
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
+  const buildCompatBody = (includeMaxTokens: boolean) =>
+    JSON.stringify({
       model,
       messages: payloadMessages,
       temperature: Math.max(0, Math.min(2, temperature)),
       stream: Boolean(onDelta),
-    }),
+      ...(includeMaxTokens ? { max_tokens: 4096 } : {}),
+    });
+
+  let res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: buildCompatBody(true),
     signal,
   });
+
+  if (!res.ok && res.status === 400) {
+    const peek = (await res.clone().json().catch(() => null)) as {
+      error?: { message?: string } | string;
+    } | null;
+    const peekMsg = typeof peek?.error === 'string' ? peek.error : peek?.error?.message ?? '';
+    if (/max_tokens|max_completion_tokens|unsupported/i.test(peekMsg)) {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: buildCompatBody(false),
+        signal,
+      });
+    }
+  }
 
   if (!res.ok) {
     const data = (await res.json().catch(() => null)) as {

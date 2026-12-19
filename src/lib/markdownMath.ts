@@ -1,5 +1,6 @@
 import { marked } from 'marked';
 import katex from 'katex';
+import 'katex/contrib/mhchem';
 
 interface MathSegment {
   tex: string;

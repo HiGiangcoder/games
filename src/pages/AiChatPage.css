@@ -1245,3 +1245,25 @@ button.ai-agent-pill:hover {
 .ai-agent-step-output {
   color: #cbd5e1;
 }
+
+.ai-agent-step-link-row {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+
+.ai-agent-open-link {
+  text-decoration: none;
+}
+
+.ai-agent-file-link {
+  color: #7dd3fc;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-agent-file-link:hover {
+  text-decoration: underline;
+}
