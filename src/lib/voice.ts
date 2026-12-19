@@ -1089,6 +1089,7 @@ export class VoiceRoomSession {
 
   private transport: BroadcastTransport<SignalMessage> | null = null;
   private peers = new Map<string, RemotePeerEntry>();
+  private peerSignalQueue = new Map<string, Promise<void>>();
   private earlyIceByPeer = new Map<string, RTCIceCandidateInit[]>();
   private mic: ProcessedMicHandle | null = null;
   private localScreenStream: MediaStream | null = null;
@@ -1267,7 +1268,12 @@ export class VoiceRoomSession {
       this.topic,
       'signal',
       (msg) => {
-        void this.handleSignal(msg);
+        const key = msg.from || '*';
+        const prev = this.peerSignalQueue.get(key) ?? Promise.resolve();
+        const next = prev
+          .catch(() => undefined)
+          .then(() => this.handleSignal(msg));
+        this.peerSignalQueue.set(key, next);
       },
       () => {
         if (this.disposed) return;
@@ -1361,8 +1367,14 @@ export class VoiceRoomSession {
         if (!peer.polite) {
           if (!peer.makingOffer) {
             if (peer.pc.signalingState === 'have-local-offer' && peer.pc.localDescription) {
-              // Gently resend pending offer + gathered candidates without restarting ICE!
-              this.resendPendingOffer(peer);
+              if (!peer.pc.remoteDescription && elapsed >= 7500 && peer.iceRestartCount === 0) {
+                // If initial offer went unanswered for >7.5s, issue a fresh ICE-restart offer.
+                peer.iceRestartCount += 1;
+                void this.negotiatePeer(peer, { iceRestart: true });
+              } else {
+                // Gently resend pending offer + gathered candidates without restarting ICE!
+                this.resendPendingOffer(peer);
+              }
             } else if (peer.pc.signalingState === 'stable' && !peer.pc.localDescription) {
               void this.negotiatePeer(peer, { iceRestart: false });
             } else if (
@@ -1688,6 +1700,7 @@ export class VoiceRoomSession {
     entry.pc.ontrack = null;
     entry.pc.close();
     this.peers.delete(peerLower);
+    this.peerSignalQueue.delete(peerLower);
     this.emit();
   }
 
@@ -1884,7 +1897,7 @@ export class VoiceRoomSession {
     }
 
     if (msg.type === 'offer' || msg.type === 'answer') {
-      const entry = this.getOrCreatePeer(msg.from, msg.fromDisplay);
+      let entry = this.getOrCreatePeer(msg.from, msg.fromDisplay);
       const description = msg.sdp;
 
       if (description.type === 'offer' && !entry.polite) {
@@ -1896,36 +1909,79 @@ export class VoiceRoomSession {
         return;
       }
 
-      try {
-        if (description.type === 'offer' && entry.pc.signalingState === 'have-local-offer') {
-          await entry.pc.setLocalDescription({ type: 'rollback' });
+      // Duplicate resent offer while we already have a matching answer ready:
+      // just re-deliver our answer + local ICE candidates without mutating PC state.
+      if (
+        description.type === 'offer' &&
+        entry.pc.signalingState === 'stable' &&
+        entry.pc.localDescription?.type === 'answer' &&
+        entry.pc.remoteDescription?.sdp === description.sdp
+      ) {
+        this.transport?.send({
+          type: 'answer',
+          from: this.meLower,
+          fromDisplay: this.meUsername,
+          to: entry.key,
+          sdp: entry.pc.localDescription.toJSON(),
+        });
+        this.replayLocalCandidates(entry);
+        return;
+      }
+
+      const applyDescription = async (target: RemotePeerEntry): Promise<void> => {
+        if (description.type === 'offer' && target.pc.signalingState === 'have-local-offer') {
+          await target.pc.setLocalDescription({ type: 'rollback' });
         }
-        await entry.pc.setRemoteDescription(description);
-        this.bindRemoteTransceivers(entry);
-        await this.flushCandidates(entry);
+        await target.pc.setRemoteDescription(description);
+        this.bindRemoteTransceivers(target);
+        await this.flushCandidates(target);
 
         if (description.type === 'offer') {
-          await this.syncLocalTracksOnPeer(entry);
-          const answer = await entry.pc.createAnswer();
+          await this.syncLocalTracksOnPeer(target);
+          const answer = await target.pc.createAnswer();
           if (this.disposed) return;
-          await this.setLocalDescriptionSafe(entry.pc, answer);
-          if (entry.pc.localDescription) {
+          await this.setLocalDescriptionSafe(target.pc, answer);
+          if (target.pc.localDescription) {
             this.transport?.send({
               type: 'answer',
               from: this.meLower,
               fromDisplay: this.meUsername,
-              to: entry.key,
-              sdp: entry.pc.localDescription.toJSON(),
+              to: target.key,
+              sdp: target.pc.localDescription.toJSON(),
             });
             // Also re-deliver any already-gathered candidates in case Offerer missed earlier trickle.
-            this.replayLocalCandidates(entry);
+            this.replayLocalCandidates(target);
           }
         } else {
           // Offerer just got answer: re-deliver gathered local candidates so Answerer never misses early ICE!
-          this.replayLocalCandidates(entry);
+          this.replayLocalCandidates(target);
         }
+      };
+
+      try {
+        await applyDescription(entry);
       } catch {
-        // Transient SDP timing — handshake retry loop will recover automatically
+        // If an incoming offer hit a stale/closed PC state on the Answerer, rebuild PC once and retry.
+        if (description.type === 'offer' && !this.disposed) {
+          const prevMeta = {
+            username: entry.username,
+            micOn: entry.micOn,
+            screenActive: entry.screenActive,
+            screenHasAudio: entry.screenHasAudio,
+            screenAudioEnabled: entry.screenAudioEnabled,
+          };
+          this.disposePeer(msg.from);
+          entry = this.getOrCreatePeer(msg.from, prevMeta.username);
+          entry.micOn = prevMeta.micOn;
+          entry.screenActive = prevMeta.screenActive;
+          entry.screenHasAudio = prevMeta.screenHasAudio;
+          entry.screenAudioEnabled = prevMeta.screenAudioEnabled;
+          try {
+            await applyDescription(entry);
+          } catch {
+            // Transient SDP timing — handshake retry loop will recover automatically
+          }
+        }
       }
       return;
     }
@@ -2366,6 +2422,7 @@ export class VoiceRoomSession {
     this.transport?.close();
     this.transport = null;
     this.earlyIceByPeer.clear();
+    this.peerSignalQueue.clear();
     for (const key of [...this.peers.keys()]) {
       this.disposePeer(key);
     }

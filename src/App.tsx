@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
 import { Header } from '@/components/Header';
 import { SkyBackdrop } from '@/components/SkyBackdrop';
+import { ChatProvider } from '@/components/chat/ChatProvider';
 import { GamePage } from '@/pages/GamePage';
 import { HomePage } from '@/pages/HomePage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
@@ -11,8 +12,10 @@ import { getCurrentUserId, getProfile, initAuth, resolveUserId, subscribeProfile
 import { getGameById } from '@/games/registry';
 import { startPresence, stopPresence, updatePresence } from '@/lib/presence';
 
-/** Chat is its own chunk: the hub renders without waiting for its large bundle. */
-const ChatRoot = lazy(() => import('@/components/chat/ChatRoot'));
+/** Chat dock UI is its own chunk: the hub renders without waiting for its large bundle. */
+const ChatDock = lazy(() =>
+  import('@/components/chat/ChatDock').then((m) => ({ default: m.ChatDock })),
+);
 
 /** Secondary pages are route-split so they never weigh down first paint. */
 const SettingsPage = lazy(() =>
@@ -122,7 +125,7 @@ function AppShell() {
   // backdrop, chat dock, or footer. Recipients see only the shared render.
   const isSharePage = location.pathname.startsWith('/s/');
 
-  return (
+  const content = (
     <>
       {!isSharePage && <SkyBackdrop />}
       {!isSharePage && <Header />}
@@ -152,7 +155,7 @@ function AppShell() {
       </Suspense>
       {!isSharePage && (
         <Suspense fallback={null}>
-          <ChatRoot />
+          <ChatDock />
         </Suspense>
       )}
       {location.pathname === '/' && (
@@ -172,6 +175,8 @@ function AppShell() {
       )}
     </>
   );
+
+  return isSharePage ? content : <ChatProvider>{content}</ChatProvider>;
 }
 
 export function App() {
