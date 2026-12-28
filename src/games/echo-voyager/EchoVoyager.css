@@ -3498,7 +3498,47 @@
   }
 }
 
+.ev-mobile-tuning-btn,
+.ev-mobile-tuning-panel {
+  display: none;
+}
+
+.game-shell-stage:fullscreen .ev-root {
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+  border: 0;
+}
+
 @media (max-width: 980px) {
+  .ev-mobile-tuning-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border: 1px solid rgba(125, 211, 252, 0.34);
+    border-radius: 999px;
+    background: rgba(125, 211, 252, 0.12);
+    color: var(--ev-cyan);
+    font-size: 0.7rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .ev-mobile-tuning-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--ev-line);
+    background: rgba(6, 13, 31, 0.92);
+  }
+
+  .ev-mobile-tuning-panel .ev-field + .ev-field {
+    margin-top: 0;
+  }
+
   .ev-root {
     flex-direction: column;
     overflow: hidden;

@@ -270,6 +270,7 @@ export function recordSession(
     resonance: Math.round(input.resonance),
   };
 
+  const dailyBase = state.daily.date === today ? state.daily : freshDaily();
   const next: LoungeState = {
     ...state,
     resonance: state.resonance + earned,
@@ -280,7 +281,7 @@ export function recordSession(
     history: [...state.history, historyPoint].slice(-MAX_HISTORY),
     totalSessions: state.totalSessions + 1,
     bestCombo: Math.max(state.bestCombo, input.combo ?? 0),
-    daily: { ...state.daily, date: today, sessionDone: true },
+    daily: { ...dailyBase, date: today, sessionDone: true },
   };
 
   return {
@@ -289,22 +290,26 @@ export function recordSession(
   };
 }
 
-export function completeWarmup(state: LoungeState, idiomId: string): LoungeState {
-  const bonus = state.daily.warmupDone ? 0 : 18;
+export function completeWarmup(state: LoungeState, idiomId: string, now = new Date()): LoungeState {
+  const today = localDateKey(now);
+  const dailyBase = state.daily.date === today ? state.daily : freshDaily();
+  const bonus = dailyBase.warmupDone ? 0 : 18;
   return {
     ...state,
     resonance: state.resonance + bonus,
-    daily: { ...state.daily, warmupDone: true },
+    daily: { ...dailyBase, date: today, warmupDone: true },
     idiomsSeen: Array.from(new Set([...state.idiomsSeen, idiomId])).slice(-40),
   };
 }
 
-export function completeVaultClear(state: LoungeState): LoungeState {
-  const bonus = state.daily.vaultDone ? 0 : 12;
+export function completeVaultClear(state: LoungeState, now = new Date()): LoungeState {
+  const today = localDateKey(now);
+  const dailyBase = state.daily.date === today ? state.daily : freshDaily();
+  const bonus = dailyBase.vaultDone ? 0 : 12;
   return {
     ...state,
     resonance: state.resonance + bonus,
-    daily: { ...state.daily, vaultDone: true },
+    daily: { ...dailyBase, date: today, vaultDone: true },
   };
 }
 

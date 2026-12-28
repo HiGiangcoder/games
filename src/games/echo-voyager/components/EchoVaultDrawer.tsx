@@ -43,6 +43,7 @@ export function EchoVaultDrawer({
 
   const timeRef = useRef(SESSION_SECONDS);
   const completedRef = useRef(false);
+  const clearedRef = useRef(0);
   const autoStopRef = useRef<number | null>(null);
   const finishRef = useRef<() => void>(() => undefined);
   const current = queue[index] ?? null;
@@ -62,6 +63,7 @@ export function EchoVaultDrawer({
     setQueue([]);
     setIndex(0);
     setCleared(0);
+    clearedRef.current = 0;
     setLastHeard(null);
     setWordFailed(false);
     timeRef.current = SESSION_SECONDS;
@@ -90,7 +92,9 @@ export function EchoVaultDrawer({
     setRunning(false);
     setDone(true);
     playStreakChord(2);
-    onCompleteSession();
+    if (clearedRef.current > 0) {
+      onCompleteSession();
+    }
   }, [clearAutoStop, onCompleteSession, speech]);
 
   finishRef.current = finishSession;
@@ -121,6 +125,7 @@ export function EchoVaultDrawer({
     if (!current) return;
     playStreakChord(3);
     onWordCleared(current.word);
+    clearedRef.current += 1;
     setCleared((value) => value + 1);
     advance();
   }, [advance, current, onWordCleared]);
@@ -134,6 +139,7 @@ export function EchoVaultDrawer({
     setQueue([...vault]);
     setIndex(0);
     setCleared(0);
+    clearedRef.current = 0;
     setDone(false);
     setLastHeard(null);
     setWordFailed(false);
@@ -365,7 +371,7 @@ export function EchoVaultDrawer({
               the vault.
             </p>
             <div className="ev-btn-row">
-              <button type="button" className="btn btn-primary" onClick={startSession} disabled={queue.length === 0}>
+              <button type="button" className="btn btn-primary" onClick={startSession} disabled={vault.length === 0}>
                 ⚡ Another 60s
               </button>
               <button type="button" className="btn" onClick={close}>

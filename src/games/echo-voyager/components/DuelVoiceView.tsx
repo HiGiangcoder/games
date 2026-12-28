@@ -197,6 +197,7 @@ export function DuelVoiceView({
   const resultsRef = useRef<SpeechAnalysis[]>([]);
   const autoStopRef = useRef<number | null>(null);
   const finishTurnRef = useRef<() => void>(() => undefined);
+  const lastTurnKeyRef = useRef<string>('');
 
   // Persistent client id so invite links preserve host vs guest identity across reloads/rejoins
   // even when players are not signed in.
@@ -274,7 +275,7 @@ export function DuelVoiceView({
             : playerName;
         if ((!currentGuest || currentGuest === 'Opponent') && guestName && match.state.guestName !== guestName) {
           const updated = await updateMatchState(matchId, {
-            state: { ...match.state, guestName },
+            statePatch: { guestName },
             status: 'playing',
           });
           if (!cancelled && updated) setOnlineMatch(updated);
@@ -320,7 +321,7 @@ export function DuelVoiceView({
       mode: 'duel',
       axes,
       resonance: Math.round((onlineState.hostScore + onlineState.guestScore) / 10),
-      turns: Math.round((onlineState.round + 1) * 2),
+      turns: rounds.length * 2,
       winner,
       p1Name: onlineState.hostName,
       p2Name: onlineState.guestName,
@@ -329,13 +330,19 @@ export function DuelVoiceView({
     };
     setSummary(nextSummary);
     onSessionComplete(nextSummary);
-  }, [onSessionComplete, onlineState]);
+  }, [onSessionComplete, onlineState, rounds.length]);
 
-  // Clear the local result when the opponent takes their turn.
+  // Clear the local result only when the player's next round/turn begins,
+  // keeping their just-finished score visible during the opponent's turn.
   useEffect(() => {
-    setCurrent(null);
-    speech.reset();
-  }, [onlineState?.round, onlineState?.turn, speech.reset]);
+    const turnKey = onlineState ? `${onlineState.round}:${onlineState.turn}` : '';
+    const isNowMyTurn = Boolean(onlineState && onlineState.turn === myOnlineRole);
+    if (isNowMyTurn && turnKey && turnKey !== lastTurnKeyRef.current) {
+      setCurrent(null);
+      speech.reset();
+    }
+    lastTurnKeyRef.current = turnKey;
+  }, [myOnlineRole, onlineState, speech.reset]);
 
   const clearAutoStop = useCallback(() => {
     if (autoStopRef.current !== null) {
@@ -424,19 +431,30 @@ export function DuelVoiceView({
   }, [accent, current, handleOnlineTurnFinish, myOnlineTurn, onlineBusy, speech]);
 
   const handleOnlineSelfGrade = (grade: 'nailed' | 'almost' | 'retry') => {
-    if (!onlineRound || current || !myOnlineTurn) return;
-    const analysis = speech.grade(grade, {
+    if (!onlineRound || current || !myOnlineTurn || onlineBusy) return;
+    const baseScore = grade === 'nailed' ? 92 : grade === 'almost' ? 74 : 46;
+    const existing = speech.grade(grade, {
       targetText: onlineRound.target,
       level,
       mode: scoring,
       keywords: onlineRound.keywords,
       minWords: onlineRound.minWords,
     });
-    if (analysis) {
-      setCurrent(analysis);
-      resultsRef.current = [...resultsRef.current, analysis];
-      void submitOnlineScore(analysis);
-    }
+    const analysis: SpeechAnalysis = existing ?? {
+      transcript: '',
+      words: [],
+      axes: { accuracy: baseScore, fluency: baseScore, pace: baseScore, confidence: baseScore },
+      resonance: baseScore,
+      wpm: 0,
+      durationMs: 0,
+      reactionMs: null,
+      keywordHits: [],
+      hasAsr: false,
+      tone: grade === 'nailed' ? 'nailed' : grade === 'almost' ? 'close' : 'retry',
+    };
+    setCurrent(analysis);
+    resultsRef.current = [...resultsRef.current, analysis];
+    void submitOnlineScore(analysis);
   };
 
   const onlineRoundNumber = Math.min(rounds.length, Math.floor((onlineState?.round ?? 0)) + 1);
@@ -451,6 +469,7 @@ export function DuelVoiceView({
   const [coopRoom, setCoopRoom] = useState(
     () => `echo-coop-${Math.random().toString(36).slice(2, 7)}`,
   );
+  const [coopRoomDraft, setCoopRoomDraft] = useState(coopRoom);
   const coopScenario = getCoopScenario(coopScenarioId);
   const coopReportedRef = useRef(false);
   const coopFinishRef = useRef<() => void>(() => undefined);
@@ -528,6 +547,15 @@ export function DuelVoiceView({
     playUiClick();
   };
 
+  const switchTab = useCallback((next: 'duel' | 'coop') => {
+    if (next === tab) return;
+    clearAutoStop();
+    speech.cancel();
+    stopSpeaking();
+    setCoopStage((prev) => (prev === 'playing' ? 'setup' : prev));
+    setTab(next);
+  }, [clearAutoStop, speech, tab]);
+
   const coopRoles: [RoleCard, RoleCard] = coopSwapped
     ? [coopScenario.roles[1], coopScenario.roles[0]]
     : coopScenario.roles;
@@ -597,10 +625,10 @@ export function DuelVoiceView({
             <h2>Two voices, one little world.</h2>
           </div>
           <div className="ev-seg" role="group" aria-label="Practice mode">
-            <button type="button" className="ev-seg-btn" onClick={() => setTab('duel')}>
+            <button type="button" className="ev-seg-btn" onClick={() => switchTab('duel')}>
               ⚔️ Echo Duel
             </button>
-            <button type="button" className="ev-seg-btn is-active" onClick={() => setTab('coop')}>
+            <button type="button" className="ev-seg-btn is-active" onClick={() => switchTab('coop')}>
               🫶 Co-op Studio
             </button>
           </div>
@@ -616,9 +644,22 @@ export function DuelVoiceView({
           <label htmlFor="ev-coop-room">Voice room code</label>
           <input
             id="ev-coop-room"
-            value={coopRoom}
-            onChange={(event) => setCoopRoom(event.target.value.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 28))}
+            value={coopRoomDraft}
+            onChange={(event) => setCoopRoomDraft(event.target.value.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 28))}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && coopRoomDraft.trim().length >= 3) {
+                setCoopRoom(coopRoomDraft.trim());
+              }
+            }}
           />
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={coopRoomDraft.trim().length < 3 || coopRoomDraft.trim() === coopRoom}
+            onClick={() => setCoopRoom(coopRoomDraft.trim())}
+          >
+            Join room
+          </button>
           <span>Share this code with your partner, then both tap Join voice.</span>
         </div>
 
@@ -731,6 +772,7 @@ export function DuelVoiceView({
     onlineRole !== 'guest' &&
     !onlineMatch?.guestUsername &&
     (!onlineState || onlineState.guestName === 'Opponent');
+  const canStartDuel = Boolean(onlineState && !waitingForGuest);
 
   return (
     <div className="ev-view ev-duel">
@@ -740,10 +782,10 @@ export function DuelVoiceView({
           <h2>Two players. Five signals. One winner.</h2>
         </div>
         <div className="ev-seg" role="group" aria-label="Practice mode">
-          <button type="button" className="ev-seg-btn is-active" onClick={() => setTab('duel')}>
+          <button type="button" className="ev-seg-btn is-active" onClick={() => switchTab('duel')}>
             ⚔️ Echo Duel
           </button>
-          <button type="button" className="ev-seg-btn" onClick={() => setTab('coop')}>
+          <button type="button" className="ev-seg-btn" onClick={() => switchTab('coop')}>
             🫶 Co-op Studio
           </button>
         </div>
@@ -774,6 +816,8 @@ export function DuelVoiceView({
               setMatchId(createdId);
               setOnlineRole('host');
               setSummary(null);
+              resultsRef.current = [];
+              lastTurnKeyRef.current = '';
               onlineReportedRef.current = false;
               setOnlineNotice('Room ready. Share the invite link — your partner joins on their own device.');
             }}
@@ -862,10 +906,10 @@ export function DuelVoiceView({
                   isCapturing={speech.isCapturing}
                   isStarting={speech.isStarting}
                   onToggle={() => void handleOnlineMic()}
-                  disabled={!myOnlineTurn || Boolean(current) || onlineBusy}
-                  label={myOnlineTurn ? 'Speak your round' : 'Opponent’s turn'}
+                  disabled={!myOnlineTurn || !canStartDuel || Boolean(current) || onlineBusy}
+                  label={!canStartDuel ? 'Waiting for partner…' : myOnlineTurn ? 'Speak your round' : 'Opponent’s turn'}
                 />
-                {!speech.capabilities.recognition && myOnlineTurn && (
+                {!speech.capabilities.recognition && myOnlineTurn && canStartDuel && !current && (
                   <button type="button" className="btn" onClick={() => handleOnlineSelfGrade('nailed')}>
                     ✅ Studio: I said it
                   </button>
@@ -910,6 +954,8 @@ export function DuelVoiceView({
                 setOnlineMatch(null);
                 setOnlineRole(null);
                 setSummary(null);
+                resultsRef.current = [];
+                lastTurnKeyRef.current = '';
                 onlineReportedRef.current = false;
               }}
             >

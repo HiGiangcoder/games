@@ -142,6 +142,7 @@ export class SpeechCapture {
   private chunks: BlobPart[] = [];
 
   private recognition: SpeechRecognitionLike | null = null;
+  private recognitionActive = false;
   private recognitionRestarts = 0;
   private finalTranscript = '';
   private interimTranscript = '';
@@ -178,6 +179,7 @@ export class SpeechCapture {
     this.rmsTotal = 0;
     this.rmsSamples = 0;
     this.chunks = [];
+    this.recognitionActive = false;
     this.recognitionRestarts = 0;
     this.startedAt = performance.now();
 
@@ -283,6 +285,7 @@ export class SpeechCapture {
       recognition.onerror = (event) => {
         if (event.error === 'no-speech' || event.error === 'aborted') return;
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          this.recognitionActive = false;
           this.callbacks.onError?.(
             'Speech recognition was blocked. Your voice is still recorded, so you can use Studio mode.',
           );
@@ -305,8 +308,10 @@ export class SpeechCapture {
       };
 
       recognition.start();
+      this.recognitionActive = true;
     } catch {
       this.recognition = null;
+      this.recognitionActive = false;
     }
   }
 
@@ -447,7 +452,7 @@ export class SpeechCapture {
         durationMs,
       },
       blob,
-      hasAsr: Boolean(transcript) && getRecognitionConstructor() !== null,
+      hasAsr: this.recognitionActive,
     };
   }
 
@@ -487,6 +492,7 @@ export class SpeechCapture {
         // Already stopped.
       }
       this.recognition = null;
+      this.recognitionActive = false;
     }
     if (this.recorder && this.recorder.state !== 'inactive') {
       try {

@@ -48,6 +48,7 @@ export function useSpeechTurn(): SpeechTurnHook {
   const levelRef = useRef(0);
   const replayUrlRef = useRef<string | null>(null);
   const replayAudioRef = useRef<HTMLAudioElement | null>(null);
+  const mountedRef = useRef(true);
 
   const revokeReplay = useCallback(() => {
     if (replayUrlRef.current) {
@@ -102,28 +103,38 @@ export function useSpeechTurn(): SpeechTurnHook {
       try {
         await capture.start(
           {
-            onTranscript: (text) => setLiveTranscript(text),
+            onTranscript: (text) => {
+              if (mountedRef.current && captureRef.current === capture) setLiveTranscript(text);
+            },
             onLevel: (rms) => {
               levelRef.current = Math.min(1, rms * 7);
             },
             onSpeechStart: options.onSpeechStart,
             onError: (message) => {
-              if (message) setError(message);
+              if (message && mountedRef.current && captureRef.current === capture) setError(message);
             },
           },
           { accent: options.accent, reactionOffsetMs: options.reactionOffsetMs },
         );
+        if (!mountedRef.current || captureRef.current !== capture) {
+          capture.abort();
+          return false;
+        }
         setIsCapturing(true);
         setIsStarting(false);
         return true;
       } catch (err) {
-        captureRef.current = null;
-        releaseRef.current?.();
-        releaseRef.current = null;
-        setIsCapturing(false);
-        setIsStarting(false);
-        levelRef.current = 0;
-        setError(err instanceof Error ? err.message : 'Could not start the microphone.');
+        if (captureRef.current === capture) {
+          captureRef.current = null;
+          releaseRef.current?.();
+          releaseRef.current = null;
+          if (mountedRef.current) {
+            setIsCapturing(false);
+            setIsStarting(false);
+            setError(err instanceof Error ? err.message : 'Could not start the microphone.');
+          }
+          levelRef.current = 0;
+        }
         return false;
       }
     },
@@ -147,17 +158,24 @@ export function useSpeechTurn(): SpeechTurnHook {
       releaseRef.current?.();
       releaseRef.current = null;
       if (!raw) {
-        setError('The recording ended unexpectedly. Please try again.');
+        if (mountedRef.current) setError('The recording ended unexpectedly. Please try again.');
         return null;
       }
+      if (!mountedRef.current) return null;
       lastCaptureRef.current = raw;
       const analysis = analyzeSpeech(raw, options);
       setResult(analysis);
       setLiveTranscript(raw.transcript);
+      if (replayUrlRef.current) {
+        URL.revokeObjectURL(replayUrlRef.current);
+        replayUrlRef.current = null;
+      }
       if (raw.blob) {
         const url = URL.createObjectURL(raw.blob);
         replayUrlRef.current = url;
         setReplayUrl(url);
+      } else {
+        setReplayUrl(null);
       }
       return analysis;
     },
@@ -190,7 +208,9 @@ export function useSpeechTurn(): SpeechTurnHook {
   const clearError = useCallback(() => setError(null), []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       captureRef.current?.abort();
       captureRef.current = null;
       stopReplay();

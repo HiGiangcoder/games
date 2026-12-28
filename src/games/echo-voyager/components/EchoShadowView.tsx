@@ -21,6 +21,7 @@ interface EchoShadowViewProps {
   accent: VoiceAccent;
   scoring: ScoringMode;
   sessionSeed: number;
+  suspended?: boolean;
   onSessionComplete: (summary: ShadowSummary) => void;
   onAddVaultWord: (word: string, ipa?: string) => void;
   onOpenVault: () => void;
@@ -46,17 +47,19 @@ export function EchoShadowView({
   accent,
   scoring,
   sessionSeed,
+  suspended = false,
   onSessionComplete,
   onAddVaultWord,
   onOpenVault,
   onProgressScore,
 }: EchoShadowViewProps) {
+  const [runSeed, setRunSeed] = useState(0);
   const phrases = useMemo(() => {
     const base = getPhrasesForLevel(level);
     if (base.length === 0) return [];
-    const offset = Math.abs(sessionSeed) % base.length;
+    const offset = Math.abs(sessionSeed + runSeed * 3) % base.length;
     return [...base.slice(offset), ...base.slice(0, offset)].slice(0, PHRASES_PER_SESSION);
-  }, [level, sessionSeed]);
+  }, [level, sessionSeed, runSeed]);
 
   const [index, setIndex] = useState(0);
   const [combo, setCombo] = useState(0);
@@ -255,6 +258,7 @@ export function EchoShadowView({
 
   const handleRestartSet = () => {
     setSummary(null);
+    setRunSeed((value) => value + 1);
     completedRef.current = false;
     resultsRef.current = [];
     comboRef.current = 0;
@@ -267,9 +271,11 @@ export function EchoShadowView({
   };
 
   useEffect(() => {
+    if (suspended) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       if (event.key === ' ') {
         event.preventDefault();
         void handleToggleMic();
@@ -282,7 +288,7 @@ export function EchoShadowView({
       } else if (event.key === 'Enter') {
         event.preventDefault();
         if (summary) handleRestartSet();
-        else handleNext();
+        else if (currentResult || attempts >= 2) handleNext();
       }
     };
     window.addEventListener('keydown', onKey);

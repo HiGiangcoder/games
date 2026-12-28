@@ -19,8 +19,10 @@ import {
   completeVaultClear as applyVaultBonus,
   completeWarmup as applyDailyWarmup,
   currentAxes,
+  echoStorage,
   getHighScore,
   loadLounge,
+  localDateKey,
   previousAxes,
   recentAxes,
   recordSession,
@@ -43,7 +45,7 @@ import { DuelVoiceView, type DuelSummary } from './components/DuelVoiceView';
 import { EchoVaultDrawer } from './components/EchoVaultDrawer';
 import { DailyWarmup } from './components/DailyWarmup';
 import { SkyLoungeCanvas } from './renderer/SkyLoungeCanvas';
-import { playRadioTune, playStreakChord, playUiClick } from './renderer/soundEngine';
+import { playRadioTune, playStreakChord, playUiClick, disposeAudioEngine } from './renderer/soundEngine';
 import { disposeTts, warmUpVoices } from './engine/tts';
 import { releaseAllVoiceAudio } from './engine/audioBus';
 import { parseMatchParams } from '@/lib/multiplayer';
@@ -86,6 +88,7 @@ export default function EchoVoyager(_props: GameComponentProps) {
   });
   const [vaultOpen, setVaultOpen] = useState(false);
   const [warmupOpen, setWarmupOpen] = useState(false);
+  const [mobileTuningOpen, setMobileTuningOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [, setScore] = useState(0);
   const [best, setBest] = useState(() => getHighScore());
@@ -103,6 +106,7 @@ export default function EchoVoyager(_props: GameComponentProps) {
     return () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       disposeTts();
+      disposeAudioEngine();
       releaseAllVoiceAudio();
     };
   }, []);
@@ -317,6 +321,9 @@ export default function EchoVoyager(_props: GameComponentProps) {
     );
     if (!confirmed) return;
     const fresh = resetLoungeState();
+    echoStorage.remove('high-score');
+    bestRef.current = 0;
+    setBest(0);
     loungeRef.current = fresh;
     setLounge(fresh);
     setScore(0);
@@ -353,7 +360,8 @@ export default function EchoVoyager(_props: GameComponentProps) {
     return `${point.x.toFixed(1)},${point.y.toFixed(1)}`;
   }).join(' ');
 
-  const isToday = lounge.daily.date === new Date().toISOString().slice(0, 10);
+  const isToday = lounge.daily.date === localDateKey();
+  const modalOpen = vaultOpen || warmupOpen;
 
   return (
     <div className="ev-root">
@@ -492,12 +500,92 @@ export default function EchoVoyager(_props: GameComponentProps) {
             <span>🎙 {lounge.accent}</span>
           </div>
           <div className="ev-topbar-stats">
+            <button
+              type="button"
+              className="ev-mobile-tuning-btn"
+              onClick={() => setMobileTuningOpen((open) => !open)}
+              aria-expanded={mobileTuningOpen}
+            >
+              🎛 {lounge.level} · {lounge.accent}
+            </button>
             <span title="Resonance">♪ {lounge.resonance}</span>
             <span title="Signal crystals">◈ {lounge.signal}</span>
             <span title="Practice streak">🔥 {lounge.streak}</span>
             {lounge.streakShields > 0 && <span title="Streak shields">🛡 {lounge.streakShields}</span>}
           </div>
         </header>
+
+        {mobileTuningOpen && (
+          <div className="ev-mobile-tuning-panel">
+            <div className="ev-field">
+              <span className="ev-field-label">Level</span>
+              <div className="ev-pill-row">
+                {(['A2', 'B1', 'B2', 'C1'] as CefrLevel[]).map((level) => (
+                  <button
+                    key={level}
+                    type="button"
+                    className={`ev-pill ${lounge.level === level ? 'is-active' : ''}`.trim()}
+                    onClick={() => updateLounge((state) => withLevel(state, level))}
+                  >
+                    {level}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="ev-field">
+              <span className="ev-field-label">Voice</span>
+              <div className="ev-pill-row">
+                {(['US', 'UK', 'AU'] as VoiceAccent[]).map((accent) => (
+                  <button
+                    key={accent}
+                    type="button"
+                    className={`ev-pill ${lounge.accent === accent ? 'is-active' : ''}`.trim()}
+                    onClick={() => updateLounge((state) => withAccent(state, accent))}
+                  >
+                    {accent}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="ev-field">
+              <span className="ev-field-label">Subtitles</span>
+              <div className="ev-pill-row">
+                {([
+                  ['full', 'Full'],
+                  ['keywords', 'Key'],
+                  ['blind', 'Blind'],
+                ] as Array<[SubtitleMode, string]>).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`ev-pill ${lounge.subtitle === value ? 'is-active' : ''}`.trim()}
+                    onClick={() => updateLounge((state) => withSubtitle(state, value))}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="ev-field">
+              <span className="ev-field-label">Scoring</span>
+              <div className="ev-pill-row">
+                {([
+                  ['encouraging', 'Encouraging'],
+                  ['strict', 'Strict'],
+                ] as Array<[ScoringMode, string]>).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`ev-pill ${lounge.scoring === value ? 'is-active' : ''}`.trim()}
+                    onClick={() => updateLounge((state) => withScoring(state, value))}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {tab === 'lounge' && (
           <div className="ev-lounge">
@@ -808,6 +896,7 @@ export default function EchoVoyager(_props: GameComponentProps) {
             accent={lounge.accent}
             scoring={lounge.scoring}
             sessionSeed={sessionSeed}
+            suspended={modalOpen}
             onSessionComplete={handleShadowComplete}
             onAddVaultWord={handleAddVaultWord}
             onOpenVault={() => setVaultOpen(true)}
@@ -822,6 +911,7 @@ export default function EchoVoyager(_props: GameComponentProps) {
             subtitle={lounge.subtitle}
             scoring={lounge.scoring}
             citiesUnlocked={lounge.citiesUnlocked}
+            suspended={modalOpen}
             onAddVaultWord={handleAddVaultWord}
             onOpenVault={() => setVaultOpen(true)}
             onCompleteEpisode={handleDialogueComplete}
@@ -835,6 +925,7 @@ export default function EchoVoyager(_props: GameComponentProps) {
             accent={lounge.accent}
             scoring={lounge.scoring}
             sessionSeed={sessionSeed}
+            suspended={modalOpen}
             onSessionComplete={handleSpeedComplete}
             onAddVaultWord={handleAddVaultWord}
             onOpenVault={() => setVaultOpen(true)}

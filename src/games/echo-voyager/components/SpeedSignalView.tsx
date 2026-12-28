@@ -23,6 +23,7 @@ interface SpeedSignalViewProps {
   accent: VoiceAccent;
   scoring: ScoringMode;
   sessionSeed: number;
+  suspended?: boolean;
   onSessionComplete: (summary: SpeedSummary) => void;
   onAddVaultWord: (word: string, ipa?: string) => void;
   onOpenVault: () => void;
@@ -45,12 +46,14 @@ export function SpeedSignalView({
   accent,
   scoring,
   sessionSeed,
+  suspended = false,
   onSessionComplete,
   onAddVaultWord,
   onOpenVault,
   onProgressScore,
 }: SpeedSignalViewProps) {
-  const deck = useMemo(() => buildSpeedDeck(sessionSeed + 17), [sessionSeed]);
+  const [runSeed, setRunSeed] = useState(0);
+  const deck = useMemo(() => buildSpeedDeck(sessionSeed + 17 + runSeed * 31), [sessionSeed, runSeed]);
   const [running, setRunning] = useState(false);
   const [timeLeft, setTimeLeft] = useState(TOTAL_SECONDS);
   const [promptTime, setPromptTime] = useState(PROMPT_SECONDS);
@@ -76,6 +79,7 @@ export function SpeedSignalView({
   const reactionsRef = useRef<number[]>([]);
   const missesRef = useRef<Array<{ word: string; ipa?: string }>>([]);
   const finishRef = useRef<() => void>(() => undefined);
+  const finishTurnRef = useRef<() => Promise<void>>(async () => undefined);
   const advanceRef = useRef<(scored: boolean) => void>(() => undefined);
   const autoStopRef = useRef<number | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
@@ -206,6 +210,8 @@ export function SpeedSignalView({
     }
   }, [accent, applyResult, level, prompt, scoring, speech]);
 
+  finishTurnRef.current = finishTurn;
+
   const handleToggleMic = useCallback(async () => {
     if (!running || lastAnalysis) return;
     unlockAudioEngine();
@@ -221,7 +227,7 @@ export function SpeedSignalView({
     });
     if (started) {
       autoStopRef.current = window.setTimeout(() => {
-        void finishTurn();
+        void finishTurnRef.current();
       }, CAPTURE_LIMIT_MS);
     }
   }, [accent, finishTurn, lastAnalysis, running, speech]);
@@ -238,6 +244,7 @@ export function SpeedSignalView({
     unlockAudioEngine();
     playUiClick();
     clearTimers();
+    setRunSeed((value) => value + 1);
     setRunning(true);
     timeLeftRef.current = TOTAL_SECONDS;
     promptTimeRef.current = PROMPT_SECONDS;
@@ -288,9 +295,11 @@ export function SpeedSignalView({
   }, [running, speech.isCapturing, lastAnalysis]);
 
   useEffect(() => {
+    if (suspended) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       if (event.key === ' ') {
         event.preventDefault();
         if (!running) beginRun();
@@ -451,18 +460,20 @@ export function SpeedSignalView({
           </div>
         )}
 
-        {!lastAnalysis && !speech.isCapturing && (
+        {!lastAnalysis && (
           <div className="ev-controls ev-speed-controls">
             <MicButton
               isCapturing={speech.isCapturing}
               isStarting={speech.isStarting}
               onToggle={() => void handleToggleMic()}
-              label="Tap to answer"
+              label={speech.isCapturing ? 'Tap to stop' : 'Tap to answer'}
               hint="Space"
             />
-            <button type="button" className="btn btn-ghost" onClick={() => advanceRef.current(false)}>
-              Skip signal
-            </button>
+            {!speech.isCapturing && (
+              <button type="button" className="btn btn-ghost" onClick={() => advanceRef.current(false)}>
+                Skip signal
+              </button>
+            )}
           </div>
         )}
 

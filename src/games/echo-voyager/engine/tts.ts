@@ -46,6 +46,8 @@ let pendingFinish: (() => void) | null = null;
 let activeRelease: (() => void) | null = null;
 let activeAudio: HTMLAudioElement | null = null;
 let voicesWarmed = false;
+let visibilityHandler: (() => void) | null = null;
+let playbackGen = 0;
 const voiceCache = new Map<VoiceAccent, SpeechSynthesisVoice>();
 let voicesPromise: Promise<SpeechSynthesisVoice[]> | null = null;
 
@@ -119,9 +121,12 @@ export function warmUpVoices(): void {
     for (const accent of Object.keys(ACCENT_LANG) as VoiceAccent[]) pickVoice(voices, accent);
   });
   // Speech synthesis can drop queued work when the tab is hidden; resume on return.
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && window.speechSynthesis.speaking) window.speechSynthesis.resume();
-  });
+  if (!visibilityHandler) {
+    visibilityHandler = () => {
+      if (!document.hidden && window.speechSynthesis.speaking) window.speechSynthesis.resume();
+    };
+    document.addEventListener('visibilitychange', visibilityHandler);
+  }
 }
 
 export function speechSynthesisSupported(): boolean {
@@ -129,6 +134,7 @@ export function speechSynthesisSupported(): boolean {
 }
 
 export function stopSpeaking(): void {
+  playbackGen += 1;
   // Settle the active playback first so it cannot fall back to TTS afterwards.
   const finish = pendingFinish;
   pendingFinish = null;
@@ -192,6 +198,7 @@ function playClip(url: string, rate: number): Promise<ClipOutcome> {
       if (settled) return;
       settled = true;
       if (timeout) window.clearTimeout(timeout);
+      audio.onloadedmetadata = null;
       audio.onended = null;
       audio.onerror = null;
       if (pendingFinish === cancel) pendingFinish = null;
@@ -314,12 +321,14 @@ export function speakText(text: string, options: SpeakOptions = {}): Promise<voi
   const rate = clamp(options.rate ?? 1, 0.55, 1.4);
   const pitch = options.pitch ?? 1;
   stopSpeaking();
+  const gen = playbackGen;
 
   const clip = options.preferTts ? null : getSampleAudio(line, accent);
   if (clip) {
-    return playClip(clip, rate).then((outcome) =>
-      outcome === 'failed' ? speakWithSynth(line, accent, rate, pitch) : undefined,
-    );
+    return playClip(clip, rate).then((outcome) => {
+      if (gen !== playbackGen || outcome !== 'failed') return undefined;
+      return speakWithSynth(line, accent, rate, pitch);
+    });
   }
   return speakWithSynth(line, accent, rate, pitch);
 }
@@ -329,4 +338,9 @@ export function disposeTts(): void {
   stopSpeaking();
   activeRelease?.();
   activeRelease = null;
+  if (visibilityHandler && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', visibilityHandler);
+    visibilityHandler = null;
+  }
+  voicesWarmed = false;
 }

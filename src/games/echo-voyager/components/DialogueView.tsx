@@ -37,6 +37,7 @@ interface DialogueViewProps {
   subtitle: SubtitleMode;
   scoring: ScoringMode;
   citiesUnlocked: string[];
+  suspended?: boolean;
   onAddVaultWord: (word: string, ipa?: string) => void;
   onOpenVault: () => void;
   onCompleteEpisode: (summary: DialogueSummary) => void;
@@ -86,7 +87,11 @@ function evaluateBranches(
       : 0;
     const hits = branch.keywords.filter((keyword) => {
       const needle = keyword.toLowerCase();
-      return heard.some((token) => token === needle || token.startsWith(needle) || needle.startsWith(token));
+      return heard.some(
+        (token) =>
+          token === needle ||
+          (token.length >= 3 && needle.length >= 3 && (token.startsWith(needle) || needle.startsWith(token))),
+      );
     });
     const coverage = hits.length / Math.max(1, Math.min(3, branch.keywords.length));
     const lengthScore = Math.min(1, wordCount / Math.max(4, branch.keywords.length + 2));
@@ -103,6 +108,7 @@ export function DialogueView({
   subtitle,
   scoring,
   citiesUnlocked,
+  suspended = false,
   onAddVaultWord,
   onOpenVault,
   onCompleteEpisode,
@@ -184,6 +190,11 @@ export function DialogueView({
   const chooseBranch = useCallback(
     (branchScore: BranchScore, spoken: boolean, transcript?: string) => {
       if (!turn) return;
+      if (autoStopRef.current !== null) {
+        window.clearTimeout(autoStopRef.current);
+        autoStopRef.current = null;
+      }
+      speech.cancel();
       setSelected(branchScore);
       setPhase('reply');
       setNotice(null);
@@ -193,7 +204,7 @@ export function DialogueView({
       } else {
         playUiClick();
       }
-      if (spoken) {
+      if (spoken && missionMode === 'guided') {
         const heardText = transcript ?? speech.liveTranscript;
         const matches = alignWords(branchScore.branch.text, heardText, scoring);
         matches
@@ -207,7 +218,7 @@ export function DialogueView({
         if (branchScore.score < 0.42) playMissTick();
       }
     },
-    [onAddVaultWord, scoring, speech.liveTranscript, turn],
+    [missionMode, onAddVaultWord, scoring, speech, turn],
   );
 
   const evaluate = useCallback(
@@ -289,6 +300,12 @@ export function DialogueView({
   const finishEpisode = useCallback(() => {
     if (!activeEpisode || completedRef.current) return;
     completedRef.current = true;
+    if (autoStopRef.current !== null) {
+      window.clearTimeout(autoStopRef.current);
+      autoStopRef.current = null;
+    }
+    speech.cancel();
+    stopSpeaking();
     const collected = resultsRef.current;
     const axes = collected.length > 0
       ? averageAxes(collected.map((item) => item.axes))
@@ -319,7 +336,12 @@ export function DialogueView({
   };
 
   const backToPicker = () => {
+    if (autoStopRef.current !== null) {
+      window.clearTimeout(autoStopRef.current);
+      autoStopRef.current = null;
+    }
     stopSpeaking();
+    speech.cancel();
     speech.reset();
     setActiveEpisode(null);
     setSummary(null);
@@ -338,9 +360,11 @@ export function DialogueView({
   };
 
   useEffect(() => {
+    if (suspended) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       if (event.key === ' ') {
         event.preventDefault();
         void handleToggleMic();
@@ -524,7 +548,7 @@ export function DialogueView({
             <p className="ev-npc-text is-hidden">
               {isNpcSpeaking ? 'Listening…' : 'Audio-only mode — tap Listen, then reveal if you need it.'}
             </p>
-          ) : subtitle === 'keywords' ? (
+          ) : subtitle === 'keywords' && !revealNpc ? (
             <p className="ev-npc-keywords">{keywords.join(' · ')}</p>
           ) : (
             <p className="ev-npc-text">{turn.npc}</p>
@@ -601,7 +625,7 @@ export function DialogueView({
                     <p className="ev-branch-mission">{branch.mission}</p>
                   )}
                   {showVi && (
-                    <p className="ev-branch-vi">{missionMode === 'guided' ? branch.translation : branch.mission}</p>
+                    <p className="ev-branch-vi">{branch.translation}</p>
                   )}
                   <div className="ev-branch-keywords">
                     {branch.keywords.map((keyword) => (

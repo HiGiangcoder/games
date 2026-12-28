@@ -44,12 +44,12 @@ const IPA: Record<string, string> = {
   weekend: '/ˌwiːkˈend/',
   wondering: '/ˈwʌn.dər.ɪŋ/',
   worthwhile: '/ˌwɜːθˈwaɪl/',
-  "i'm": '/aɪm/',
-  "i'd": '/aɪd/',
-  "i've": '/aɪv/',
-  "couldn't": '/ˈkʊd.ənt/',
-  "didn't": '/ˈdɪd.ənt/',
-  "wouldn't": '/ˈwʊd.ənt/',
+  im: '/aɪm/',
+  id: '/aɪd/',
+  ive: '/aɪv/',
+  couldnt: '/ˈkʊd.ənt/',
+  didnt: '/ˈdɪd.ənt/',
+  wouldnt: '/ˈwʊd.ənt/',
 };
 
 function buildWords(text: string, stress: number[]): PhraseWord[] {

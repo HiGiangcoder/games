@@ -223,7 +223,9 @@ function keywordHits(keywords: string[] | undefined, transcript: string): string
     const needle = normalizeWord(keyword);
     if (!needle) continue;
     const found = heard.some(
-      (token) => token === needle || token.startsWith(needle) || needle.startsWith(token),
+      (token) =>
+        token === needle ||
+        (token.length >= 3 && needle.length >= 3 && (token.startsWith(needle) || needle.startsWith(token))),
     );
     if (found) hits.push(keyword);
   }
@@ -267,6 +269,9 @@ export function analyzeSpeech(result: CaptureResult, options: AnalyzeOptions): S
   const durationMs = Math.max(500, result.durationMs);
   const wpm = heardCount > 0 ? Math.round((heardCount / durationMs) * 60_000) : 0;
   const hits = keywordHits(keywords, transcript);
+  const audioOnly = !result.hasAsr;
+  const pauses = result.metrics.pauses;
+  const speakingRatio = clamp(result.metrics.speakingMs / durationMs, 0, 1);
 
   let words: WordMatch[] = [];
   let accuracy: number;
@@ -284,22 +289,40 @@ export function analyzeSpeech(result: CaptureResult, options: AnalyzeOptions): S
     if (heardCount === 0) accuracy = 0;
   }
 
+  let confidence = confidenceScore(result);
+
   if (selfGrade) {
     accuracy = selfGrade === 'nailed' ? 95 : selfGrade === 'almost' ? 74 : 46;
+  } else if (audioOnly) {
+    accuracy = speakingRatio > 0.08
+      ? clamp(48 + speakingRatio * 34 + (confidence - 50) * 0.2, 35, 82)
+      : 18;
   }
 
   const fillers = countFillers(transcript);
-  const pauses = result.metrics.pauses;
-  const speakingRatio = result.metrics.speakingMs / durationMs;
   let fluency = 100 - pauses * 9 - fillers * 7;
   if (speakingRatio < 0.22) fluency -= 22;
-  if (heardCount === 0) fluency = 10;
+  if (audioOnly) {
+    fluency = speakingRatio > 0.08 ? clamp(100 - pauses * 9 - Math.max(0, 0.35 - speakingRatio) * 65, 25, 95) : 15;
+  } else if (heardCount === 0) {
+    fluency = 10;
+  }
   fluency = clamp(fluency, 0, 100);
 
-  let pace = paceScore(wpm, level, shortPhrase || (targetText ? displayTokens(targetText).length < 8 : false));
-  let confidence = confidenceScore(result);
+  let pace: number;
+  if (audioOnly) {
+    const expectedMs = targetText.trim()
+      ? Math.max(1200, displayTokens(targetText).length * 420)
+      : Math.max(1800, (minWords || 5) * 420);
+    const ratio = durationMs / expectedMs;
+    pace = speakingRatio > 0.08
+      ? clamp(100 - Math.abs(1 - ratio) * 45, 35, 95)
+      : 20;
+  } else {
+    pace = paceScore(wpm, level, shortPhrase || (targetText ? displayTokens(targetText).length < 8 : false));
+  }
 
-  if (mode === 'encouraging' && heardCount > 0) {
+  if (mode === 'encouraging' && (heardCount > 0 || (audioOnly && speakingRatio > 0.08))) {
     accuracy = clamp(accuracy * 1.08 + 3, 0, 100);
     fluency = clamp(fluency * 1.05 + 5, 0, 100);
     pace = clamp(pace * 1.04 + 4, 0, 100);

@@ -196,7 +196,7 @@ export function SkyLoungeCanvas({ upgrades, tint, resonance, streak }: SkyLounge
           drop.y += drop.speed * dt;
           if (drop.y > height * 0.78) {
             drop.y = -20;
-            drop.x = (drop.x + 137) % width;
+            drop.x = (drop.x + 137) % 1000;
           }
           const dx = (drop.x / 1000) * width;
           ctx.beginPath();

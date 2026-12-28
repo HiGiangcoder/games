@@ -85,6 +85,7 @@ export function DailyWarmup({ level, accent, scoring, done, onComplete, onClose 
   const speech = useSpeechTurn();
   const autoStopRef = useRef<number | null>(null);
   const completedRef = useRef(false);
+  const alreadyDoneRef = useRef(done);
   const finishRef = useRef<() => void>(() => undefined);
   const step = steps[stepIndex];
 
@@ -146,7 +147,7 @@ export function DailyWarmup({ level, accent, scoring, done, onComplete, onClose 
     if (!step) return;
     unlockAudioEngine();
     playUiClick();
-    void speakText(step.targetText || idiom.example, { accent, rate: 0.9 });
+    void speakText(step.targetText || step.instruction, { accent, rate: 0.9 });
   };
 
   const finishWarmup = useCallback(() => {
@@ -162,6 +163,8 @@ export function DailyWarmup({ level, accent, scoring, done, onComplete, onClose 
 
   const handleNext = () => {
     if (!step) return;
+    clearAutoStop();
+    stopSpeaking();
     if (stepIndex >= steps.length - 1) {
       finishWarmup();
       return;
@@ -188,7 +191,7 @@ export function DailyWarmup({ level, accent, scoring, done, onComplete, onClose 
           <p className="ev-eyebrow">Daily 3-minute ritual</p>
           <h2>Warmup complete 🌙</h2>
           <p className="ev-lead">
-            {done
+            {alreadyDoneRef.current
               ? 'You already banked today’s warmup bonus. This run was extra practice — your vocal cords thank you.'
               : 'Your daily bonus is banked. The idiom is now saved in your constellation of familiar phrases.'}
           </p>
