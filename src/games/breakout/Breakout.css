@@ -11,7 +11,7 @@
 
 .breakout-frame {
   position: relative;
-  width: min(100%, 760px);
+  width: min(100%, 760px, calc((100dvh - 220px) * 760 / 520));
   aspect-ratio: 760 / 520;
   border-radius: 14px;
   overflow: hidden;
@@ -19,6 +19,10 @@
   background: radial-gradient(circle at 50% 25%, #0e1a3a 0%, #050a1b 100%);
   box-shadow: 0 22px 48px -20px rgba(0, 0, 0, 0.88), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   touch-action: none;
+}
+
+.game-shell-stage:fullscreen .breakout-frame {
+  width: min(100%, 960px, calc((100dvh - 170px) * 760 / 520));
 }
 
 .breakout-canvas {

@@ -15,6 +15,7 @@ import {
 import { createMatchFastLink, type MatchFastLink } from '@/lib/matchTransport';
 import { InvitePanel } from '@/components/InvitePanel';
 import { ChatTrigger } from '@/components/chat/ChatTrigger';
+import { GameHud } from '@/components/GameHud';
 import './BlockStack.css';
 
 type Phase = 'ready' | 'playing' | 'gameover';
@@ -72,15 +73,16 @@ const SYNC_MS = 120;
 const CHECKPOINT_MS = 1200;
 const SPRINT_BEST_KEY = 'sprint40Best';
 
-// The 7 standard tetrominoes (4 cells each), in their classic spawn orientations.
+// The 7 standard tetrominoes (4 cells each), in standard SRS square bounding boxes
+// (I: 4x4, O: 2x2, T/S/Z/J/L: 3x3) so rotation happens in-place with zero drift.
 const PIECE_SETS: PieceSet[] = [
-  { id: 1, color: '#f43f5e', m: [[0, 0, 0, 0], [1, 1, 1, 1]] },
+  { id: 1, color: '#f43f5e', m: [[0, 0, 0, 0], [1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0]] },
   { id: 2, color: '#fbbf24', m: [[1, 1], [1, 1]] },
-  { id: 3, color: '#a78bfa', m: [[0, 1, 0], [1, 1, 1]] },
-  { id: 4, color: '#38bdf8', m: [[0, 1, 1], [1, 1, 0]] },
-  { id: 5, color: '#fb923c', m: [[1, 1, 0], [0, 1, 1]] },
-  { id: 6, color: '#4ade80', m: [[1, 0, 0], [1, 1, 1]] },
-  { id: 7, color: '#f472b6', m: [[0, 0, 1], [1, 1, 1]] },
+  { id: 3, color: '#a78bfa', m: [[0, 1, 0], [1, 1, 1], [0, 0, 0]] },
+  { id: 4, color: '#38bdf8', m: [[0, 1, 1], [1, 1, 0], [0, 0, 0]] },
+  { id: 5, color: '#fb923c', m: [[1, 1, 0], [0, 1, 1], [0, 0, 0]] },
+  { id: 6, color: '#4ade80', m: [[1, 0, 0], [1, 1, 1], [0, 0, 0]] },
+  { id: 7, color: '#f472b6', m: [[0, 0, 1], [1, 1, 1], [0, 0, 0]] },
 ];
 
 const ID_TO_COLOR: Record<string, string> = { '0': '' };
@@ -160,16 +162,6 @@ function toPts(m: number[][], ox: number, oy: number): Point[] {
 
 function matrixToPoints(m: number[][]): Point[] {
   return toPts(m, 0, 0);
-}
-
-function centroid(pts: Point[]): Point {
-  let sx = 0;
-  let sy = 0;
-  for (const p of pts) {
-    sx += p.x;
-    sy += p.y;
-  }
-  return { x: sx / pts.length, y: sy / pts.length };
 }
 
 function makeBoard(): (string | null)[][] {
@@ -389,6 +381,7 @@ export default function BlockStackGame(_props: GameComponentProps) {
 
   /** Publish the local result into the lobby (guarded: only while running, once). */
   const writeDone = useCallback(async (result: NonNullable<LobbyState['result']>): Promise<void> => {
+    if (uiModeRef.current !== '1v1') return;
     localResultRef.current = result;
     const id = matchIdRef.current;
     if (!id || resultWrittenRef.current || lobbyRef.current?.phase !== 'running') return;
@@ -418,6 +411,7 @@ export default function BlockStackGame(_props: GameComponentProps) {
   /** Publish my board snapshot via instant P2P (~25ms) + coalesced single-PATCH checkpoint (zero GET!). */
   const sendState = useCallback(
     async (forceCheckpoint = false): Promise<void> => {
+      if (uiModeRef.current !== '1v1') return;
       const id = matchIdRef.current;
       const r = roleRef.current;
       if (!id || !r) return;
@@ -443,6 +437,8 @@ export default function BlockStackGame(_props: GameComponentProps) {
    */
   const publishEnd = useCallback(
     (result: NonNullable<LobbyState['result']>) => {
+      if (uiModeRef.current !== '1v1') return;
+      localResultRef.current = result;
       const id = matchIdRef.current;
       const r = roleRef.current;
       if (!id || !r) return;
@@ -555,16 +551,9 @@ export default function BlockStackGame(_props: GameComponentProps) {
     const piece = pieceRef.current;
     if (!piece || phaseRef.current !== 'playing') return;
     const m = dir === 'cw' ? rotateMatrixCW(piece.matrix) : rotateMatrixCCW(piece.matrix);
-    const oldPts = toPts(piece.matrix, piece.x, piece.y);
-    const newBase = matrixToPoints(m);
-    if (oldPts.length === 0 || newBase.length === 0) return;
-    const c0 = centroid(oldPts);
-    const c1 = centroid(newBase);
-    const baseX = Math.round(c0.x - c1.x);
-    const baseY = Math.round(c0.y - c1.y);
     for (const k of KICK_OFFSETS) {
-      const nx = baseX + k.x;
-      const ny = baseY + k.y;
+      const nx = piece.x + k.x;
+      const ny = piece.y + k.y;
       if (!collides(boardRef.current, toPts(m, nx, ny))) {
         piece.matrix = m;
         piece.x = nx;
@@ -576,15 +565,19 @@ export default function BlockStackGame(_props: GameComponentProps) {
   }, []);
 
   const hardDrop = useCallback(() => {
+    const piece = pieceRef.current;
+    if (!piece || phaseRef.current !== 'playing') return;
     let cells = 0;
-    while (stepDown()) {
+    while (!collides(boardRef.current, toPts(piece.matrix, piece.x, piece.y + 1))) {
+      piece.y += 1;
       cells += 1;
     }
     if (cells > 0) {
       addScore(cells * 2);
       playSfx('drop');
     }
-  }, [addScore, stepDown]);
+    lockPiece();
+  }, [addScore, lockPiece]);
 
   const startGame = useCallback(() => {
     boardRef.current = makeBoard();
@@ -615,19 +608,21 @@ export default function BlockStackGame(_props: GameComponentProps) {
     toppedOutRef.current = false;
     localResultRef.current = null;
     resultWrittenRef.current = false;
+    lastBoardSigRef.current = '';
+    boardRef.current = makeBoard();
+    pieceRef.current = null;
+    opponentRef.current = null;
+    setOpponent(null);
     setSprintResult(null);
     setElapsed(0);
     elapsedRef.current = 0;
     syncPhase('ready');
     const id = matchIdRef.current;
     if (id && lobbyRef.current?.phase === 'done') {
-      await mergeMatchState(id, (state) => {
-        const lb = state.lobby as LobbyState | undefined;
-        if (!lb || lb.phase !== 'done') return state;
-        return {
-          ...state,
-          lobby: { ...lb, phase: 'lobby', ready: { host: false, guest: false }, startedAt: null, result: null },
-        };
+      await updateMatchState(id, {
+        statePatch: { players: {} },
+        lobbyPatch: { phase: 'lobby', ready: { host: false, guest: false }, startedAt: null, result: null },
+        status: 'playing',
       });
     }
   }, [syncPhase]);
@@ -663,27 +658,42 @@ export default function BlockStackGame(_props: GameComponentProps) {
     setUiMode(next);
     if (next !== '1v1') {
       rulesRef.current = next;
+      if (phaseRef.current === 'gameover') {
+        boardRef.current = makeBoard();
+        pieceRef.current = null;
+        setSprintResult(null);
+        setElapsed(0);
+        elapsedRef.current = 0;
+        syncPhase('ready');
+      }
     } else if (lobbyRef.current?.phase === 'running' && phaseRef.current === 'ready') {
       // Catch up if the match started while the player was in another view.
       rulesRef.current = lobbyRef.current.rules;
       startGame();
+    } else if (phaseRef.current === 'gameover') {
+      boardRef.current = makeBoard();
+      pieceRef.current = null;
+      setSprintResult(null);
+      setElapsed(0);
+      elapsedRef.current = 0;
+      syncPhase('ready');
     }
     playSfx('switch');
-  }, [startGame]);
+  }, [startGame, syncPhase]);
 
   // Gravity loop: sprint40 uses a fixed tick (no speed-up), marathon speeds up
   // gently with score (slower ramp: start 800ms, -12ms per 100 points, floor 150ms).
+  const tickMs =
+    rulesRef.current === 'sprint40'
+      ? SPRINT_TICK_MS
+      : Math.max(150, 800 - Math.floor(score / 100) * 12);
   useEffect(() => {
     if (phase !== 'playing') return;
-    const tickMs =
-      rulesRef.current === 'sprint40'
-        ? SPRINT_TICK_MS
-        : Math.max(150, 800 - Math.floor(score / 100) * 12);
     const timer = window.setInterval(() => {
       stepDown();
     }, tickMs);
     return () => window.clearInterval(timer);
-  }, [phase, score, stepDown]);
+  }, [phase, tickMs, stepDown]);
 
   // Sprint timer (counts up, displayed in the left panel).
   useEffect(() => {
@@ -700,6 +710,17 @@ export default function BlockStackGame(_props: GameComponentProps) {
   // Keyboard controls
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       const phaseNow = phaseRef.current;
       if (phaseNow === 'ready') {
         if (e.code === 'Enter' && uiModeRef.current !== '1v1') {
@@ -908,6 +929,11 @@ export default function BlockStackGame(_props: GameComponentProps) {
       toppedOutRef.current = false;
       localResultRef.current = null;
       resultWrittenRef.current = false;
+      lastBoardSigRef.current = '';
+      boardRef.current = makeBoard();
+      pieceRef.current = null;
+      opponentRef.current = null;
+      setOpponent(null);
       setSprintResult(null);
       setElapsed(0);
       elapsedRef.current = 0;
@@ -954,6 +980,19 @@ export default function BlockStackGame(_props: GameComponentProps) {
   useEffect(() => {
     drawOpponent();
   }, [drawOpponent, opponent]);
+
+  // Redraw canvases cleanly on resize / fullscreen toggle.
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      draw();
+      drawOpponent();
+    });
+    if (canvasRef.current) ro.observe(canvasRef.current);
+    if (nextCanvasRef.current) ro.observe(nextCanvasRef.current);
+    if (opponentCanvasRef.current) ro.observe(opponentCanvasRef.current);
+    return () => ro.disconnect();
+  }, [draw, drawOpponent, uiMode, matchId]);
 
   const myReady = lobby ? (role === 'host' ? lobby.ready.host : lobby.ready.guest) : false;
   const opponentReady = lobby ? (role === 'host' ? lobby.ready.guest : lobby.ready.host) : false;
@@ -1010,7 +1049,7 @@ export default function BlockStackGame(_props: GameComponentProps) {
             </button>
           </div>
 
-          {showSprint && (
+          {showSprint ? (
             <>
               <div className="block-stack-stat">
                 <span className="block-stack-stat-label">Time</span>
@@ -1024,6 +1063,12 @@ export default function BlockStackGame(_props: GameComponentProps) {
                 </span>
               </div>
             </>
+          ) : (
+            <GameHud
+              score={score}
+              best={highScore}
+              stats={[{ label: 'Lines', value: String(lines) }]}
+            />
           )}
 
           {uiMode === '1v1' && (
@@ -1142,7 +1187,9 @@ export default function BlockStackGame(_props: GameComponentProps) {
                   <p>
                     {lobby?.result?.reason === 'finish'
                       ? `First to ${SPRINT_LINES} lines${lobby.result.timeMs != null ? ` in ${formatTime(lobby.result.timeMs)}` : ''}.`
-                      : 'Your opponent stayed alive longer.'}
+                      : versusWon
+                        ? 'Your opponent topped out.'
+                        : 'Your opponent stayed alive longer.'}
                   </p>
                   <button type="button" className="btn btn-primary" onClick={() => void backToLobby()}>
                     Return to lobby

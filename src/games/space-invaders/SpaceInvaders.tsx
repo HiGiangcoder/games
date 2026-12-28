@@ -379,6 +379,7 @@ export default function SpaceInvaders() {
     s.floats = [];
     s.bannerTimer = 1.6;
     s.bannerText = 'WAVE 1';
+    inputRef.current = { left: false, right: false, fire: false };
     syncHud(s);
     playSfx('start');
   }, [syncHud]);
@@ -572,91 +573,112 @@ export default function SpaceInvaders() {
         }
       }
 
-      // Bullets movement & collisions
+      // Bullets movement & collisions (sub-stepped to prevent tunneling through bunkers)
+      const subSteps = 3;
+      const subDt = dt / subSteps;
       for (let i = s.bullets.length - 1; i >= 0; i -= 1) {
         const b = s.bullets[i];
-        b.x += b.vx * dt;
-        b.y += b.vy * dt;
+        let bulletRemoved = false;
 
-        if (b.y < -12 || b.y > LOGICAL_H + 12 || b.x < -12 || b.x > LOGICAL_W + 12) {
-          s.bullets.splice(i, 1);
-          continue;
-        }
+        for (let step = 0; step < subSteps; step += 1) {
+          b.x += b.vx * subDt;
+          b.y += b.vy * subDt;
 
-        // Bunker erosion
-        let consumed = false;
-        for (let k = s.bunkers.length - 1; k >= 0; k -= 1) {
-          const cell = s.bunkers[k];
-          if (
-            b.x >= cell.x - 2 &&
-            b.x <= cell.x + cell.w + 2 &&
-            b.y >= cell.y - 4 &&
-            b.y <= cell.y + cell.h + 4
-          ) {
-            cell.hp -= 1;
-            if (cell.hp <= 0) s.bunkers.splice(k, 1);
-            spawnBurst(s, b.x, b.y, '#34d399', 2);
-            consumed = true;
+          if (b.y < -12 || b.y > LOGICAL_H + 12 || b.x < -12 || b.x > LOGICAL_W + 12) {
+            s.bullets.splice(i, 1);
+            bulletRemoved = true;
             break;
           }
-        }
-        if (consumed) {
-          s.bullets.splice(i, 1);
-          continue;
-        }
 
-        if (b.fromPlayer) {
-          // Check UFO
-          if (s.ufo.active && Math.abs(b.x - s.ufo.x) < 24 && Math.abs(b.y - s.ufo.y) < 14) {
-            s.score += s.ufo.pts;
-            if (s.score > s.best && storage.saveHighScore(s.score)) {
-              s.best = storage.getHighScore();
-            }
-            s.floats.push({
-              x: s.ufo.x,
-              y: s.ufo.y,
-              vy: -42,
-              life: 1.0,
-              text: `+${s.ufo.pts}`,
-              color: '#fde68a',
-            });
-            spawnBurst(s, s.ufo.x, s.ufo.y, '#fde68a', 16);
-            s.ufo.active = false;
-            s.bullets.splice(i, 1);
-            hudDirty = true;
-            playSfx('bong');
-            continue;
-          }
-
-          // Check aliens
-          for (const a of s.aliens) {
-            if (!a.alive) continue;
-            if (Math.abs(b.x - a.x) < 18 && Math.abs(b.y - a.y) < 14) {
-              a.alive = false;
-              s.score += a.pts;
-              if (s.score > s.best && storage.saveHighScore(s.score)) {
-                s.best = storage.getHighScore();
-              }
-              spawnBurst(s, a.x, a.y, a.color, 9);
-              if (Math.random() < 0.09) {
-                const kinds: DropKind[] = ['spread', 'rapid', 'shield'];
-                const picked = kinds[Math.floor(Math.random() * kinds.length)];
-                s.drops.push({ x: a.x, y: a.y, vy: 120, kind: picked });
-              }
-              s.bullets.splice(i, 1);
-              hudDirty = true;
-              playSfx('boom');
+          // Bunker erosion
+          let consumed = false;
+          for (let k = s.bunkers.length - 1; k >= 0; k -= 1) {
+            const cell = s.bunkers[k];
+            if (
+              b.x >= cell.x - 2 &&
+              b.x <= cell.x + cell.w + 2 &&
+              b.y >= cell.y - 4 &&
+              b.y <= cell.y + cell.h + 4
+            ) {
+              cell.hp -= 1;
+              if (cell.hp <= 0) s.bunkers.splice(k, 1);
+              spawnBurst(s, b.x, b.y, '#34d399', 2);
+              consumed = true;
               break;
             }
           }
-        } else {
-          // Enemy bullet hits player
-          if (Math.abs(b.x - s.playerX) < PLAYER_W / 2 && Math.abs(b.y - PLAYER_Y) < 12) {
+          if (consumed) {
             s.bullets.splice(i, 1);
-            damagePlayer(s);
+            bulletRemoved = true;
+            break;
+          }
+
+          if (b.fromPlayer) {
+            // Check UFO
+            if (s.ufo.active && Math.abs(b.x - s.ufo.x) < 24 && Math.abs(b.y - s.ufo.y) < 14) {
+              s.score += s.ufo.pts;
+              if (s.score > s.best && storage.saveHighScore(s.score)) {
+                s.best = storage.getHighScore();
+              }
+              s.floats.push({
+                x: s.ufo.x,
+                y: s.ufo.y,
+                vy: -42,
+                life: 1.0,
+                text: `+${s.ufo.pts}`,
+                color: '#fde68a',
+              });
+              spawnBurst(s, s.ufo.x, s.ufo.y, '#fde68a', 16);
+              s.ufo.active = false;
+              s.bullets.splice(i, 1);
+              hudDirty = true;
+              playSfx('bong');
+              bulletRemoved = true;
+              break;
+            }
+
+            // Check aliens
+            let hitAlien = false;
+            for (const a of s.aliens) {
+              if (!a.alive) continue;
+              if (Math.abs(b.x - a.x) < 18 && Math.abs(b.y - a.y) < 14) {
+                a.alive = false;
+                s.score += a.pts;
+                if (s.score > s.best && storage.saveHighScore(s.score)) {
+                  s.best = storage.getHighScore();
+                }
+                spawnBurst(s, a.x, a.y, a.color, 9);
+                if (Math.random() < 0.09) {
+                  const kinds: DropKind[] = ['spread', 'rapid', 'shield'];
+                  const picked = kinds[Math.floor(Math.random() * kinds.length)];
+                  s.drops.push({ x: a.x, y: a.y, vy: 120, kind: picked });
+                }
+                s.bullets.splice(i, 1);
+                hudDirty = true;
+                playSfx('boom');
+                hitAlien = true;
+                break;
+              }
+            }
+            if (hitAlien) {
+              bulletRemoved = true;
+              break;
+            }
+          } else {
+            // Enemy bullet hits player
+            if (Math.abs(b.x - s.playerX) < PLAYER_W / 2 && Math.abs(b.y - PLAYER_Y) < 12) {
+              s.bullets.splice(i, 1);
+              damagePlayer(s);
+              if (s.phase !== 'playing') return;
+              bulletRemoved = true;
+              break;
+            }
           }
         }
+        if (bulletRemoved) continue;
       }
+
+      if (s.phase !== 'playing') return;
 
       // Power-up drops
       for (let i = s.drops.length - 1; i >= 0; i -= 1) {
@@ -698,7 +720,7 @@ export default function SpaceInvaders() {
       }
 
       // Wave cleared
-      if (s.aliens.every((a) => !a.alive)) {
+      if (s.phase === 'playing' && s.aliens.every((a) => !a.alive)) {
         s.wave += 1;
         s.score += 150 * s.wave;
         if (s.score > s.best && storage.saveHighScore(s.score)) {
@@ -933,8 +955,17 @@ export default function SpaceInvaders() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
 
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
@@ -945,15 +976,18 @@ export default function SpaceInvaders() {
       } else if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
         if (simRef.current.phase === 'ready' || simRef.current.phase === 'gameover') {
+          if (e.repeat) return;
           startGame();
         } else {
           inputRef.current.fire = true;
         }
       } else if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
+        if (e.repeat) return;
         togglePause();
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
+        if (e.repeat) return;
         startGame();
       }
     };
@@ -966,26 +1000,33 @@ export default function SpaceInvaders() {
       }
     };
 
+    const onBlur = () => {
+      inputRef.current = { left: false, right: false, fire: false };
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, [startGame, togglePause]);
 
   const bindHold = (key: 'left' | 'right' | 'fire') => ({
-    onPointerDown: () => {
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.currentTarget.setPointerCapture(e.pointerId);
       if (key === 'fire' && (simRef.current.phase === 'ready' || simRef.current.phase === 'gameover')) {
         startGame();
         return;
       }
       inputRef.current[key] = true;
     },
-    onPointerUp: () => {
-      inputRef.current[key] = false;
-    },
-    onPointerLeave: () => {
+    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
       inputRef.current[key] = false;
     },
     onPointerCancel: () => {
@@ -1068,6 +1109,17 @@ export default function SpaceInvaders() {
         <button type="button" className="space-invaders-pad-btn" {...bindHold('right')}>
           ▶
         </button>
+        {phase === 'playing' && (
+          <button
+            type="button"
+            className="space-invaders-pad-btn"
+            onClick={togglePause}
+            aria-label="Pause game"
+            style={{ flex: '0 0 auto', padding: '0 14px' }}
+          >
+            ⏸
+          </button>
+        )}
       </div>
 
       <div className="space-invaders-legend">

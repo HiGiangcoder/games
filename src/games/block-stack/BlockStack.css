@@ -217,7 +217,7 @@
 
 /* Fullscreen: use the whole screen for the board. */
 .game-shell-stage:fullscreen .block-stack-stage {
-  --block-stack-board-height: max(240px, calc(100dvh - 80px));
+  --block-stack-board-height: max(240px, calc(100dvh - 130px));
 }
 
 /* Narrow screens: options stack above the board. */

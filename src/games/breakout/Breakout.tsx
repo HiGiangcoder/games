@@ -299,6 +299,8 @@ export default function Breakout() {
     s.slowTimer = 0;
     s.bannerTimer = 1.6;
     s.bannerText = 'STAGE 1';
+    pointerXRef.current = null;
+    keysRef.current = { left: false, right: false };
     resetAttachedBall(s);
     syncHud(s);
     playSfx('start');
@@ -381,17 +383,18 @@ export default function Breakout() {
           attached: false,
         };
         const extras: Ball[] = [-0.42, 0.42].map((deltaAngle) => {
-          const baseAng = Math.atan2(anchor.vx, -anchor.vy || -1);
-          const ang = baseAng + deltaAngle;
+          const baseAng = Math.atan2(anchor.vx, -Math.abs(anchor.vy) || -1);
+          const ang = clamp(baseAng + deltaAngle, -Math.PI * 0.38, Math.PI * 0.38);
           return {
             x: anchor.x,
             y: anchor.y,
             vx: Math.sin(ang) * speed,
-            vy: -Math.abs(Math.cos(ang) * speed),
+            vy: -Math.max(speed * 0.35, Math.abs(Math.cos(ang) * speed)),
             r: BALL_R,
             attached: false,
           };
         });
+        for (const extra of extras) normalizeBallSpeed(extra, speed);
         if (s.balls.length < 9) s.balls.push(...extras);
       }
       s.score += 50;
@@ -506,10 +509,27 @@ export default function Breakout() {
             if (dx * dx + dy * dy > ball.r * ball.r) continue;
 
             if (s.fireTimer <= 0) {
-              const overlapX = Math.min(ball.x + ball.r - brick.x, brick.x + brick.w - (ball.x - ball.r));
-              const overlapY = Math.min(ball.y + ball.r - brick.y, brick.y + brick.h - (ball.y - ball.r));
-              if (overlapX < overlapY) ball.vx = -ball.vx;
-              else ball.vy = -ball.vy;
+              const overlapLeft = ball.x + ball.r - brick.x;
+              const overlapRight = brick.x + brick.w - (ball.x - ball.r);
+              const overlapTop = ball.y + ball.r - brick.y;
+              const overlapBottom = brick.y + brick.h - (ball.y - ball.r);
+              const overlapX = Math.min(overlapLeft, overlapRight);
+              const overlapY = Math.min(overlapTop, overlapBottom);
+              if (overlapX < overlapY) {
+                if (overlapLeft < overlapRight) {
+                  ball.x = brick.x - ball.r;
+                  ball.vx = -Math.abs(ball.vx);
+                } else {
+                  ball.x = brick.x + brick.w + ball.r;
+                  ball.vx = Math.abs(ball.vx);
+                }
+              } else if (overlapTop < overlapBottom) {
+                ball.y = brick.y - ball.r;
+                ball.vy = -Math.abs(ball.vy);
+              } else {
+                ball.y = brick.y + brick.h + ball.r;
+                ball.vy = Math.abs(ball.vy);
+              }
               normalizeBallSpeed(ball, targetSpeed);
             }
 
@@ -618,7 +638,7 @@ export default function Breakout() {
       }
 
       // Stage clear
-      if (s.bricks.length === 0) {
+      if (s.phase === 'playing' && s.bricks.length === 0) {
         s.stage += 1;
         s.score += 250 * s.stage;
         if (s.score > s.best && storage.saveHighScore(s.score)) {
@@ -839,8 +859,17 @@ export default function Breakout() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
 
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
@@ -850,9 +879,12 @@ export default function Breakout() {
         keysRef.current.right = true;
       } else if (e.key === ' ') {
         e.preventDefault();
+        if (e.repeat) return;
         const s = simRef.current;
         if (s.phase === 'ready' || s.phase === 'gameover') {
           startGame();
+        } else if (s.phase === 'paused') {
+          togglePause();
         } else if (s.balls.some((b) => b.attached)) {
           launchBalls();
         } else {
@@ -860,9 +892,11 @@ export default function Breakout() {
         }
       } else if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
+        if (e.repeat) return;
         togglePause();
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
+        if (e.repeat) return;
         startGame();
       }
     };
@@ -872,11 +906,17 @@ export default function Breakout() {
       else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keysRef.current.right = false;
     };
 
+    const onBlur = () => {
+      keysRef.current = { left: false, right: false };
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, [launchBalls, startGame, togglePause]);
 
