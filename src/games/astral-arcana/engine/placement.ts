@@ -12,29 +12,26 @@ function localized(en: string, vi: string): LocalizedText {
   return { en, vi };
 }
 
-/** Sealed nodes that are still locked and not yet reachable from a placed neighbour. */
+/** Sealed nodes that are still locked (not unsealed and not occupied). */
 function lockedSealedNodes(run: RunState, spread: SpreadDef): number[] {
   const placedNodes = new Set(run.placed.map((p) => p.nodeId));
   return spread.nodes
-    .filter((n) => n.sealed && !run.unsealedNodes.includes(n.id))
-    .filter((n) => {
-      if (placedNodes.has(n.id)) return false;
-      return !spread.edges.some(([a, b]) =>
-        (a === n.id && placedNodes.has(b)) || (b === n.id && placedNodes.has(a)),
-      );
-    })
+    .filter((n) => n.sealed && !run.unsealedNodes.includes(n.id) && !placedNodes.has(n.id))
     .map((n) => n.id);
 }
 
-function unsealOne(run: RunState, spread: SpreadDef, preferAdjacent: boolean): number | null {
+function unsealOne(run: RunState, spread: SpreadDef, preferAdjacent: boolean, anchorNodeId?: number): number | null {
   const locked = lockedSealedNodes(run, spread);
   if (locked.length === 0) return null;
   const placedNodes = new Set(run.placed.map((p) => p.nodeId));
   const adjacent = locked.filter((id) =>
-    spread.edges.some(([a, b]) => (a === id && placedNodes.has(b)) || (b === id && placedNodes.has(a))),
+    spread.edges.some(([a, b]) =>
+      anchorNodeId !== undefined
+        ? (a === id && b === anchorNodeId) || (b === id && a === anchorNodeId)
+        : (a === id && placedNodes.has(b)) || (b === id && placedNodes.has(a)),
+    ),
   );
-  const pick = (preferAdjacent && adjacent[0]) || locked[0];
-  return pick ?? null;
+  return (preferAdjacent ? adjacent[0] : undefined) ?? locked[0] ?? null;
 }
 
 /**
@@ -54,13 +51,19 @@ export function placeCard(run: RunState, handUid: string, nodeId: number, spread
   );
   if (node.sealed && !run.unsealedNodes.includes(nodeId) && !reachable) return null;
 
+  const alreadySparked = run.sparkedUids.includes(card.uid);
   let next: RunState = {
     ...run,
     hand: run.hand.filter((c) => c.uid !== handUid),
     placed: [...run.placed, { nodeId, card } satisfies PlacedCard],
     // A Reversed card on the table is a Void Mark.
     voidMarks: run.voidMarks + (card.face === 'reversed' ? 1 : 0),
+    sparkedUids: alreadySparked ? run.sparkedUids : [...run.sparkedUids, card.uid],
   };
+
+  if (alreadySparked) {
+    return { run: next, effect: null };
+  }
 
   const draw = (n: number) => {
     next = drawCards(next, n);
@@ -72,7 +75,7 @@ export function placeCard(run: RunState, handUid: string, nodeId: number, spread
     const zodiac = ZODIAC_BY_ID[card.zodiacId];
     switch (card.zodiacId) {
       case 'aries':
-        next = { ...next, tierScore: next.tierScore + 30, placementScore: next.placementScore + 30 };
+        next = { ...next, tierScore: next.tierScore + 30, totalScore: next.totalScore + 30, placementScore: next.placementScore + 30 };
         effect = localized('Aries spark: +30 Starlight', 'Bạch Dương: +30 Ánh Sao');
         break;
       case 'taurus':
@@ -89,11 +92,11 @@ export function placeCard(run: RunState, handUid: string, nodeId: number, spread
         effect = localized('Cancer spark: draw 1, cleanse 1 Void Mark', 'Cự Giải: rút 1 lá, hoá 1 dấu Void');
         break;
       case 'leo':
-        next = { ...next, tierScore: next.tierScore + 40, placementScore: next.placementScore + 40 };
+        next = { ...next, tierScore: next.tierScore + 40, totalScore: next.totalScore + 40, placementScore: next.placementScore + 40 };
         effect = localized('Leo spark: +40 Starlight', 'Sư Tử: +40 Ánh Sao');
         break;
       case 'virgo': {
-        const opened = unsealOne(next, spread, true);
+        const opened = unsealOne(next, spread, true, nodeId);
         if (opened !== null) {
           next = { ...next, unsealedNodes: [...next.unsealedNodes, opened] };
           effect = localized('Virgo spark: unseals a neighbouring node', 'Xử Nữ: mở ô Phong Ấn kề bên');
@@ -104,7 +107,7 @@ export function placeCard(run: RunState, handUid: string, nodeId: number, spread
         break;
       }
       case 'libra': {
-        const flipped = next.placed.find((p) => p.card.face === 'reversed');
+        const flipped = next.placed.find((p) => p.card.face === 'reversed' && p.card.uid !== next.hazardLockedUid);
         if (flipped) {
           next = {
             ...next,
@@ -144,18 +147,15 @@ export function placeCard(run: RunState, handUid: string, nodeId: number, spread
         effect = localized('Aquarius spark: draw 2', 'Bảo Bình: rút 2 lá');
         break;
       case 'pisces': {
-        if (next.hand.length > 0) {
-          const target = next.hand[Math.floor(Math.random() * next.hand.length)];
+        const flippable = next.hand.filter((c) => c.uid !== next.hazardLockedUid);
+        if (flippable.length > 0) {
+          const target = flippable[Math.floor(Math.random() * flippable.length)];
           next = {
             ...next,
             hand: next.hand.map((c) =>
               c.uid === target.uid
                 ? { ...c, face: c.face === 'upright' ? ('reversed' as const) : ('upright' as const) }
                 : c,
-            ),
-            voidMarks: Math.max(
-              0,
-              next.voidMarks + (target.face === 'upright' ? -1 : 1),
             ),
           };
           effect = localized('Pisces spark: flips a card in hand', 'Song Ngư: đảo 1 lá trên tay');
@@ -171,10 +171,10 @@ export function placeCard(run: RunState, handUid: string, nodeId: number, spread
     }
   } else if (card.kind === 'major') {
     draw(2);
-    next = { ...next, tierScore: next.tierScore + 40, placementScore: next.placementScore + 40 };
+    next = { ...next, tierScore: next.tierScore + 40, totalScore: next.totalScore + 40, placementScore: next.placementScore + 40 };
     effect = localized('Major Arcana: draw 2, +40 Starlight', 'Major Arcana: rút 2 lá, +40 Ánh Sao');
   } else {
-    const opened = unsealOne(next, spread, true);
+    const opened = unsealOne(next, spread, true, nodeId);
     if (opened !== null) {
       next = { ...next, unsealedNodes: [...next.unsealedNodes, opened] };
       effect = localized('Astral Omen: unseals a node', 'Thiên Tượng: mở 1 ô Phong Ấn');
@@ -203,6 +203,9 @@ export function removePlaced(run: RunState, nodeId: number): RunState | null {
 export function flipPlaced(run: RunState, nodeId: number): RunState {
   const current = run.placed.find((p) => p.nodeId === nodeId);
   if (!current) return run;
+  if (run.hazardLockedUid && current.card.uid === run.hazardLockedUid && current.card.face === 'reversed') {
+    return run;
+  }
   const nextFace = current.card.face === 'upright' ? ('reversed' as const) : ('upright' as const);
   return {
     ...run,

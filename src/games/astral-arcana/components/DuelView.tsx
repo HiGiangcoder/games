@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { InvitePanel } from '@/components/InvitePanel';
 import { getCurrentUserId, getProfile } from '@/lib/auth';
 import {
@@ -17,6 +17,8 @@ import {
   placeDuelCard,
 } from '../engine/duelEngine';
 import type { DuelState } from '../engine/types';
+import { ZODIAC_BY_ID } from '../data/zodiacs';
+import { MAJOR_BY_ID } from '../data/majorArcana';
 import { TarotCard } from './TarotCard';
 import { t } from '../i18n';
 
@@ -44,6 +46,8 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
 
   const initialOnlineDuel = useMemo(() => createDuel(), []);
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
 
   useEffect(() => {
     if (!matchId) return;
@@ -54,7 +58,7 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
       if (!entered.match || !entered.role) {
         setNotice(
           entered.error ??
-            (locale === 'vi'
+            (localeRef.current === 'vi'
               ? 'Link phòng không hợp lệ hoặc phòng đã đủ 2 người.'
               : 'Invalid match link or room is already full.'),
         );
@@ -77,7 +81,7 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
       cancelled = true;
       unsub();
     };
-  }, [locale, matchId]);
+  }, [matchId]);
 
   const activeActor: 'host' | 'guest' = onlineRole ?? 'host';
   const isMyOnlineTurn = Boolean(matchId && onlineRole !== null && duel.turn === onlineRole);
@@ -233,7 +237,17 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
                       <span className="aa-duel-placed-face">
                         {placed.card.face === 'upright' ? '☀' : '☾'}
                       </span>
-                      <span>{placed.card.zodiacId ?? placed.card.majorId ?? '✦'}</span>
+                      <span>
+                        {placed.card.zodiacId
+                          ? locale === 'vi'
+                            ? ZODIAC_BY_ID[placed.card.zodiacId]?.nameVi ?? placed.card.zodiacId
+                            : ZODIAC_BY_ID[placed.card.zodiacId]?.nameEn ?? placed.card.zodiacId
+                          : placed.card.majorId
+                            ? locale === 'vi'
+                              ? MAJOR_BY_ID[placed.card.majorId]?.nameVi ?? placed.card.majorId
+                              : MAJOR_BY_ID[placed.card.majorId]?.nameEn ?? placed.card.majorId
+                            : '✦'}
+                      </span>
                     </span>
                   ))}
                 </span>
@@ -256,6 +270,7 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
                 locale={locale}
                 sanctuary={sanctuary}
                 selected={false}
+                compact
                 onSelect={(c) => handlePick(c.uid)}
               />
             ))}
@@ -290,15 +305,15 @@ export function DuelView({ locale, sanctuary, onBack }: DuelViewProps) {
             </label>
             <span className="aa-muted">
               {locale === 'vi'
-                ? 'chạm ô để đối xứng với lá chủ lực đối thủ tạo Nguyệt Thực ×4'
-                : "tap a node opposite the rival's key card to force an Eclipse ×4"}
+                ? 'đặt 2 lá đối xứng của chính bạn trên Vòng Tròn (1 Xuôi, 1 Ngược) để kích hoạt Nguyệt Thực ×4'
+                : 'place two opposite signs on your own Circle (one upright, one reversed) for an Eclipse ×4'}
             </span>
           </div>
           <div className="aa-duel-hand">
             {myHand.map((card) => (
               <TarotCard
                 key={card.uid}
-                card={card}
+                card={{ ...card, face: localFace }}
                 locale={locale}
                 sanctuary={sanctuary}
                 selected={selectedUid === card.uid}

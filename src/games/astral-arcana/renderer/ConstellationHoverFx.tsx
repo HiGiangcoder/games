@@ -31,7 +31,7 @@ export function ConstellationHoverFx({ anchor }: ConstellationHoverFxProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const anchorRef = useRef<HoverAnchor | null>(null);
   const trailsRef = useRef<Trail[]>([]);
-  const lastUidRef = useRef<string | null>(null);
+  const lastAnchorRef = useRef<HoverAnchor | null>(null);
 
   anchorRef.current = anchor;
 
@@ -102,13 +102,14 @@ export function ConstellationHoverFx({ anchor }: ConstellationHoverFxProps) {
 
       const current = anchorRef.current;
       const uid = current?.uid ?? null;
+      const prev = lastAnchorRef.current;
 
-      if (uid !== lastUidRef.current) {
-        if (current && lastUidRef.current) {
-          // Hand the old card over to the fade-out list so it dissolves in place.
-          trailsRef.current.push({ ...current, uid: lastUidRef.current, born: currentStart });
+      if (uid !== (prev?.uid ?? null)) {
+        if (prev) {
+          // Hand the previous card over to the fade-out list so it dissolves in place.
+          trailsRef.current.push({ ...prev, born: now });
         }
-        lastUidRef.current = uid;
+        lastAnchorRef.current = current;
         currentStart = now;
       }
 

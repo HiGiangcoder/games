@@ -129,6 +129,10 @@ export interface AspectHit {
   /** Index (left-to-right order of placed cards) at which this aspect first became satisfied. */
   firstSatisfiedAt: number;
   nodes: number[];
+  /** Optional pair count for aggregated aspects (e.g. conjunction pairs). */
+  count?: number;
+  /** Optional additive bonus tied to this aspect (e.g. conjunction retrigger). */
+  additiveBonus?: number;
 }
 
 export interface CardValue {
@@ -200,6 +204,10 @@ export interface RunState {
   objectiveDone: boolean;
   /** Instant Starlight granted by placement sparks, folded into the next resolve. */
   placementScore: number;
+  /** Card UIDs whose Placement Spark already fired this round (prevents place/remove loop exploits). */
+  sparkedUids: string[];
+  /** Specific card UID locked Reversed by Mercury Retrograde hazard (Tier 2). */
+  hazardLockedUid: string | null;
 }
 
 export interface SanctuaryState {
@@ -238,8 +246,9 @@ export interface DuelPlaced {
 }
 
 export interface DuelState {
-  phase: 'lobby' | 'draft' | 'resolve' | 'done';
+  phase: 'lobby' | 'draft' | 'place' | 'resolve' | 'done';
   round: number;
+  seed: number;
   turn: 'host' | 'guest';
   pool: HandCard[];
   hostHand: HandCard[];

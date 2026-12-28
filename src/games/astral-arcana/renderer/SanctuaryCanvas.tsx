@@ -40,13 +40,11 @@ export function SanctuaryCanvas({ sanctuary, selectedZodiacId, onSelectZodiac, o
 
     const resize = () => {
       const rect = wrap.getBoundingClientRect();
-      w = Math.max(280, rect.width);
-      h = Math.max(280, rect.height);
+      w = Math.max(1, rect.width);
+      h = Math.max(1, rect.height);
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       stars = Array.from({ length: 140 }, (_, i) => ({
         x: ((i * 73) % 1000) / 1000,
@@ -172,7 +170,7 @@ export function SanctuaryCanvas({ sanctuary, selectedZodiacId, onSelectZodiac, o
         ctx.font = `${isSelected ? '700' : '600'} ${Math.max(9, Math.min(13, w / 42))}px sans-serif`;
         ctx.fillStyle = isSelected ? '#fcd34d' : '#e2e8f0';
         ctx.textAlign = 'center';
-        ctx.fillText(`${zodiac.glyph} ${zodiac.nameEn}`, x, y + scale * 0.42);
+        ctx.fillText(`${zodiac.glyph} ${s.locale === 'vi' ? zodiac.nameVi : zodiac.nameEn}`, x, y + scale * 0.42);
         if (tier > 0) {
           ctx.fillStyle = '#fcd34d';
           ctx.font = '11px sans-serif';
@@ -322,7 +320,7 @@ export function SanctuaryCanvas({ sanctuary, selectedZodiacId, onSelectZodiac, o
       });
 
       // Tier badge in the corner so it never collides with the zodiac ring
-      const badge = `✦ Orrery ${s.orreryTier}`;
+      const badge = s.locale === 'vi' ? `✦ Thiên Cầu ${s.orreryTier}` : `✦ Orrery ${s.orreryTier}`;
       ctx.font = '700 12px sans-serif';
       const badgeW = ctx.measureText(badge).width + 18;
       ctx.fillStyle = 'rgba(4, 8, 23, 0.78)';

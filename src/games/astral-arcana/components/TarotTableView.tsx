@@ -3,7 +3,7 @@ import { ELEMENT_META, ZODIAC_BY_ID } from '../data/zodiacs';
 import { MAJOR_BY_ID, OMEN_BY_ID, RELIC_BY_ID } from '../data/majorArcana';
 import type { HandCard, Locale, LocalizedText, PlacedCard, ResolveBreakdown, RunState, SanctuaryState, SpreadDef } from '../engine/types';
 import { previewAspects } from '../engine/resolver';
-import { flipHandCard } from '../engine/runManager';
+import { effectiveTierGoal, flipHandCard } from '../engine/runManager';
 import { placeCard } from '../engine/placement';
 import type { CascadeStep } from '../engine/cascade';
 import {
@@ -48,6 +48,7 @@ interface TarotTableViewProps {
   onFlipPlaced: (nodeId: number) => void;
   /** Take a card back off the board when it was placed by mistake. */
   onRemovePlaced: (nodeId: number) => void;
+  onSelectedUidChange?: (uid: string | null) => void;
 }
 
 /** Smoothly counts toward a target so the score ticks instead of jumping. */
@@ -105,10 +106,20 @@ export function TarotTableView({
   onResolve,
   onFlipPlaced,
   onRemovePlaced,
+  onSelectedUidChange,
 }: TarotTableViewProps) {
   const boardRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLDivElement | null>(null);
+  const placeFxTimerRef = useRef<number | null>(null);
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
+
+  useEffect(() => {
+    onSelectedUidChange?.(selectedUid);
+  }, [onSelectedUidChange, selectedUid]);
+
+  useEffect(() => () => {
+    if (placeFxTimerRef.current !== null) window.clearTimeout(placeFxTimerRef.current);
+  }, []);
   const [dragUid, setDragUid] = useState<string | null>(null);
   const [hoverAnchor, setHoverAnchor] = useState<HoverAnchor | null>(null);
   const [hoverNode, setHoverNode] = useState<number | null>(null);
@@ -196,20 +207,28 @@ export function TarotTableView({
 
   // Bloom the constellation effect around the slot a card just landed in — the
   // same bloom that follows the pointer over a hand card.
-  const placeFx = (nodeId: number, card: HandCard) => {
+  const placeFx = useCallback((nodeId: number, card: HandCard) => {
     const trect = tableRef.current?.getBoundingClientRect();
+    const brect = boardRef.current?.getBoundingClientRect();
     const point = nodesPx.get(nodeId);
-    if (!trect || !point) return;
+    if (!trect || !brect || !point) return;
     const uid = `placed-${nodeId}`;
-    setHoverAnchor({ uid, x: point.x, y: point.y, card });
-    window.setTimeout(
-      () => setHoverAnchor((prev) => (prev?.uid === uid ? null : prev)),
-      2400,
-    );
-  };
+    setHoverAnchor({
+      uid,
+      x: point.x + (brect.left - trect.left),
+      y: point.y + (brect.top - trect.top),
+      card,
+    });
+    if (placeFxTimerRef.current !== null) window.clearTimeout(placeFxTimerRef.current);
+    placeFxTimerRef.current = window.setTimeout(() => {
+      placeFxTimerRef.current = null;
+      setHoverAnchor((prev) => (prev?.uid === uid ? null : prev));
+    }, 2400);
+  }, [nodesPx]);
 
   const tryPlace = useCallback(
     (handUid: string, nodeId: number) => {
+      if (resolving || draftChoices || finished) return;
       const result = placeCard(run, handUid, nodeId, spread);
       if (!result) {
         astralSfx.error();
@@ -222,7 +241,7 @@ export function TarotTableView({
       if (placedCard) placeFx(nodeId, placedCard);
       if (result.effect) onSpark?.(result.effect);
     },
-    [onRunChange, onSpark, run, spread],
+    [draftChoices, finished, onRunChange, onSpark, placeFx, resolving, run, spread],
   );
 
   const handleFlipHand = useCallback(
@@ -233,7 +252,7 @@ export function TarotTableView({
   );
 
   const handleNodeClick = (nodeId: number) => {
-    if (resolving) return;
+    if (resolving || draftChoices || finished) return;
     const occupied = run.placed.find((p) => p.nodeId === nodeId);
     if (occupied) {
       onFlipPlaced(nodeId);
@@ -250,6 +269,7 @@ export function TarotTableView({
 
   const handleDropOnBoard = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    if (resolving || draftChoices || finished) return;
     const uid = dragUid ?? e.dataTransfer.getData('text/plain');
     if (!uid) return;
     const rect = boardRef.current?.getBoundingClientRect();
@@ -350,7 +370,7 @@ export function TarotTableView({
           {t(locale, spread.name)} <span className="aa-muted">· {t(locale, spread.subtitle)}</span>
         </span>
         <div className="aa-table-stats">
-          <span>{ui(locale, 'goal')}: {animatedScore.toLocaleString()} / {spread.goal.toLocaleString()} ✨</span>
+          <span>{ui(locale, 'goal')}: {animatedScore.toLocaleString()} / {effectiveTierGoal(run, spread).toLocaleString()} ✨</span>
           <span>{ui(locale, 'round')}: {Math.min(run.roundInTier, spread.turns + run.echoTurns)}/{spread.turns + run.echoTurns}</span>
           <span>{ui(locale, 'deck')}: {run.deck.length + run.discard.length}</span>
           <span
@@ -389,7 +409,16 @@ export function TarotTableView({
               {locale === 'vi' ? 'Đã chọn:' : 'Selected:'} <strong>{cardTitle(selectedCard, locale)}</strong>
             </span>
           )}
-          {run.relics.length > 0 && <span className="aa-relics-line">🏺 {run.relics.join(' · ')}</span>}
+          {run.relics.length > 0 && (
+            <span className="aa-relics-line">
+              🏺 {run.relics
+                .map((id) => {
+                  const relic = RELIC_BY_ID[id];
+                  return relic ? `${relic.glyph} ${locale === 'vi' ? relic.nameVi : relic.nameEn}` : id;
+                })
+                .join(' · ')}
+            </span>
+          )}
         </div>
       </div>
 
@@ -439,10 +468,17 @@ export function TarotTableView({
           const point = nodesPx.get(node.id) ?? { x: node.x * boardSize.w, y: node.y * boardSize.h };
           const isHover = hoverNode === node.id;
           const nodeLabel = t(locale, node.label);
+          const hasPlacedNeighbour = spread.edges.some(
+            ([a, b]) =>
+              (a === node.id && run.placed.some((p) => p.nodeId === b)) ||
+              (b === node.id && run.placed.some((p) => p.nodeId === a)),
+          );
+          const isLocked = Boolean(node.sealed && !run.unsealedNodes.includes(node.id) && !hasPlacedNeighbour);
+          const boardLocked = resolving || Boolean(draftChoices) || Boolean(finished);
           return (
             <div
               key={node.id}
-              className={`aa-node ${placed ? 'aa-node-filled' : 'aa-node-empty'} ${isHover ? 'aa-node-hover' : ''} ${cascadeNodeId === node.id ? 'aa-node-cascade' : ''} ${node.covenant ? 'aa-node-covenant' : ''} ${node.eclipse ? 'aa-node-eclipse' : ''} ${node.prism ? 'aa-node-prism' : ''} ${node.sealed ? 'aa-node-sealed' : ''}`}
+              className={`aa-node ${placed ? 'aa-node-filled' : 'aa-node-empty'} ${isHover ? 'aa-node-hover' : ''} ${cascadeNodeId === node.id ? 'aa-node-cascade' : ''} ${node.covenant ? 'aa-node-covenant' : ''} ${node.eclipse ? 'aa-node-eclipse' : ''} ${node.prism ? 'aa-node-prism' : ''} ${isLocked ? 'aa-node-sealed' : ''}`}
               style={{ left: point.x, top: point.y }}
               onClick={(e) => {
                 e.stopPropagation();
@@ -453,6 +489,8 @@ export function TarotTableView({
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
+                e.stopPropagation();
+                if (boardLocked) return;
                 const uid = dragUid ?? e.dataTransfer.getData('text/plain');
                 if (uid) tryPlace(uid, node.id);
                 setDragUid(null);
@@ -461,7 +499,11 @@ export function TarotTableView({
               tabIndex={0}
               aria-label={`${nodeLabel}${placed ? '' : ' (empty)'}`}
               onKeyDown={(e) => {
-                if (e.code === 'Enter') handleNodeClick(node.id);
+                if (e.code === 'Enter') {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  handleNodeClick(node.id);
+                }
               }}
             >
               {placed ? (
@@ -471,34 +513,37 @@ export function TarotTableView({
                     locale={locale}
                     sanctuary={sanctuary}
                     selected={false}
+                    disabled={boardLocked}
                     compact
                     flavor={loreFor(placed.card)}
                     onFlip={() => onFlipPlaced(node.id)}
                     onDoubleTap={() => onFlipPlaced(node.id)}
                   />
-                  <button
-                    type="button"
-                    className="aa-node-remove"
-                    aria-label={locale === 'vi' ? 'Gỡ lá về tay' : 'Return card to hand'}
-                    title={locale === 'vi' ? 'Gỡ lá về tay' : 'Return card to hand'}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemovePlaced(node.id);
-                      astralSfx.returnCard();
-                    }}
-                    onPointerDown={(e) => e.stopPropagation()}
-                  >
-                    ✕
-                  </button>
+                  {!boardLocked && (
+                    <button
+                      type="button"
+                      className="aa-node-remove"
+                      aria-label={locale === 'vi' ? 'Gỡ lá về tay' : 'Return card to hand'}
+                      title={locale === 'vi' ? 'Gỡ lá về tay' : 'Return card to hand'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemovePlaced(node.id);
+                        astralSfx.returnCard();
+                      }}
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      ✕
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="aa-node-empty-inner">
                   <span className="aa-node-icon">
-                    {node.covenant ? ELEMENT_META[node.covenant].glyph : node.eclipse ? '☾' : node.prism ? '◆' : node.sealed ? '🔒' : '✦'}
+                    {node.covenant ? ELEMENT_META[node.covenant].glyph : node.eclipse ? '☾' : node.prism ? '◆' : isLocked ? '🔒' : '✦'}
                   </span>
                   <span className="aa-node-label">{nodeLabel}</span>
                   {node.covenant && <span className="aa-node-mod">{locale === 'vi' ? ELEMENT_META[node.covenant].labelVi : ELEMENT_META[node.covenant].labelEn} +50%</span>}
-                  {node.sealed && <span className="aa-node-mod">{locale === 'vi' ? 'Cần lá kề' : 'Needs neighbour'}</span>}
+                  {isLocked && <span className="aa-node-mod">{locale === 'vi' ? 'Cần lá kề' : 'Needs neighbour'}</span>}
                 </div>
               )}
             </div>
@@ -547,7 +592,15 @@ export function TarotTableView({
                   ? locale === 'vi'
                     ? ZODIAC_BY_ID[cardStep.zodiacId]?.nameVi
                     : ZODIAC_BY_ID[cardStep.zodiacId]?.nameEn
-                  : (cardStep.majorId ?? cardStep.omenId ?? '')}
+                  : cardStep.majorId
+                    ? locale === 'vi'
+                      ? MAJOR_BY_ID[cardStep.majorId]?.nameVi ?? cardStep.majorId
+                      : MAJOR_BY_ID[cardStep.majorId]?.nameEn ?? cardStep.majorId
+                    : cardStep.omenId
+                      ? locale === 'vi'
+                        ? OMEN_BY_ID[cardStep.omenId]?.nameVi ?? cardStep.omenId
+                        : OMEN_BY_ID[cardStep.omenId]?.nameEn ?? cardStep.omenId
+                      : ''}
               </strong>
               <span>
                 {cardStep.face === 'upright' ? '☀' : '☾'} {cardStep.base}
@@ -643,7 +696,11 @@ export function TarotTableView({
               title={`${ui(locale, 'rerollCost')}: ${run.freeRerolls > 0 ? ui(locale, 'rerollFree') : `${rerollCost} ✨`}`}
             >
               ↻ {ui(locale, 'reroll')}
-              <small>{run.freeRerolls > 0 ? ` (${run.freeRerolls}FREE)` : ` (-${rerollCost} ✨)`}</small>
+              <small>
+                {run.freeRerolls > 0
+                  ? ` (${run.freeRerolls} ${ui(locale, 'rerollFree')})`
+                  : ` (-${rerollCost} ✨)`}
+              </small>
             </button>
             <button type="button" className="btn aa-resolve-btn" disabled={!canResolve} onClick={onResolve}>
               ✨ {ui(locale, 'resolve')} ({remainingTurns})
@@ -661,8 +718,15 @@ export function TarotTableView({
 function cardTitle(card: HandCard, locale: Locale): string {
   if (card.zodiacId) {
     const z = ZODIAC_BY_ID[card.zodiacId];
-    return locale === 'vi' ? z.nameVi : z.nameEn;
+    return z ? (locale === 'vi' ? z.nameVi : z.nameEn) : card.zodiacId;
   }
-  if (card.majorId) return card.majorId;
-  return card.omenId ?? 'Card';
+  if (card.majorId) {
+    const m = MAJOR_BY_ID[card.majorId];
+    return m ? (locale === 'vi' ? m.nameVi : m.nameEn) : card.majorId;
+  }
+  if (card.omenId) {
+    const o = OMEN_BY_ID[card.omenId];
+    return o ? (locale === 'vi' ? o.nameVi : o.nameEn) : card.omenId;
+  }
+  return 'Card';
 }

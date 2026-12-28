@@ -65,15 +65,6 @@ function edgeSet(spread: SpreadDef): Set<string> {
   return set;
 }
 
-function neighboursOf(nodeId: number, edges: Set<string>): number[] {
-  const out: number[] = [];
-  for (const key of edges) {
-    const [a, b] = key.split('-').map(Number);
-    if (a === nodeId) out.push(b);
-  }
-  return out;
-}
-
 export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   const { spread, placed, relics, boss } = ctx;
   const edges = edgeSet(spread);
@@ -123,11 +114,11 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   const aquariusNode = placed.find((p) => p.card.zodiacId === 'aquarius' && p.card.face === 'upright')?.nodeId ?? null;
   const isLinked = (a: number, b: number): boolean => {
     if (edges.has(`${a}-${b}`)) return true;
-    if (aquariusNode !== null) {
+    if (aquariusNode !== null && a !== b) {
       const ca = byNode.get(a)?.card;
       const cb = byNode.get(b)?.card;
-      if (ca && elementOf(ca) === 'air' && (a === aquariusNode || b === aquariusNode)) return true;
-      if (cb && elementOf(cb) === 'air' && (a === aquariusNode || b === aquariusNode)) return true;
+      if (a === aquariusNode && cb && elementOf(cb) === 'air') return true;
+      if (b === aquariusNode && ca && elementOf(ca) === 'air') return true;
     }
     return false;
   };
@@ -154,9 +145,10 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   const lastRank = (nodes: readonly number[]) =>
     nodes.reduce((m, n) => Math.max(m, rank.get(n) ?? 0), 0);
 
-  // --- Aries pioneer momentum (first placed upright/reversed bonus handled below)
-  const sortedByPlacement = [...placed].sort((a, b) => a.nodeId - b.nodeId);
-  const firstPlaced = sortedByPlacement[0];
+  // --- Aries pioneer momentum uses true chronological placement order.
+  const firstPlaced = placed[0];
+  const placementIndexByNode = new Map<number, number>();
+  placed.forEach((p, idx) => placementIndexByNode.set(p.nodeId, idx));
 
   for (const placedCard of placed) {
     const { card, nodeId } = placedCard;
@@ -186,9 +178,7 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
 
       // Per-zodiac face effects (simplified but faithful to GDD table)
       let bonus = 0;
-      const linkedNeighbours = neighboursOf(nodeId, edges)
-        .map((n) => byNode.get(n))
-        .filter((p): p is PlacedCard => Boolean(p));
+      const linkedNeighbours = placed.filter((p) => p.nodeId !== nodeId && isLinked(nodeId, p.nodeId));
 
       switch (zodiac.id) {
         case 'aries': {
@@ -196,8 +186,9 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
             bonus += card.face === 'upright' ? 120 : Math.round(zodiac.baseStarlight * 1.2);
           }
           if (card.face === 'upright') {
+            const myIdx = placementIndexByNode.get(nodeId) ?? 0;
             const laterFire = placed.filter(
-              (p) => p.nodeId > nodeId && elementOf(p.card) === 'fire',
+              (p, idx) => idx > myIdx && elementOf(p.card) === 'fire',
             ).length;
             bonus += laterFire * 22;
           }
@@ -213,7 +204,10 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
         }
         case 'gemini': {
           if (card.face === 'upright') {
-            const left = [...placed].filter((p) => p.nodeId < nodeId).sort((x, y) => y.nodeId - x.nodeId)[0];
+            const myX = nodeX(nodeId);
+            const left = [...placed]
+              .filter((p) => p.nodeId !== nodeId && nodeX(p.nodeId) < myX)
+              .sort((x, y) => nodeX(y.nodeId) - nodeX(x.nodeId))[0];
             if (left) bonus += Math.round((zodiacOf(left.card)?.baseStarlight ?? 0) * 0.4);
           } else {
             bonus += 60;
@@ -231,8 +225,8 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
         }
         case 'leo': {
           if (card.face === 'upright') {
-            const linkedCount = placed.filter((p) => p.nodeId !== nodeId && isLinked(nodeId, p.nodeId)).length;
-            const centreBonus = nodeId === 2 || node?.label.en === 'Core' || node?.label.en === 'Heart';
+            const linkedCount = linkedNeighbours.length;
+            const centreBonus = Boolean(node?.prism || node?.label.en === 'Core' || node?.label.en === 'Heart');
             bonus += linkedCount * 45 * (centreBonus ? 2 : 1);
           } else {
             const nonFireBase = placed
@@ -273,7 +267,10 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
           break;
         }
         case 'capricorn': {
-          if (card.face === 'upright') bonus += 45 * Math.max(0, ctx.roundsSurvived);
+          if (card.face === 'upright') {
+            const mult = hasRelic('solar-hourglass') ? 2 : 1;
+            bonus += 45 * Math.max(0, ctx.roundsSurvived) * mult;
+          }
           break;
         }
         case 'aquarius': {
@@ -311,26 +308,30 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
     bonusSum += perCardBonus.get(nodeId) ?? 0;
   }
 
-  // Major arcana board-wide bonuses (simplified instant effects)
+  // Major arcana board-wide bonuses (record actual bonus > 0 per Major)
   const majorBonusLines: Array<{ en: string; vi: string; value: number }> = [];
   const majorBonusByNode = new Map<number, number>();
-  const addMajorBonus = (nodeId: number, amount: number) => {
-    if (amount <= 0) return;
+  const addMajorBonus = (nodeId: number, amount: number): number => {
+    if (amount <= 0) return 0;
     bonusSum += amount;
     majorBonusByNode.set(nodeId, (majorBonusByNode.get(nodeId) ?? 0) + amount);
+    return amount;
   };
   for (const p of placed) {
     if (p.card.kind !== 'major' || !p.card.majorId) continue;
     const id = p.card.majorId;
-    if (id === 'empress') addMajorBonus(p.nodeId, placed.filter((x) => elementOf(x.card) === 'earth').length * 80);
-    if (id === 'strength') addMajorBonus(p.nodeId, placed.filter((x) => elementOf(x.card) === 'fire').length * 100);
-    if (id === 'emperor') addMajorBonus(p.nodeId, 120);
-    if (id === 'hierophant') addMajorBonus(p.nodeId, placed.filter((x) => x.card.face === 'reversed').length * 60);
-    if (id === 'chariot') addMajorBonus(p.nodeId, 140);
-    if (id === 'fool') addMajorBonus(p.nodeId, 90);
-    majorBonusLines.push({ en: MAJOR_BY_ID[id]?.nameEn ?? id, vi: MAJOR_BY_ID[id]?.nameVi ?? id, value: MAJOR_BY_ID[id]?.power ?? 0 });
+    let granted = 0;
+    if (id === 'empress') granted += addMajorBonus(p.nodeId, placed.filter((x) => elementOf(x.card) === 'earth').length * 80);
+    if (id === 'strength') granted += addMajorBonus(p.nodeId, placed.filter((x) => elementOf(x.card) === 'fire').length * 100);
+    if (id === 'emperor') granted += addMajorBonus(p.nodeId, 120);
+    if (id === 'hierophant') granted += addMajorBonus(p.nodeId, placed.filter((x) => x.card.face === 'reversed').length * 60);
+    if (id === 'chariot') granted += addMajorBonus(p.nodeId, 140);
+    if (id === 'fool') granted += addMajorBonus(p.nodeId, 90);
+    if (granted > 0) {
+      majorBonusLines.push({ en: MAJOR_BY_ID[id]?.nameEn ?? id, vi: MAJOR_BY_ID[id]?.nameVi ?? id, value: granted });
+    }
   }
-  for (const line of majorBonusLines) addLine(line.en, line.vi, Math.min(line.value, bonusSum));
+  for (const line of majorBonusLines) addLine(line.en, line.vi, line.value);
   // Attribute those bonuses to their card so the cascade's running total adds up.
   for (const cardValue of perCardValues) {
     const extra = majorBonusByNode.get(cardValue.nodeId);
@@ -340,26 +341,31 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   // --- Aspects ---
   let aspectMultiplierSum = 0;
 
-  // Conjunction: linked pair same element or adjacent zodiac order
+  // Conjunction: linked pair same element or adjacent zodiac order (respects Aquarius Air links)
   let conjunctionCount = 0;
   let conjunctionRank = Number.MAX_SAFE_INTEGER;
-  for (const [a, b] of spread.edges) {
-    const pa = byNode.get(a);
-    const pb = byNode.get(b);
-    if (!pa || !pb || !pa.card.zodiacId || !pb.card.zodiacId) continue;
-    const sameElement = elementOf(pa.card) !== null && elementOf(pa.card) === elementOf(pb.card);
-    const adjacent = isAdjacentZodiac(pa.card.zodiacId, pb.card.zodiacId);
-    if (sameElement || adjacent) {
-      conjunctionCount++;
-      // The aspect is live as soon as the earliest qualifying pair is complete.
-      conjunctionRank = Math.min(
-        conjunctionRank,
-        Math.max(rank.get(a) ?? 0, rank.get(b) ?? 0),
-      );
+  const conjunctionNodes: number[] = [];
+  for (let i = 0; i < placed.length; i++) {
+    for (let j = i + 1; j < placed.length; j++) {
+      const pa = placed[i];
+      const pb = placed[j];
+      if (!pa.card.zodiacId || !pb.card.zodiacId) continue;
+      if (!isLinked(pa.nodeId, pb.nodeId)) continue;
+      const sameElement = elementOf(pa.card) !== null && elementOf(pa.card) === elementOf(pb.card);
+      const adjacent = isAdjacentZodiac(pa.card.zodiacId, pb.card.zodiacId);
+      if (sameElement || adjacent) {
+        conjunctionCount++;
+        conjunctionNodes.push(pa.nodeId, pb.nodeId);
+        conjunctionRank = Math.min(
+          conjunctionRank,
+          Math.max(rank.get(pa.nodeId) ?? 0, rank.get(pb.nodeId) ?? 0),
+        );
+      }
     }
   }
   if (conjunctionCount > 0) {
-    const retriggerBonus = hasRelic('gilded-compass') ? conjunctionCount * 70 : conjunctionCount * 45;
+    const perRetrigger = (hasRelic('gilded-compass') ? 70 : 45) + (hasRelic('starweaver-gloves') ? 40 : 0);
+    const retriggerBonus = conjunctionCount * perRetrigger;
     const conjunctionIncrement = 0.25 * Math.min(2, conjunctionCount);
     bonusSum += retriggerBonus;
     aspectMultiplierSum += conjunctionIncrement;
@@ -368,10 +374,12 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
       kind: 'conjunction',
       title: { en: 'Conjunction', vi: 'Hợp Tinh' },
       detail: { en: `${conjunctionCount} linked resonance pair(s) retrigger.`, vi: `${conjunctionCount} cặp cộng hưởng nối dây được kích hoạt lại.` },
-      multiplier: conjunctionIncrement,
+      multiplier: 1 + conjunctionIncrement,
       increment: conjunctionIncrement,
       firstSatisfiedAt: conjunctionRank,
-      nodes: placed.map((p) => p.nodeId),
+      nodes: conjunctionNodes,
+      count: conjunctionCount,
+      additiveBonus: retriggerBonus,
     });
     addLine('Conjunction retrigger', 'Hợp Tinh kích hoạt lại', retriggerBonus);
   }
@@ -404,7 +412,7 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
       firstSatisfiedAt: lastRank(trineNodes),
       nodes: trineNodes,
     });
-    addLine('Grand Trine ×3.0', 'Tam Hợp ×3.0', 0);
+    addFactorLine('Grand Trine ×3.0', 'Tam Hợp ×3.0');
   }
 
   // Perfect Eclipse: opposite pair on opposite nodes, one upright + one reversed
@@ -430,7 +438,7 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   }
   if (eclipseHit) {
     aspectMultiplierSum += 3.0;
-    addLine('Perfect Eclipse ×4.0', 'Nguyệt Thực Đối Xung ×4.0', 0);
+    addFactorLine('Perfect Eclipse ×4.0', 'Nguyệt Thực Đối Xung ×4.0');
   }
 
   // Libra reversed broken scale
@@ -458,12 +466,12 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
   if (modalities.size === 3 && placed.length >= 3) {
     // require at least one linked chain of 3: check path existence roughly via edges among placed
     for (const p of placed) {
-      const neighbours = neighboursOf(p.nodeId, edges).filter((n) => byNode.has(n));
+      const neighbours = placed.filter((other) => other.nodeId !== p.nodeId && isLinked(p.nodeId, other.nodeId));
       if (neighbours.length >= 2) {
-        const mods = new Set([p, ...neighbours.map((n) => byNode.get(n)!).filter(Boolean)].map((x) => ZODIAC_BY_ID[x.card.zodiacId ?? '']?.modality).filter(Boolean));
+        const mods = new Set([p, ...neighbours].map((x) => ZODIAC_BY_ID[x.card.zodiacId ?? '']?.modality).filter(Boolean));
         if (mods.size === 3) {
           triadHit = true;
-          const triadNodes = [p.nodeId, ...neighbours];
+          const triadNodes = [p.nodeId, ...neighbours.map((n) => n.nodeId)];
           aspects.push({
             id: 'triad',
             kind: 'triad',
@@ -487,12 +495,13 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
     aspectMultiplierSum += 1.5;
     // Fire the moment the fourth distinct element lands (left-to-right).
     const seen = new Set<ElementId>();
-    let crossRank = 0;
+    let crossRank = -1;
     order.forEach((p, i) => {
       const el = elementOf(p.card);
       if (el) seen.add(el);
-      if (seen.size >= 4) crossRank = i;
+      if (crossRank === -1 && seen.size >= 4) crossRank = i;
     });
+    if (crossRank === -1) crossRank = Math.max(0, order.length - 1);
     aspects.push({
       id: 'grand-cross',
       kind: 'grandCross',
@@ -505,10 +514,7 @@ export function resolveSpread(ctx: ResolveContext): ResolveBreakdown {
     });
   }
 
-  // Scorpius upright reduces goal pressure -> treated as +12% bonus
-  const scorpiusUp = placed.some((p) => p.card.zodiacId === 'scorpius' && p.card.face === 'upright');
-  if (scorpiusUp) bonusSum += Math.round(baseSum * 0.12);
-
+  // Scorpius upright reduces the tier goal in effectiveTierGoal (no double-dip bonus here).
   // Relics product
   let relicMultiplier = 1;
   for (const relicId of relics) {

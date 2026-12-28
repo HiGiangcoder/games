@@ -104,6 +104,7 @@ export function buildCascade(
     // Combos fire on the card that completes them.
     for (const aspect of breakdown.aspects) {
       if (aspect.firstSatisfiedAt !== rank) continue;
+      if (aspect.additiveBonus) rawRunning += aspect.additiveBonus;
       aspectSum += aspect.increment;
       const nextFactor = 1 + aspectSum;
       steps.push({

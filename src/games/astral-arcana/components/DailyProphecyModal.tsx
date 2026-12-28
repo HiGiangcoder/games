@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ZODIACS, ELEMENT_META } from '../data/zodiacs';
 import { MAJOR_ARCANA } from '../data/majorArcana';
-import { dailySeedFor, mulberry32 } from '../engine/runManager';
+import { dailySeedFor, localDateKey, mulberry32 } from '../engine/runManager';
 import type { Locale } from '../engine/types';
 import type { SanctuaryState } from '../engine/types';
 import { astralSfx } from '../renderer/soundEngine';
@@ -16,15 +16,13 @@ interface DailyProphecyModalProps {
 
 export function DailyProphecyModal({ open, locale, sanctuary, onClose, onDraw }: DailyProphecyModalProps) {
   const [picked, setPicked] = useState<number | null>(null);
-  const todayKey = useMemo(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  }, []);
+  const todayKey = useMemo(() => localDateKey(), []);
   const alreadyDrawn = sanctuary.dailyDate === todayKey && Boolean(sanctuary.dailyCardId);
 
   const options = useMemo(() => {
     const rand = mulberry32(dailySeedFor(new Date()));
-    const pool = [...ZODIACS.map((z) => z.id), ...MAJOR_ARCANA.slice(0, 4).map((m) => m.id)];
+    // Restrict daily pool to Zodiacs so every drawn card grants its announced +30% elemental blessing.
+    const pool = ZODIACS.map((z) => z.id);
     const shuffled = [...pool].sort(() => rand() - 0.5);
     return shuffled.slice(0, 3);
   }, []);

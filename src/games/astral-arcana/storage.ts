@@ -6,7 +6,8 @@ const storage = createGameStorage('astral-arcana');
 const SANCTUARY_KEY = 'sanctuary-v1';
 
 export function loadSanctuary(): SanctuaryState {
-  const stored = storage.get<Partial<SanctuaryState>>(SANCTUARY_KEY, {});
+  const raw = storage.get<unknown>(SANCTUARY_KEY, {});
+  const stored = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<SanctuaryState>) : {};
   const base = defaultSanctuary();
   return {
     ...base,

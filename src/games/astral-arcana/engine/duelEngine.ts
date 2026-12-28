@@ -53,6 +53,7 @@ export function createDuel(seed = Math.floor(Math.random() * 2_000_000_000) + 1)
   return {
     phase: 'draft',
     round: 1,
+    seed,
     turn: 'host',
     pool: shuffled.slice(0, 4),
     hostHand: [],
@@ -70,11 +71,15 @@ export function pickDuelCard(state: DuelState, player: 'host' | 'guest', poolUid
   const card = state.pool.find((c) => c.uid === poolUid);
   if (!card) return null;
   const pool = state.pool.filter((c) => c.uid !== poolUid);
+  const hostHand = player === 'host' ? [...state.hostHand, card] : state.hostHand;
+  const guestHand = player === 'guest' ? [...state.guestHand, card] : state.guestHand;
+  const bothDrafted = hostHand.length > 0 && guestHand.length > 0;
   return {
     ...state,
-    pool,
-    hostHand: player === 'host' ? [...state.hostHand, card] : state.hostHand,
-    guestHand: player === 'guest' ? [...state.guestHand, card] : state.guestHand,
+    phase: bothDrafted ? 'place' : 'draft',
+    pool: bothDrafted ? [] : pool,
+    hostHand,
+    guestHand,
     turn: player === 'host' ? 'guest' : 'host',
   };
 }
@@ -86,6 +91,7 @@ export function placeDuelCard(
   nodeId: number,
   face: Face,
 ): DuelState | null {
+  if (state.phase !== 'place' || state.turn !== player) return null;
   // Each sign on the Circle can hold one card per player (both sides resolve their
   // own layout independently), so 5 rounds × 2 players fit the 6-node ring.
   if (state.placed.some((p) => p.nodeId === nodeId && p.owner === player)) return null;
@@ -106,7 +112,8 @@ export function placeDuelCard(
     return resolveDuel(next);
   }
   if (hostPlacedAll && guestPlacedAll) {
-    const rand = mulberry32(next.round * 7919 + 13);
+    const nextRound = next.round + 1;
+    const rand = mulberry32(state.seed + nextRound * 7919 + 13);
     const refillPool = shuffle(
       [
         ...ZODIACS.map((z) => duelCard('zodiac', { zodiacId: z.id })),
@@ -116,14 +123,16 @@ export function placeDuelCard(
     ).slice(0, 4);
     return {
       ...next,
-      round: next.round + 1,
+      phase: 'draft',
+      round: nextRound,
       pool: refillPool,
       // Alternate who picks first each round so neither side is always favoured.
-      turn: (next.round + 1) % 2 === 1 ? 'host' : 'guest',
+      turn: nextRound % 2 === 1 ? 'host' : 'guest',
     };
   }
-  // Hand the placement turn to the other player so pass-and-play alternates.
-  return { ...next, turn: player === 'host' ? 'guest' : 'host' };
+  const other: 'host' | 'guest' = player === 'host' ? 'guest' : 'host';
+  const otherHasCards = (other === 'host' ? next.hostHand : next.guestHand).length > 0;
+  return { ...next, turn: otherHasCards ? other : player };
 }
 
 export function resolveDuel(state: DuelState): DuelState {
@@ -154,8 +163,10 @@ export function resolveDuel(state: DuelState): DuelState {
     objective: null,
   };
 
-  const hostBreakdown = resolveSpread({ ...baseCtx, placed: hostPlaced });
-  const guestBreakdown = resolveSpread({ ...baseCtx, placed: guestPlaced });
+  const hostVoid = hostPlaced.filter((p) => p.card.face === 'reversed').length;
+  const guestVoid = guestPlaced.filter((p) => p.card.face === 'reversed').length;
+  const hostBreakdown = resolveSpread({ ...baseCtx, placed: hostPlaced, voidMarks: hostVoid });
+  const guestBreakdown = resolveSpread({ ...baseCtx, placed: guestPlaced, voidMarks: guestVoid });
   const hostScore = hostBreakdown.total;
   const guestScore = guestBreakdown.total;
   const winner = hostScore > guestScore ? 'host' : guestScore > hostScore ? 'guest' : 'draw';

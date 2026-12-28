@@ -713,6 +713,8 @@
 .aa-modal {
   position: relative;
   width: min(560px, 100%);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
   background: #0b1226;
   border: 1px solid rgba(252, 211, 77, 0.45);
   border-radius: 18px;
@@ -1877,11 +1879,11 @@
 }
 
 @media (max-width: 640px) {
-  /* Cap the board so the hand and Resolve stay near the fold on phones. */
+  /* Give Tier 2 & 3 nodes enough room to avoid overlapping while keeping Resolve close. */
   .aa-board {
     flex: 0 0 auto;
-    min-height: 0;
-    height: clamp(104px, 13vh, 240px);
+    min-height: 220px;
+    height: clamp(220px, 34vh, 320px);
   }
 }
 
@@ -2102,6 +2104,13 @@
   transform: scale(1);
 }
 
+@media (hover: none), (pointer: coarse) {
+  .aa-node-remove {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+}
+
 .aa-node-remove:hover {
   background: #7f1d1d;
   color: #ffffff;
@@ -2115,13 +2124,18 @@
   position: relative;
 }
 
+.aa-table-main {
+  position: relative;
+  z-index: 1;
+}
+
 .aa-hover-fx {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: 1;
+  z-index: 0;
 }
 
 /* ============================================================
@@ -2140,6 +2154,8 @@
    extra room goes to the cards, not to a wider window. */
 .aa-hand-rail {
   --card-w: clamp(96px, 9vw, 132px);
+  position: relative;
+  z-index: 1;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
@@ -2152,7 +2168,7 @@
 
 .aa-hand-rail .aa-hand-inner {
   display: grid;
-  grid-template-columns: repeat(2, max-content);
+  grid-template-columns: repeat(3, max-content);
   gap: 0;
   justify-content: center;
   align-content: end;
@@ -2164,25 +2180,6 @@
   align-self: end;
   /* The bottom-strip overlap (-52px) must not leak into the rail grid. */
   margin-inline-start: 0;
-}
-
-/* Quarter overlap horizontally (within a row) and vertically (between rows). */
-.aa-hand-rail .aa-hand-slot:nth-child(2n) {
-  margin-inline-start: -36px;
-}
-
-/* Every other row is nudged sideways so the stack reads as "so le"; column two
-   keeps its quarter overlap and only adds the nudge on top. */
-.aa-hand-rail .aa-hand-slot:nth-child(4n + 3) {
-  margin-inline-start: -6px;
-}
-
-.aa-hand-rail .aa-hand-slot:nth-child(4n + 4) {
-  margin-inline-start: -30px;
-}
-
-.aa-hand-rail .aa-hand-slot + .aa-hand-slot {
-  margin-top: -31px;
 }
 
 .aa-hand-rail-empty {
@@ -2287,7 +2284,7 @@
    left-to-right and then top-to-bottom, so seven cards need only
    three rows instead of four.
    ============================================================ */
-main.container.game-shell {
+main.container.game-shell:has(.aa-root) {
   /* A modest trim of the shared page gutter — the reclaimed width goes to the
      card rail, not to a bigger window. */
   padding-left: clamp(16px, 2vw, 32px);
@@ -2314,7 +2311,7 @@ main.container.game-shell {
   margin-inline-start: -36px;
 }
 
-.aa-hand-rail .aa-hand-slot + .aa-hand-slot {
+.aa-hand-rail .aa-hand-slot:nth-child(n + 4) {
   margin-top: -36px;
 }
 

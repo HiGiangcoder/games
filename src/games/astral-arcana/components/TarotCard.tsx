@@ -2,7 +2,7 @@ import { useRef, useState, type CSSProperties } from 'react';
 import { ZODIAC_BY_ID, ELEMENT_META, MODALITY_META } from '../data/zodiacs';
 import { MAJOR_BY_ID, OMEN_BY_ID } from '../data/majorArcana';
 import type { HandCard, Locale, LocalizedText, SanctuaryState } from '../engine/types';
-import { t } from '../i18n';
+import { t, ui } from '../i18n';
 import { astralSfx } from '../renderer/soundEngine';
 
 interface TarotCardProps {
@@ -135,10 +135,16 @@ export function TarotCard({
 
   const handlePointerLeave = () => setTilt({ rx: 0, ry: 0, fx: 50, fy: 50 });
 
-  const handleTap = () => {
+  const handleTap = (e: React.MouseEvent | React.KeyboardEvent) => {
     if (disabled) return;
+    if (compact) {
+      // Compact placed cards are flipped by their parent node handler; avoid double-flipping.
+      return;
+    }
+    e.stopPropagation();
     const now = Date.now();
     if (now - lastTapRef.current < 350) {
+      lastTapRef.current = 0;
       onDoubleTap?.(card);
       return;
     }
@@ -162,18 +168,19 @@ export function TarotCard({
       style={style}
       role="button"
       tabIndex={disabled ? -1 : 0}
-      aria-label={`${displayTitle} ${reversed ? '(reversed)' : ''}`}
+      aria-label={`${displayTitle} ${reversed ? `(${ui(locale, 'reversed')})` : ''}`}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       onClick={handleTap}
-      onDoubleClick={() => onDoubleTap?.(card)}
       onKeyDown={(e) => {
         if (disabled) return;
         if (e.code === 'Enter' || e.code === 'Space') {
           e.preventDefault();
-          handleTap();
+          e.stopPropagation();
+          handleTap(e);
         } else if (e.code === 'KeyR') {
           e.preventDefault();
+          e.stopPropagation();
           astralSfx.flip(!reversed);
           onFlip?.(card);
         }
@@ -219,10 +226,16 @@ export function TarotCard({
             )}
             {modalityMeta && <span>{locale === 'vi' ? modalityMeta.labelVi : modalityMeta.labelEn}</span>}
             {zodiac && <span>✨ {zodiac.baseStarlight}</span>}
-            {tier >= 2 && <span className="aa-tarot-foil-tag">{tier >= 5 ? 'Gilded' : 'Starfoil'}</span>}
+            {tier >= 2 && (
+              <span className="aa-tarot-foil-tag">
+                {tier >= 5 ? (locale === 'vi' ? 'Mạ Vàng' : 'Gilded') : (locale === 'vi' ? 'Ánh Sao' : 'Starfoil')}
+              </span>
+            )}
           </div>
 
-          <div className="aa-tarot-face-label">{reversed ? '☾ Reversed' : '☀ Upright'}</div>
+          <div className="aa-tarot-face-label">
+            {reversed ? `☾ ${ui(locale, 'reversed')}` : `☀ ${ui(locale, 'upright')}`}
+          </div>
         </div>
         {!compact && (
           <button

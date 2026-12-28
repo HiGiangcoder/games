@@ -9,6 +9,7 @@ import { spreadForTier } from './data/spreads';
 import { BOSSES, pickBoss, TIER_II_HAZARD } from './data/bosses';
 import {
   addRunRewards,
+  canAfford,
   dewPerHour,
   harvestDew,
   litCount,
@@ -20,6 +21,8 @@ import {
   applyDraft,
   createRun,
   draftOptionsFor,
+  flipHandCard,
+  localDateKey,
   resolveCurrentTier,
   rerollHand,
 } from './engine/runManager';
@@ -47,9 +50,10 @@ interface PendingResolve {
   breakdown: ResolveBreakdown;
   passed: boolean;
   steps: CascadeStep[];
-  sanctuaryAfter: SanctuaryState;
+  rewardDelta: { stardust: number; moonShards: number; essence: Partial<Record<import('./engine/types').ElementId, number>> };
   objectiveReward: TierObjective['reward'] | null;
   prevTier: number;
+  dailyDateKey: string;
 }
 
 export default function AstralArcana(_props: GameComponentProps) {
@@ -66,7 +70,7 @@ export default function AstralArcana(_props: GameComponentProps) {
   const [showDaily, setShowDaily] = useState(false);
   const [grimoireTab, setGrimoireTab] = useState<GrimoireTab>('deck');
   const [dewTick, setDewTick] = useState(0);
-  const [shakeKey, setShakeKey] = useState(0);
+  const [shaking, setShaking] = useState(false);
   const [cascadeSteps, setCascadeSteps] = useState<CascadeStep[]>([]);
   const [cascadeIndex, setCascadeIndex] = useState(-1);
   const [spark, setSpark] = useState<LocalizedText | null>(null);
@@ -76,6 +80,8 @@ export default function AstralArcana(_props: GameComponentProps) {
   const pendingRef = useRef<PendingResolve | null>(null);
   const storyQueueRef = useRef<StoryBeat[]>([]);
   const sparkTimerRef = useRef<number | null>(null);
+  const returnViewRef = useRef<View>('sanctuary');
+  const selectedHandUidRef = useRef<string | null>(null);
 
   const locale: Locale = sanctuary.locale;
   const seasonId = seasonZodiacIdForDate(new Date());
@@ -112,13 +118,36 @@ export default function AstralArcana(_props: GameComponentProps) {
     setStoryBeat(storyQueueRef.current.shift() ?? null);
   }, []);
 
+  const clearCascadeTimers = useCallback(() => {
+    for (const id of timersRef.current) window.clearTimeout(id);
+    timersRef.current = [];
+  }, []);
+
+  const resetCascadeState = useCallback(() => {
+    clearCascadeTimers();
+    pendingRef.current = null;
+    setResolving(false);
+    setCascadeSteps([]);
+    setCascadeIndex(-1);
+    storyQueueRef.current = [];
+    setStoryBeat(null);
+  }, [clearCascadeTimers]);
+
+  // Cancel any pending cascade timers when navigating away from the table.
+  useEffect(() => {
+    if (view !== 'table') {
+      clearCascadeTimers();
+      pendingRef.current = null;
+      setResolving(false);
+    }
+  }, [clearCascadeTimers, view]);
+
   const startRun = useCallback(() => {
+    resetCascadeState();
     const fresh = createRun(sanctuary);
     setRun(fresh);
     setBreakdown(null);
     setDraftChoices(null);
-    setCascadeSteps([]);
-    setCascadeIndex(-1);
     setView('table');
     astralSfx.draw();
     pushStory(storyBeatFor('run-start'));
@@ -139,12 +168,7 @@ export default function AstralArcana(_props: GameComponentProps) {
       seenMajors: majors,
       seenOmens: omens,
     });
-  }, [persist, pushStory, sanctuary]);
-
-  const clearCascadeTimers = useCallback(() => {
-    for (const id of timersRef.current) window.clearTimeout(id);
-    timersRef.current = [];
-  }, []);
+  }, [persist, pushStory, resetCascadeState, sanctuary]);
 
   const showSpark = useCallback((text: LocalizedText) => {
     setSpark(text);
@@ -159,9 +183,18 @@ export default function AstralArcana(_props: GameComponentProps) {
     if (!pending) return;
     pendingRef.current = null;
 
-    const { nextRun, passed, steps, sanctuaryAfter, objectiveReward, prevTier } = pending;
+    const { nextRun, passed, steps, rewardDelta, breakdown: result, objectiveReward, prevTier, dailyDateKey } = pending;
     setCascadeIndex(steps.length - 1);
-    persist(sanctuaryAfter);
+    setSanctuary((prev) => {
+      const rewarded = addRunRewards(prev, rewardDelta);
+      const dailyBest =
+        prev.dailyDate === dailyDateKey ? Math.max(prev.dailyBest, nextRun.totalScore) : prev.dailyBest;
+      const bestRunScore = Math.max(prev.bestRunScore, nextRun.totalScore);
+      if (bestRunScore > bestRef.current) bestRef.current = bestRunScore;
+      const nextSanctuary = { ...rewarded, dailyBest, bestRunScore };
+      saveSanctuary(nextSanctuary);
+      return nextSanctuary;
+    });
     setRun(nextRun);
     setResolving(false);
 
@@ -174,14 +207,16 @@ export default function AstralArcana(_props: GameComponentProps) {
         pushStory(storyBeatFor('lose'));
       }
     } else if (passed && nextRun.tier > prevTier) {
-      setDraftChoices(draftOptionsFor(nextRun.seed + nextRun.tier * 131));
+      const extraChoice =
+        nextRun.relics.includes('comet-core') && result.aspects.some((a) => a.kind === 'grandCross');
+      setDraftChoices(draftOptionsFor(nextRun.seed + nextRun.tier * 131, nextRun.relics, extraChoice));
       pushStory(storyBeatFor(`tier-${nextRun.tier}` as 'tier-1' | 'tier-2' | 'tier-3'));
       if (nextRun.tier === 3) pushStory(storyBeatFor('boss', pickBoss(nextRun.seed + 3 * 7919).id));
     }
-  }, [clearCascadeTimers, persist, pushStory]);
+  }, [clearCascadeTimers, pushStory]);
 
   const handleResolve = useCallback(() => {
-    if (!run || resolving) return;
+    if (!run || resolving || run.finished || draftChoices) return;
     const { run: nextRun, breakdown: result, passed, objectiveReward } = resolveCurrentTier(
       run,
       sanctuary,
@@ -190,8 +225,7 @@ export default function AstralArcana(_props: GameComponentProps) {
     const spread = spreadForTier(run.tier);
     const steps = buildCascade(result, spread, run.placed);
 
-    // Rewards land when the cascade finishes, not before, so the numbers stay honest.
-    const rewarded = addRunRewards(sanctuary, {
+    const rewardDelta = {
       stardust: result.stardustEarned + (objectiveReward?.stardust ?? 0),
       moonShards: result.moonShardsEarned + (objectiveReward?.moonShards ?? 0),
       essence: {
@@ -203,30 +237,25 @@ export default function AstralArcana(_props: GameComponentProps) {
           ]),
         ),
       },
-    });
-    const today = new Date().toISOString().slice(0, 10);
-    const dailyBest =
-      sanctuary.dailyDate === today ? Math.max(sanctuary.dailyBest, nextRun.totalScore) : sanctuary.dailyBest;
-    const bestRunScore = Math.max(sanctuary.bestRunScore, nextRun.totalScore);
-    if (bestRunScore > bestRef.current) {
-      bestRef.current = bestRunScore;
-    }
+    };
 
     pendingRef.current = {
       nextRun,
       breakdown: result,
       passed,
       steps,
-      sanctuaryAfter: { ...rewarded, dailyBest, bestRunScore },
+      rewardDelta,
       objectiveReward,
       prevTier: run.tier,
+      dailyDateKey: localDateKey(),
     };
 
     setResolving(true);
     setBreakdown(result);
     setCascadeSteps(steps);
     setCascadeIndex(-1);
-    setShakeKey((k) => k + 1);
+    setShaking(false);
+    requestAnimationFrame(() => setShaking(true));
     astralSfx.resolveGood();
 
     clearCascadeTimers();
@@ -242,7 +271,7 @@ export default function AstralArcana(_props: GameComponentProps) {
       }, elapsed);
       timersRef.current.push(id);
     });
-  }, [clearCascadeTimers, finishCascade, resolving, run, sanctuary]);
+  }, [clearCascadeTimers, draftChoices, finishCascade, resolving, run, sanctuary]);
 
   /** Fast-forward the cascade (button or click on the board while resolving). */
   const skipCascade = useCallback(() => {
@@ -356,8 +385,7 @@ export default function AstralArcana(_props: GameComponentProps) {
 
   const handleDailyDraw = useCallback(
     (zodiacOrMajorId: string) => {
-      const today = new Date();
-      const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      const key = localDateKey();
       const isZodiac = Boolean(ZODIAC_BY_ID[zodiacOrMajorId]);
       persist({
         ...sanctuary,
@@ -378,7 +406,7 @@ export default function AstralArcana(_props: GameComponentProps) {
     (id: string) => {
       const has = sanctuary.deckZodiacs.includes(id);
       const nextList = has ? sanctuary.deckZodiacs.filter((x) => x !== id) : [...sanctuary.deckZodiacs, id];
-      if (nextList.length + sanctuary.deckMajors.length + sanctuary.deckOmens.length + 12 > 28 && !has) return;
+      if (!has && 12 + nextList.length + sanctuary.deckMajors.length + sanctuary.deckOmens.length > 28) return;
       persist({ ...sanctuary, deckZodiacs: nextList });
     },
     [persist, sanctuary],
@@ -388,7 +416,7 @@ export default function AstralArcana(_props: GameComponentProps) {
     (id: string) => {
       const has = sanctuary.deckMajors.includes(id);
       const nextList = has ? sanctuary.deckMajors.filter((x) => x !== id) : [...sanctuary.deckMajors, id];
-      if (12 + nextList.length + sanctuary.deckOmens.length > 28) return;
+      if (!has && 12 + sanctuary.deckZodiacs.length + nextList.length + sanctuary.deckOmens.length > 28) return;
       persist({ ...sanctuary, deckMajors: nextList });
     },
     [persist, sanctuary],
@@ -398,7 +426,7 @@ export default function AstralArcana(_props: GameComponentProps) {
     (id: string) => {
       const has = sanctuary.deckOmens.includes(id);
       const nextList = has ? sanctuary.deckOmens.filter((x) => x !== id) : [...sanctuary.deckOmens, id];
-      if (12 + sanctuary.deckMajors.length + nextList.length > 28) return;
+      if (!has && 12 + sanctuary.deckZodiacs.length + sanctuary.deckMajors.length + nextList.length > 28) return;
       persist({ ...sanctuary, deckOmens: nextList });
     },
     [persist, sanctuary],
@@ -407,52 +435,77 @@ export default function AstralArcana(_props: GameComponentProps) {
   useEffect(() => {
     if (view !== 'table') return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-      if (e.code === 'KeyR' && run && run.hand.length > 0) {
-        e.preventDefault();
-        const first = run.hand[0];
-        if (first) {
-          astralSfx.flip(first.face === 'upright');
-          setRun({
-            ...run,
-            hand: run.hand.map((c) => (c.uid === first.uid ? { ...c, face: c.face === 'upright' ? 'reversed' : 'upright' } : c)),
-          });
-        }
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
       }
-      if (e.code === 'Enter' && run && run.placed.length > 0 && !resolving) {
+      if (e.key === '?') {
+        e.preventDefault();
+        returnViewRef.current = 'table';
+        setGrimoireTab('howto');
+        setView('grimoire');
+        return;
+      }
+      if (e.code === 'KeyR' && run && !resolving && !run.finished && !draftChoices && run.hand.length > 0) {
+        e.preventDefault();
+        const targetUid =
+          selectedHandUidRef.current && run.hand.some((c) => c.uid === selectedHandUidRef.current)
+            ? selectedHandUidRef.current
+            : run.hand[0].uid;
+        const card = run.hand.find((c) => c.uid === targetUid);
+        if (!card) return;
+        const nextRun = flipHandCard(run, card.uid);
+        const flipped = nextRun.hand.find((c) => c.uid === card.uid);
+        if (flipped && flipped.face !== card.face) {
+          astralSfx.flip(card.face === 'upright');
+          setRun(nextRun);
+        } else {
+          astralSfx.error();
+        }
+        return;
+      }
+      if (e.code === 'Enter' && run && run.placed.length > 0 && !resolving && !run.finished && !draftChoices) {
+        if (target?.closest('button, a, [role="button"]')) return;
         e.preventDefault();
         handleResolve();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleResolve, resolving, run, view]);
+  }, [draftChoices, handleResolve, resolving, run, view]);
 
   const currentSpread = run ? spreadForTier(run.tier) : spreadForTier(1);
   const tierBoss = run && run.tier === 3 ? pickBoss(run.seed + 3 * 7919) : null;
   const bossForDisplay = tierBoss ?? (run?.tier === 2 ? (BOSSES[run.seed % BOSSES.length] ?? null) : null);
   void bossForDisplay;
+  void canAfford;
 
   const handleFlipPlaced = useCallback(
     (nodeId: number) => {
-      if (!run) return;
+      if (!run || resolving || run.finished || draftChoices) return;
       setRun(flipPlaced(run, nodeId));
       setBreakdown(null);
     },
-    [run],
+    [draftChoices, resolving, run],
   );
 
   /** Undo a mis-placed card: put it back in hand and clear any pending score. */
   const handleRemovePlaced = useCallback(
     (nodeId: number) => {
-      if (!run || resolving) return;
+      if (!run || resolving || run.finished || draftChoices) return;
       const next = removePlaced(run, nodeId);
       if (!next) return;
       setRun(next);
       setBreakdown(null);
     },
-    [resolving, run],
+    [draftChoices, resolving, run],
   );
 
   const lit = litCount(sanctuary);
@@ -476,13 +529,23 @@ export default function AstralArcana(_props: GameComponentProps) {
             type="button"
             className="btn"
             onClick={() => {
+              returnViewRef.current = view === 'table' && run && !run.finished ? 'table' : 'sanctuary';
               setGrimoireTab('deck');
               setView('grimoire');
             }}
           >
             📖 {ui(locale, 'grimoire')}
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => setView('duel')}>⚔️ {ui(locale, 'duel')}</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              returnViewRef.current = view === 'table' && run && !run.finished ? 'table' : 'sanctuary';
+              setView('duel');
+            }}
+          >
+            ⚔️ {ui(locale, 'duel')}
+          </button>
         </div>
       </header>
 
@@ -517,6 +580,11 @@ export default function AstralArcana(_props: GameComponentProps) {
               <button type="button" className="btn" onClick={handleHarvest} disabled={pending <= 0}>
                 ✦ {ui(locale, 'harvest')} (+{pending})
               </button>
+              {run && !run.finished && (
+                <button type="button" className="btn" onClick={() => setView('table')}>
+                  ▶ {locale === 'vi' ? 'Tiếp tục ván' : 'Resume Run'}
+                </button>
+              )}
               <button type="button" className="btn btn-primary" onClick={startRun}>
                 🃏 {ui(locale, 'play')}
               </button>
@@ -526,7 +594,10 @@ export default function AstralArcana(_props: GameComponentProps) {
       )}
 
       {view === 'table' && run && (
-        <div key={shakeKey} className={`aa-play ${shakeKey > 0 ? 'aa-shake' : ''}`}>
+        <div
+          className={`aa-play ${shaking ? 'aa-shake' : ''}`}
+          onAnimationEnd={() => setShaking(false)}
+        >
           <TarotTableView
             run={run}
             sanctuary={sanctuary}
@@ -556,6 +627,7 @@ export default function AstralArcana(_props: GameComponentProps) {
             onSpark={showSpark}
             onDraftPick={handleDraftPick}
             onBackToSanctuary={() => {
+              resetCascadeState();
               setView('sanctuary');
               setRun(null);
               setBreakdown(null);
@@ -563,8 +635,12 @@ export default function AstralArcana(_props: GameComponentProps) {
             }}
             onNewRun={startRun}
             onOpenHelp={() => {
+              returnViewRef.current = 'table';
               setGrimoireTab('howto');
               setView('grimoire');
+            }}
+            onSelectedUidChange={(uid) => {
+              selectedHandUidRef.current = uid;
             }}
             onSkip={skipCascade}
             onReroll={handleReroll}
@@ -596,11 +672,17 @@ export default function AstralArcana(_props: GameComponentProps) {
           onToggleZodiac={toggleDeckZodiac}
           onToggleMajor={toggleDeckMajor}
           onToggleOmen={toggleDeckOmen}
-          onBack={() => setView('sanctuary')}
+          onBack={() => setView(returnViewRef.current === 'table' && run && !run.finished ? 'table' : 'sanctuary')}
         />
       )}
 
-      {view === 'duel' && <DuelView locale={locale} sanctuary={sanctuary} onBack={() => setView('sanctuary')} />}
+      {view === 'duel' && (
+        <DuelView
+          locale={locale}
+          sanctuary={sanctuary}
+          onBack={() => setView(returnViewRef.current === 'table' && run && !run.finished ? 'table' : 'sanctuary')}
+        />
+      )}
 
       <DailyProphecyModal
         open={showDaily}

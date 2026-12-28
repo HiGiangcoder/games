@@ -1,6 +1,6 @@
 import { ZODIAC_BY_ID, ELEMENT_META, MODALITY_META } from '../data/zodiacs';
 import type { Locale, SanctuaryState } from '../engine/types';
-import { zodiacUpgradeCost, orreryUpgradeCost } from '../engine/sanctuary';
+import { canAfford, zodiacUpgradeCost, orreryUpgradeCost } from '../engine/sanctuary';
 import { t, ui } from '../i18n';
 import { ConstellationMini } from './TarotCard';
 
@@ -34,11 +34,11 @@ export function ZodiacUpgradeDrawer({
   const orreryCost = orreryUpgradeCost(sanctuary);
 
   if (!zodiac) {
+    const canBuyOrrery = orreryCost ? canAfford(sanctuary, orreryCost) : false;
     return (
       <aside className="aa-drawer">
         <div className="aa-drawer-head">
           <h4>✦ {locale === 'vi' ? 'Thiên Cầu Nghi' : 'Astral Orrery'}</h4>
-          <button type="button" className="btn aa-mini-btn" onClick={onClose}>✕</button>
         </div>
         <div className="aa-orrery-badge" aria-hidden="true">
           <svg viewBox="0 0 160 120" className="aa-orrery-svg">
@@ -87,7 +87,7 @@ export function ZodiacUpgradeDrawer({
         </p>
         <p><strong>{ui(locale, 'tier')}: {sanctuary.orreryTier} / 10</strong></p>
         {orreryCost ? (
-          <button type="button" className="btn btn-primary" onClick={onUpgradeOrrery}>
+          <button type="button" className="btn btn-primary" disabled={!canBuyOrrery} onClick={onUpgradeOrrery}>
             {ui(locale, 'upgrade')} · ✨ {orreryCost.stardust}
             {orreryCost.moonShards ? ` · 🌙 ${orreryCost.moonShards}` : ''}
           </button>
@@ -140,7 +140,12 @@ export function ZodiacUpgradeDrawer({
       </p>
 
       {cost ? (
-        <button type="button" className="btn btn-primary" onClick={() => onUpgradeZodiac(zodiac.id)}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!canAfford(sanctuary, cost)}
+          onClick={() => onUpgradeZodiac(zodiac.id)}
+        >
           {ui(locale, 'upgrade')} → {t(locale, TIER_NAMES[tier + 1])}
           <br />
           <small>
@@ -153,9 +158,9 @@ export function ZodiacUpgradeDrawer({
         <p className="aa-muted">{locale === 'vi' ? 'Đã thăng hoa tối đa.' : 'Fully ascended.'}</p>
       )}
 
-      {cost && (
+      {cost && !canAfford(sanctuary, cost) && (
         <p className="aa-muted">
-          {sanctuary.stardust < cost.stardust ? ui(locale, 'locked') : ''}
+          {ui(locale, 'locked')}
         </p>
       )}
     </aside>

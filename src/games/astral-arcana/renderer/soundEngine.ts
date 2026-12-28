@@ -1,4 +1,4 @@
-import { getAudioSettings, playSfx } from '@/lib/audioAssets';
+import { getEffectiveVolumes, playSfx } from '@/lib/audioAssets';
 
 const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
 
@@ -14,7 +14,7 @@ function ensureContext(): AudioContext | null {
   if (!ctx) {
     ctx = new AC();
     master = ctx.createGain();
-    master.gain.value = getAudioSettings().sfxVolume * 0.5;
+    master.gain.value = getEffectiveVolumes().sfxVolume * 0.5;
     master.connect(ctx.destination);
   }
   if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
@@ -30,8 +30,11 @@ export function disposeAstralAudio(): void {
 }
 
 function tone(freq: number, startOffset: number, duration: number, type: OscillatorType, peak = 0.16) {
+  const vol = getEffectiveVolumes().sfxVolume;
+  if (vol <= 0) return;
   const audio = ensureContext();
   if (!audio || !master) return;
+  master.gain.value = vol * 0.5;
   const osc = audio.createOscillator();
   const gain = audio.createGain();
   const t0 = audio.currentTime + startOffset;
@@ -41,6 +44,10 @@ function tone(freq: number, startOffset: number, duration: number, type: Oscilla
   gain.gain.linearRampToValueAtTime(peak, t0 + 0.02);
   gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
   osc.connect(gain).connect(master);
+  osc.onended = () => {
+    osc.disconnect();
+    gain.disconnect();
+  };
   osc.start(t0);
   osc.stop(t0 + duration + 0.05);
 }
@@ -130,8 +137,10 @@ export const astralSfx = {
     if (now - lastHoverAt < 110) return;
     lastHoverAt = now;
     playSfx('tick');
-    tone(1567.98, 0.01, 0.12, 'sine', 0.028);
-    tone(2093.0, 0.03, 0.09, 'triangle', 0.018);
+    if (ctx && ctx.state === 'running') {
+      tone(1567.98, 0.01, 0.12, 'sine', 0.028);
+      tone(2093.0, 0.03, 0.09, 'triangle', 0.018);
+    }
   },
   win() {
     playSfx('win');

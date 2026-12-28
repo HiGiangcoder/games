@@ -93,7 +93,7 @@ export function orreryUpgradeCost(state: SanctuaryState): UpgradeCost | null {
   };
 }
 
-function canAfford(state: SanctuaryState, cost: UpgradeCost): boolean {
+export function canAfford(state: SanctuaryState, cost: UpgradeCost): boolean {
   if (state.stardust < cost.stardust) return false;
   if (state.moonShards < cost.moonShards) return false;
   if (cost.essenceElement && state.essence[cost.essenceElement] < cost.essenceAmount) return false;
@@ -118,14 +118,8 @@ export function upgradeZodiac(state: SanctuaryState, zodiacId: string): Sanctuar
   const paid = payCost(state, cost);
   const relicsOwned = [...paid.relicsOwned];
   if (nextTierValue === 3) {
-    const ownedForZodiac = RELIC_POOL.filter((r) => r.id.startsWith(zodiacId)).map((r) => r.id);
-    for (const id of ownedForZodiac) {
-      if (!relicsOwned.includes(id)) relicsOwned.push(id);
-    }
-    if (relicsOwned.length === paid.relicsOwned.length) {
-      const fallback = RELIC_POOL.find((r) => !relicsOwned.includes(r.id))?.id;
-      if (fallback) relicsOwned.push(fallback);
-    }
+    const nextRelic = RELIC_POOL.find((r) => !relicsOwned.includes(r.id))?.id;
+    if (nextRelic) relicsOwned.push(nextRelic);
   }
   return {
     ...paid,

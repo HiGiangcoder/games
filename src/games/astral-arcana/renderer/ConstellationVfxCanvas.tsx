@@ -54,13 +54,20 @@ export function ConstellationVfxCanvas({
     if (!step) return;
 
     const cardByNode = new Map<number, PlacedCard>(placed.map((p) => [p.nodeId, p]));
-    const rect = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.round(rect.width * dpr));
-    canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const W = rect.width;
-    const H = rect.height;
+    let W = 0;
+    let H = 0;
+    const resize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      W = rect.width;
+      H = rect.height;
+      canvas.width = Math.max(1, Math.round(W * dpr));
+      canvas.height = Math.max(1, Math.round(H * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    observer?.observe(canvas);
 
     if (starsRef.current.length === 0) {
       starsRef.current = Array.from({ length: 70 }, (_, i) => ({
@@ -129,7 +136,7 @@ export function ConstellationVfxCanvas({
 
     const draw = (now: number) => {
       raf = window.requestAnimationFrame(draw);
-      const elapsed = now - stepStart;
+      const elapsed = Math.max(0, now - stepStart);
       ctx.clearRect(0, 0, W, H);
 
       // Ambient starfield
@@ -192,7 +199,7 @@ export function ConstellationVfxCanvas({
           ctx.strokeStyle = '#fef3c7';
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.arc(centre.x, centre.y, (1 - burst) * 70 + 12, 0, Math.PI * 2);
+          ctx.arc(centre.x, centre.y, Math.max(0, (1 - burst) * 70 + 12), 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -271,6 +278,7 @@ export function ConstellationVfxCanvas({
           const cx = W / 2;
           const cy = H / 2;
           const r = Math.min(W, H) * 0.34;
+          ctx.translate(cx, cy);
           ctx.rotate(reduced ? 0 : (elapsed / 900) * Math.PI * 2);
           ctx.strokeStyle = '#7dd3fc';
           ctx.lineWidth = 3;
@@ -278,11 +286,11 @@ export function ConstellationVfxCanvas({
           ctx.shadowBlur = 18;
           ctx.globalAlpha = p;
           ctx.beginPath();
-          ctx.ellipse(cx, cy, r, r * 0.42, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 0, r, r * 0.42, 0, 0, Math.PI * 2);
           ctx.stroke();
           ctx.strokeStyle = '#fcd34d';
           ctx.beginPath();
-          ctx.ellipse(cx, cy, r * 0.7, r * 0.7, Math.PI / 4, 0, Math.PI * 2);
+          ctx.ellipse(0, 0, r * 0.7, r * 0.7, Math.PI / 4, 0, Math.PI * 2);
           ctx.stroke();
         } else if (aspect.id === 'grand-cross') {
           const colors = ['#fb7185', '#34d399', '#7dd3fc', '#a78bfa'];
@@ -320,7 +328,10 @@ export function ConstellationVfxCanvas({
     };
 
     raf = window.requestAnimationFrame(draw);
-    return () => window.cancelAnimationFrame(raf);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer?.disconnect();
+    };
   }, [active, currentIndex, steps, nodesPx, placed, spread]);
 
   if (!active) return null;

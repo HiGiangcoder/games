@@ -34,7 +34,7 @@ export function GrimoireView({
   onBack,
 }: GrimoireViewProps) {
   const unlockedMajors = new Set(availableMajors(sanctuary));
-  const deckCount = 12 + sanctuary.deckMajors.length + sanctuary.deckOmens.length;
+  const deckCount = 12 + sanctuary.deckZodiacs.length + sanctuary.deckMajors.length + sanctuary.deckOmens.length;
   const [tab, setTab] = useState<GrimoireTab>(initialTab);
 
   const labelFor = (id: GrimoireTab): string => {

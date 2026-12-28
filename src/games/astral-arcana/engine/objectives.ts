@@ -94,9 +94,16 @@ export function objectiveForTier(tier: SpreadTier, seed: number): TierObjective 
   const threshold = picked.scoreScale
     ? Math.round(TIER_GOALS[tier] * picked.scoreScale)
     : undefined;
+  const label =
+    threshold !== undefined
+      ? {
+          en: `Score at least ${threshold.toLocaleString('en-US')} this resolve`,
+          vi: `Đạt ít nhất ${threshold.toLocaleString('vi-VN')} điểm lượt này`,
+        }
+      : picked.label;
   return {
     id: picked.id,
-    label: picked.label,
+    label,
     kind: picked.kind,
     count: picked.count,
     threshold,
@@ -115,9 +122,11 @@ export function evaluateObjective(
     return score >= (objective.threshold ?? Number.MAX_SAFE_INTEGER);
   }
   if (objective.kind === 'any') {
-    return aspects.length >= objective.count;
+    return aspects.reduce((sum, a) => sum + (a.count ?? 1), 0) >= objective.count;
   }
-  const hits = aspects.filter((a) => a.kind === objective.kind).length;
+  const hits = aspects
+    .filter((a) => a.kind === objective.kind)
+    .reduce((sum, a) => sum + (a.count ?? 1), 0);
   return hits >= objective.count;
 }
 
