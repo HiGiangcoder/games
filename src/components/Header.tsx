@@ -151,10 +151,7 @@ export function Header() {
 
   const handleToggleControls = () => {
     const next = !controlsOpen;
-    if (!next) {
-      // Once the user hides controls, default to hidden on all subsequent game launches.
-      uiStorage.set(CONTROLS_DEFAULT_HIDDEN_KEY, true);
-    }
+    uiStorage.set(CONTROLS_DEFAULT_HIDDEN_KEY, !next);
     setControlsOpen(next);
     window.dispatchEvent(new CustomEvent<boolean>('orz:toggle-controls', { detail: next }));
   };

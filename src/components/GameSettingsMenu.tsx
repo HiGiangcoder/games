@@ -33,8 +33,18 @@ export function GameSettingsMenu({
   onClose,
 }: GameSettingsMenuProps) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const resetTimerRef = useRef<number | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetDone, setResetDone] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Effective levels: this game's saved prefs, else the hub's global levels.
   const [globalAudio, setGlobalAudio] = useState(() => getAudioSettings());
@@ -91,10 +101,19 @@ export function GameSettingsMenu({
     clearGameStorage(game.id);
     clearGameAudioPrefs(game.id);
     setGameAudioOverride(null);
+    const hub = getAudioSettings();
+    setMusic(hub.musicVolume);
+    setSfx(hub.sfxVolume);
     setConfirmReset(false);
     setResetDone(true);
     window.dispatchEvent(new Event('orz:restart-game'));
-    window.setTimeout(() => setResetDone(false), 2500);
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = window.setTimeout(() => {
+      resetTimerRef.current = null;
+      setResetDone(false);
+    }, 2500);
   };
 
   // Close on outside click / Escape.
