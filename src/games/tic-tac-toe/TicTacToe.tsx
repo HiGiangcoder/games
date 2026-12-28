@@ -440,20 +440,6 @@ function readOnlineState(
   return { lobby, board };
 }
 
-/** Read-merge-write helper for `match.state` (same pattern as Block Stack). */
-async function mergeMatchState(
-  matchId: string,
-  mutate: (state: Record<string, unknown>) => Record<string, unknown>,
-): Promise<boolean> {
-  const fresh = await getMatch(matchId);
-  if (!fresh) return false;
-  const base = { ...(fresh.state ?? {}) };
-  const next = mutate(base);
-  if (next === base) return false;
-  const updated = await updateMatchState(matchId, { state: next });
-  return updated !== null;
-}
-
 // ---------------------------------------------------------------------------
 // Shared canvas board
 // ---------------------------------------------------------------------------
@@ -893,14 +879,12 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       matchRowRef.current = m;
       setMatchRow(m);
       const parsed = readOnlineState(m, claimFirstPlayer);
-      if (
-        lobbyRef.current &&
-        parsed.lobby.round === lobbyRef.current.round &&
-        parsed.lobby.phase === 'running' &&
-        lobbyRef.current.phase === 'running' &&
-        parsed.board.marks.size < boardRef.current.marks.size
-      ) {
-        return;
+      if (lobbyRef.current) {
+        if (parsed.lobby.round < lobbyRef.current.round) return;
+        if (parsed.lobby.round === lobbyRef.current.round) {
+          if (lobbyRef.current.phase === 'done' && parsed.lobby.phase !== 'done') return;
+          if (parsed.board.marks.size < boardRef.current.marks.size) return;
+        }
       }
       lobbyRef.current = parsed.lobby;
       boardRef.current = parsed.board;
@@ -956,12 +940,12 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       (msg) => {
         if (msg.type !== 'move') return;
         const parsedBoard = parseBoard(msg.board, msg.lobby.firstPlayer);
-        if (
-          lobbyRef.current &&
-          msg.lobby.round === lobbyRef.current.round &&
-          parsedBoard.marks.size < boardRef.current.marks.size
-        ) {
-          return;
+        if (lobbyRef.current) {
+          if (msg.lobby.round < lobbyRef.current.round) return;
+          if (msg.lobby.round === lobbyRef.current.round) {
+            if (lobbyRef.current.phase === 'done' && msg.lobby.phase !== 'done') return;
+            if (parsedBoard.marks.size < boardRef.current.marks.size) return;
+          }
         }
         lobbyRef.current = msg.lobby;
         boardRef.current = parsedBoard;
@@ -986,17 +970,15 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
     }
   }, [lobby]);
 
-  // Auto-start: as soon as both players are ready, flip the lobby to running.
+  // Auto-start: host transitions lobby -> running without clobbering board.
   useEffect(() => {
-    if (!matchId || !matchRow || !lobby) return;
+    if (!matchId || !matchRow || !lobby || role !== 'host') return;
     if (lobby.phase !== 'lobby' || !matchRow.guestUsername) return;
     if (!lobby.ready.host || !lobby.ready.guest) return;
-    void mergeMatchState(matchId, (state) => {
-      const lb = parseLobby(state.lobby, claimFirstPlayer);
-      if (lb.phase !== 'lobby') return state;
-      return { ...state, lobby: { ...lb, phase: 'running', startedAt: Date.now() } };
+    void updateMatchState(matchId, {
+      lobbyPatch: { phase: 'running', startedAt: Date.now() },
     });
-  }, [matchId, matchRow, lobby, claimFirstPlayer]);
+  }, [matchId, matchRow, lobby, role]);
 
   // Score: my marks on the shared board, plus a win bonus (owned by the game).
   const score = useMemo(() => {
@@ -1011,16 +993,12 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const setReady = useCallback(async () => {
     const id = matchIdRef.current;
     const r = roleRef.current;
-    if (!id || !r || lobbyRef.current?.phase !== 'lobby') return;
-    await mergeMatchState(id, (state) => {
-      const lb = parseLobby(state.lobby, claimFirstPlayer);
-      if (lb.phase !== 'lobby') return state;
-      const current = r === 'host' ? lb.ready.host : lb.ready.guest;
-      const ready = r === 'host' ? { ...lb.ready, host: !current } : { ...lb.ready, guest: !current };
-      return { ...state, lobby: { ...lb, ready } };
-    });
+    const lb = lobbyRef.current;
+    if (!id || !r || !lb || lb.phase !== 'lobby') return;
+    const current = r === 'host' ? lb.ready.host : lb.ready.guest;
+    await updateMatchState(id, { lobbyPatch: { ready: { [r]: !current } } });
     playSfx('confirmation');
-  }, [claimFirstPlayer]);
+  }, []);
 
   /** Return to the lobby for the next round; the starting player swaps. */
   const backToLobby = useCallback(async () => {
@@ -1180,6 +1158,12 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
               } as unknown as Record<string, unknown>
             }
             onMatchCreated={(id) => {
+              lobbyRef.current = null;
+              boardRef.current = createBoardState(claimFirstPlayer);
+              matchRowRef.current = null;
+              prevPhaseRef.current = null;
+              setLobby(null);
+              setBoard(boardRef.current);
               matchIdRef.current = id;
               roleRef.current = 'host';
               setMatchId(id);

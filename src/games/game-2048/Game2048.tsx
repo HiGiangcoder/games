@@ -213,9 +213,9 @@ export default function Game2048() {
   const [gameOver, setGameOver] = useState(false);
   const [history, setHistory] = useState<Snapshot[]>([]);
 
-  const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
-  const stateRef = useRef({ size, tiles, score, moves, won, keepPlaying, gameOver });
-  stateRef.current = { size, tiles, score, moves, won, keepPlaying, gameOver };
+  const pointerStartRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const stateRef = useRef({ size, tiles, score, best, moves, won, keepPlaying, gameOver });
+  stateRef.current = { size, tiles, score, best, moves, won, keepPlaying, gameOver };
 
   const startNewGame = useCallback(
     (nextSize: BoardSize = stateRef.current.size) => {
@@ -260,16 +260,14 @@ export default function Game2048() {
       const nextWon = cur.won || reachedWin;
       const nextGameOver = !canMove(nextTiles, cur.size);
 
+      const nextBest = nextScore > stateRef.current.best ? writeBest(cur.size, nextScore) : stateRef.current.best;
       setHistory((prev) => [...prev.slice(-(MAX_UNDO - 1)), snapshot]);
       setTiles(nextTiles);
       setScore(nextScore);
       setMoves(nextMoves);
       setWon(nextWon);
       setGameOver(nextGameOver);
-      setBest((prevBest) => {
-        if (nextScore > prevBest) return writeBest(cur.size, nextScore);
-        return prevBest;
-      });
+      if (nextBest !== stateRef.current.best) setBest(nextBest);
 
       if (reachedWin) {
         playSfx('win');
@@ -286,25 +284,37 @@ export default function Game2048() {
     [nextId],
   );
 
+  const historyRef = useRef<Snapshot[]>(history);
+  historyRef.current = history;
+
   const handleUndo = useCallback(() => {
-    setHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setTiles(last.tiles);
-      setScore(last.score);
-      setMoves(last.moves);
-      setWon(last.won);
-      setKeepPlaying(last.keepPlaying);
-      setGameOver(last.gameOver);
-      playSfx('back');
-      return prev.slice(0, -1);
-    });
+    const prev = historyRef.current;
+    if (prev.length === 0) return;
+    const last = prev[prev.length - 1];
+    historyRef.current = prev.slice(0, -1);
+    setHistory(historyRef.current);
+    setTiles(last.tiles);
+    setScore(last.score);
+    setMoves(last.moves);
+    setWon(last.won);
+    setKeepPlaying(last.keepPlaying);
+    setGameOver(last.gameOver);
+    playSfx('back');
   }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
 
       let dir: Direction | null = null;
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') dir = 'up';
@@ -331,13 +341,17 @@ export default function Game2048() {
   }, [applyMove, handleUndo, startNewGame]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    pointerStartRef.current = { x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointerStartRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
   };
 
   const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     const start = pointerStartRef.current;
+    if (!start || e.pointerId !== start.id) return;
     pointerStartRef.current = null;
-    if (!start) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
     const minSwipe = 24;
@@ -351,18 +365,16 @@ export default function Game2048() {
 
   const maxTile = useMemo(() => maxTileValue(tiles), [tiles]);
   const cellCount = size * size;
-  const gapPx = size === 5 ? 8 : 10;
 
   const boardStyle = useMemo(
     () =>
       ({
-        '--game-2048-gap': `${gapPx}px`,
-        '--tile-size': `calc((100% - ${(size - 1) * gapPx}px) / ${size})`,
+        '--tile-size': `calc((100% - (${size - 1} * var(--game-2048-gap, 10px))) / ${size})`,
       }) as CSSProperties,
-    [gapPx, size],
+    [size],
   );
 
-  const showWinOverlay = won && !keepPlaying && !gameOver;
+  const showWinOverlay = won && !keepPlaying;
 
   return (
     <div className="game-2048-root">
@@ -463,26 +475,36 @@ export default function Game2048() {
         {showWinOverlay && (
           <div className="game-2048-overlay" role="dialog" aria-label="You reached 2048">
             <h2>You reached 2048!</h2>
-            <p>Score {score.toLocaleString()} in {moves} moves.</p>
+            <p>
+              Score {score.toLocaleString()} in {moves} moves.
+              {gameOver ? ' No moves remaining.' : ''}
+            </p>
             <div className="game-2048-overlay-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setKeepPlaying(true);
-                  playSfx('confirmation');
-                }}
-              >
-                Keep Playing
-              </button>
-              <button type="button" className="btn" onClick={() => startNewGame()}>
+              {!gameOver && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setKeepPlaying(true);
+                    playSfx('confirmation');
+                  }}
+                >
+                  Keep Playing
+                </button>
+              )}
+              {gameOver && history.length > 0 && (
+                <button type="button" className="btn" onClick={handleUndo}>
+                  ↶ Undo
+                </button>
+              )}
+              <button type="button" className={`btn${gameOver ? ' btn-primary' : ''}`} onClick={() => startNewGame()}>
                 New Game
               </button>
             </div>
           </div>
         )}
 
-        {gameOver && (
+        {gameOver && !showWinOverlay && (
           <div className="game-2048-overlay" role="dialog" aria-label="Game over">
             <h2>Game Over</h2>
             <p>

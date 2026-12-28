@@ -134,19 +134,28 @@ function buildGrid(safeX: number, safeY: number, mode: BoardMode): CellValue[][]
   return grid;
 }
 
-function revealFrom(grid: CellValue[][], startX: number, startY: number, mode: BoardMode): Set<string> {
+function revealFrom(
+  grid: CellValue[][],
+  startX: number,
+  startY: number,
+  mode: BoardMode,
+  flags: Set<string>,
+): Set<string> {
   const revealed = new Set<string>();
+  const startKey = keyOf(startX, startY);
+  if (flags.has(startKey)) return revealed;
   const queue: Point[] = [{ x: startX, y: startY }];
   while (queue.length > 0) {
     const cur = queue.shift();
     if (!cur) break;
     const k = keyOf(cur.x, cur.y);
-    if (revealed.has(k)) continue;
+    if (revealed.has(k) || flags.has(k)) continue;
     if (grid[cur.y][cur.x] === 'mine') continue;
     revealed.add(k);
     if (grid[cur.y][cur.x] === 0) {
       for (const p of neighbors(cur.x, cur.y, mode.rows, mode.cols)) {
-        if (!revealed.has(keyOf(p.x, p.y)) && grid[p.y][p.x] !== 'mine') {
+        const pk = keyOf(p.x, p.y);
+        if (!revealed.has(pk) && !flags.has(pk) && grid[p.y][p.x] !== 'mine') {
           queue.push(p);
         }
       }
@@ -209,18 +218,23 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
   const lastRightRef = useRef<{ x: number; y: number; t: number } | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const touchFlagRef = useRef(false);
+  const touchFlagResetRef = useRef<number | null>(null);
   const longPressRef = useRef<number | null>(null);
+  const gameRef = useRef<MsGame>(game);
+  gameRef.current = game;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
-  // Score: safe cells + flags + win bonus (unchanged formula). The game owns
-  // it: it persists its own best and renders its own HUD, nothing goes to hub.
+  // Score: safe cells + flags (capped at mine count to prevent farming) + win bonus.
   const score = useMemo(() => {
     let safe = 0;
     for (const k of game.revealed) {
       const [xs, ys] = k.split(',');
       if (game.grid[Number(ys)][Number(xs)] !== 'mine') safe++;
     }
-    return safe * 10 + game.flags.size * 5 + (game.status === 'won' ? 500 : 0);
-  }, [game]);
+    const cappedFlags = Math.min(game.flags.size, mode.mines);
+    return safe * 10 + cappedFlags * 5 + (game.status === 'won' ? 500 : 0);
+  }, [game, mode.mines]);
 
   const [best, setBest] = useState<number>(() => storage.getHighScore());
   useEffect(() => {
@@ -252,6 +266,7 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
     () => () => {
       if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
       if (longPressRef.current) window.clearTimeout(longPressRef.current);
+      if (touchFlagResetRef.current) window.clearTimeout(touchFlagResetRef.current);
     },
     [],
   );
@@ -263,6 +278,9 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
   };
 
   const finish = (next: MsGame, won: boolean) => {
+    if (startedAtRef.current != null) {
+      setElapsedMs(Date.now() - startedAtRef.current);
+    }
     setGame({ ...next, status: won ? 'won' : 'lost' });
     playSfx(won ? 'win' : 'explosion');
   };
@@ -276,7 +294,7 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
     if (game.status === 'ready') {
       const grid = buildGrid(x, y, mode);
       startedAtRef.current = Date.now();
-      const revealed = revealFrom(grid, x, y, mode);
+      const revealed = revealFrom(grid, x, y, mode, game.flags);
       const next: MsGame = { grid, revealed, flags: game.flags, status: 'playing' };
       if (revealed.size >= safeTotal) {
         finish(next, true);
@@ -290,7 +308,7 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
       finish({ ...game, revealed: new Set([...game.revealed, k]) }, false);
       return;
     }
-    const newly = revealFrom(game.grid, x, y, mode);
+    const newly = revealFrom(game.grid, x, y, mode, game.flags);
     const revealed = new Set([...game.revealed, ...newly]);
     const next: MsGame = { ...game, revealed };
     if (revealed.size >= safeTotal) {
@@ -301,17 +319,18 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
     }
   };
 
-  const toggleFlag = (x: number, y: number) => {
-    if (paused) return;
-    if (game.status !== 'playing') return;
+  const toggleFlag = useCallback((x: number, y: number) => {
+    if (pausedRef.current) return;
+    const cur = gameRef.current;
+    if (cur.status !== 'playing') return;
     const k = keyOf(x, y);
-    if (game.revealed.has(k)) return;
-    const flags = new Set(game.flags);
+    if (cur.revealed.has(k)) return;
+    const flags = new Set(cur.flags);
     if (flags.has(k)) flags.delete(k);
     else flags.add(k);
-    setGame({ ...game, flags });
+    setGame({ ...cur, flags });
     playSfx('select');
-  };
+  }, []);
 
   // Chord: with a revealed number cell, open its neighbors when the flag count
   // matches the number; otherwise flash the untouched neighbors once.
@@ -345,7 +364,7 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
     }
     const newly = new Set<string>();
     for (const t of targets) {
-      for (const kk of revealFrom(game.grid, t.x, t.y, mode)) newly.add(kk);
+      for (const kk of revealFrom(game.grid, t.x, t.y, mode, game.flags)) newly.add(kk);
     }
     const revealed = new Set([...game.revealed, ...newly]);
     const next: MsGame = { ...game, revealed };
@@ -443,6 +462,14 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
     draw();
   }, [draw]);
 
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => draw());
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, [draw]);
+
   return (
     <>
       {renderHud?.({
@@ -451,43 +478,56 @@ function MinesweeperSolo({ mode, paused, onStateChange, renderHud }: SoloProps) 
         timeMs: elapsedMs,
         minesLeft: mode.mines - game.flags.size,
       })}
-      <canvas
-        ref={canvasRef}
-        className="minesweeper-canvas"
-      onMouseDown={(e) => {
-        if (touchFlagRef.current) {
-          touchFlagRef.current = false;
-          return;
-        }
-        const cell = cellFromPoint(e.clientX, e.clientY);
-        if (!cell) return;
-        if (e.button === 2) handleRightDown(cell.x, cell.y);
-        else if (e.button === 0) revealAt(cell.x, cell.y);
-      }}
-      onContextMenu={(e) => e.preventDefault()}
-      onTouchStart={(e) => {
-        const t = e.touches[0];
-        if (!t) return;
-        const cell = cellFromPoint(t.clientX, t.clientY);
-        if (!cell) return;
-        cancelLongPress();
-        longPressRef.current = window.setTimeout(() => {
-          longPressRef.current = null;
-          touchFlagRef.current = true;
-          toggleFlag(cell.x, cell.y);
-        }, 500);
-      }}
-      onTouchEnd={() => {
-        cancelLongPress();
-        if (touchFlagRef.current) {
-          window.setTimeout(() => {
+      <div className="minesweeper-canvas-box" style={{ aspectRatio: `${mode.cols} / ${mode.rows}` }}>
+        <canvas
+          ref={canvasRef}
+          className="minesweeper-canvas"
+          onMouseDown={(e) => {
+            if (touchFlagRef.current) {
+              touchFlagRef.current = false;
+              return;
+            }
+            const cell = cellFromPoint(e.clientX, e.clientY);
+            if (!cell) return;
+            if (e.button === 2) handleRightDown(cell.x, cell.y);
+            else if (e.button === 0) revealAt(cell.x, cell.y);
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          onTouchStart={(e) => {
+            if (touchFlagResetRef.current) {
+              window.clearTimeout(touchFlagResetRef.current);
+              touchFlagResetRef.current = null;
+            }
             touchFlagRef.current = false;
-          }, 400);
-        }
-      }}
-      onTouchMove={cancelLongPress}
-      aria-label="Minesweeper board"
-    />
+            const t = e.touches[0];
+            if (!t) return;
+            const cell = cellFromPoint(t.clientX, t.clientY);
+            if (!cell) return;
+            cancelLongPress();
+            longPressRef.current = window.setTimeout(() => {
+              longPressRef.current = null;
+              touchFlagRef.current = true;
+              toggleFlag(cell.x, cell.y);
+            }, 500);
+          }}
+          onTouchEnd={() => {
+            cancelLongPress();
+            if (touchFlagRef.current) {
+              if (touchFlagResetRef.current) window.clearTimeout(touchFlagResetRef.current);
+              touchFlagResetRef.current = window.setTimeout(() => {
+                touchFlagResetRef.current = null;
+                touchFlagRef.current = false;
+              }, 400);
+            }
+          }}
+          onTouchCancel={() => {
+            cancelLongPress();
+            touchFlagRef.current = false;
+          }}
+          onTouchMove={cancelLongPress}
+          aria-label="Minesweeper board"
+        />
+      </div>
     </>
   );
 }
@@ -522,6 +562,7 @@ export default function Minesweeper(_props: GameComponentProps) {
   const paused = uiMode === '1v1' && lobby?.phase !== 'running';
 
   const fastLinkRef = useRef<MatchFastLink<{ type: 'board'; sync: MsSync }> | null>(null);
+  const opponentCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSentSigRef = useRef('');
 
   const handleState = useCallback((s: MsSync) => {
@@ -585,14 +626,10 @@ export default function Minesweeper(_props: GameComponentProps) {
   const setReady = useCallback(async () => {
     const id = matchIdRef.current;
     const r = roleRef.current;
-    if (!id || !r || lobbyRef.current?.phase !== 'lobby') return;
-    await mergeMatchState(id, (state) => {
-      const lb = state.lobby as LobbyState | undefined;
-      if (!lb || lb.phase !== 'lobby') return state;
-      const current = r === 'host' ? lb.ready.host : lb.ready.guest;
-      const ready = r === 'host' ? { ...lb.ready, host: !current } : { ...lb.ready, guest: !current };
-      return { ...state, lobby: { ...lb, ready } };
-    });
+    const lb = lobbyRef.current;
+    if (!id || !r || !lb || lb.phase !== 'lobby') return;
+    const current = r === 'host' ? lb.ready.host : lb.ready.guest;
+    await updateMatchState(id, { lobbyPatch: { ready: { [r]: !current } } });
     playSfx('confirmation');
   }, []);
 
@@ -611,17 +648,18 @@ export default function Minesweeper(_props: GameComponentProps) {
   const backToLobby = useCallback(async () => {
     localResultRef.current = null;
     resultWrittenRef.current = false;
+    mySyncRef.current = null;
+    lastSentSigRef.current = '';
+    opponentRef.current = null;
+    setOpponent(null);
     setMySync(null);
     setRunId((r) => r + 1);
     const id = matchIdRef.current;
     if (id && lobbyRef.current?.phase === 'done') {
-      await mergeMatchState(id, (state) => {
-        const lb = state.lobby as LobbyState | undefined;
-        if (!lb || lb.phase !== 'done') return state;
-        return {
-          ...state,
-          lobby: { ...lb, phase: 'lobby', ready: { host: false, guest: false }, startedAt: null, result: null },
-        };
+      await updateMatchState(id, {
+        statePatch: { players: {} },
+        lobbyPatch: { phase: 'lobby', ready: { host: false, guest: false }, startedAt: null, result: null },
+        status: 'playing',
       });
     }
   }, []);
@@ -634,14 +672,27 @@ export default function Minesweeper(_props: GameComponentProps) {
   const applyMatch = useCallback((m: MatchRow) => {
     setMatchRow(m);
     const st = (m.state ?? {}) as { lobby?: LobbyState; players?: Record<string, MsSync> };
+    const nextPhase = st.lobby?.phase ?? lobbyRef.current?.phase;
     if (st.lobby) {
       lobbyRef.current = st.lobby;
       setLobby(st.lobby);
     }
     const oppRole: Role = roleRef.current === 'host' ? 'guest' : 'host';
     const opp = st.players?.[oppRole] ?? null;
-    opponentRef.current = opp;
-    setOpponent(opp);
+    if (!opp || nextPhase === 'lobby') {
+      opponentRef.current = null;
+      setOpponent(null);
+    } else {
+      const cur = opponentRef.current;
+      const isFresher =
+        !cur ||
+        opp.revealedCount >= cur.revealedCount ||
+        (cur.status === 'playing' && opp.status !== 'playing');
+      if (isFresher) {
+        opponentRef.current = opp;
+        setOpponent(opp);
+      }
+    }
   }, []);
 
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -706,27 +757,37 @@ export default function Minesweeper(_props: GameComponentProps) {
     const prev = prevPhaseRef.current;
     prevPhaseRef.current = phase;
     if (phase === 'running' && prev !== 'running') {
+      localResultRef.current = null;
+      resultWrittenRef.current = false;
+      mySyncRef.current = null;
+      lastSentSigRef.current = '';
+      opponentRef.current = null;
+      setOpponent(null);
       setMySync(null);
       setRunId((r) => r + 1);
     } else if (phase === 'lobby' && prev === 'done') {
+      localResultRef.current = null;
+      resultWrittenRef.current = false;
+      mySyncRef.current = null;
+      lastSentSigRef.current = '';
+      opponentRef.current = null;
+      setOpponent(null);
       setMySync(null);
       setRunId((r) => r + 1);
     } else if (phase === 'done' && prev === 'running' && myStatus === 'playing') {
-      playSfx('explosion');
+      playSfx(lobby?.result?.winner === roleRef.current ? 'win' : 'gameover');
     }
-  }, [lobby?.phase, myStatus]);
+  }, [lobby?.phase, lobby?.result?.winner, myStatus]);
 
-  // Auto-start: as soon as both players are ready, flip the lobby to running.
+  // Auto-start: host transitions lobby -> running as soon as both players are ready.
   useEffect(() => {
-    if (!matchId || !matchRow || !lobby) return;
+    if (!matchId || !matchRow || !lobby || role !== 'host') return;
     if (lobby.phase !== 'lobby' || !matchRow.guestUsername) return;
     if (!lobby.ready.host || !lobby.ready.guest) return;
-    void mergeMatchState(matchId, (state) => {
-      const lb = state.lobby as LobbyState | undefined;
-      if (!lb || lb.phase !== 'lobby') return state;
-      return { ...state, lobby: { ...lb, phase: 'running', startedAt: Date.now() } };
+    void updateMatchState(matchId, {
+      lobbyPatch: { phase: 'running', startedAt: Date.now() },
     });
-  }, [matchId, matchRow, lobby]);
+  }, [matchId, matchRow, lobby, role]);
 
   // Sync my board upward (throttled) while running; retries a pending result.
   useEffect(() => {
@@ -756,6 +817,63 @@ export default function Minesweeper(_props: GameComponentProps) {
     setRunId((r) => r + 1);
     playSfx('switch');
   };
+
+  const drawOpponentBoard = useCallback(() => {
+    const canvas = opponentCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth || 180;
+    const height = width * (mode.rows / mode.cols);
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#070b14';
+    ctx.fillRect(0, 0, width, height);
+    const cell = width / mode.cols;
+    const sync = opponentRef.current;
+    ctx.font = `${Math.round(cell * 0.55)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (sync) {
+      for (let i = 0; i < sync.board.length && i < mode.rows * mode.cols; i++) {
+        const ch = sync.board[i];
+        const x = i % mode.cols;
+        const y = Math.floor(i / mode.cols);
+        if (ch === '_') continue;
+        let bg = '#1e3a5f';
+        if (ch === 'F') bg = '#3b2f0b';
+        if (ch === 'M') bg = '#ef4444';
+        ctx.fillStyle = bg;
+        ctx.fillRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
+        if (ch >= '1' && ch <= '8') {
+          const n = Number(ch);
+          ctx.fillStyle = n === 1 ? '#38bdf8' : n === 2 ? '#4ade80' : n === 3 ? '#fbbf24' : '#f87171';
+          ctx.fillText(ch, x * cell + cell / 2, y * cell + cell / 2 + 1);
+        } else if (ch === 'F') {
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText('⚑', x * cell + cell / 2, y * cell + cell / 2 + 1);
+        }
+      }
+    }
+  }, [mode.cols, mode.rows]);
+
+  useEffect(() => {
+    drawOpponentBoard();
+  }, [drawOpponentBoard, opponent, uiMode, matchId]);
+
+  useEffect(() => {
+    const canvas = opponentCanvasRef.current;
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => drawOpponentBoard());
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, [drawOpponentBoard, uiMode, matchId]);
 
   const myReady = lobby ? (role === 'host' ? lobby.ready.host : lobby.ready.guest) : false;
   const opponentReady = lobby ? (role === 'host' ? lobby.ready.guest : lobby.ready.host) : false;
@@ -845,6 +963,13 @@ export default function Minesweeper(_props: GameComponentProps) {
                     },
                   }}
                   onMatchCreated={(id) => {
+                    localResultRef.current = null;
+                    resultWrittenRef.current = false;
+                    mySyncRef.current = null;
+                    lastSentSigRef.current = '';
+                    opponentRef.current = null;
+                    setOpponent(null);
+                    setMySync(null);
                     matchIdRef.current = id;
                     roleRef.current = 'host';
                     setMatchId(id);
@@ -911,7 +1036,7 @@ export default function Minesweeper(_props: GameComponentProps) {
         <div className="minesweeper-playfield">
           <div
             className="minesweeper-board-wrap"
-            style={{ width: boardWidth, aspectRatio: `${mode.cols} / ${mode.rows}` }}
+            style={{ width: boardWidth }}
           >
             <MinesweeperSolo
               key={uiMode === '1v1' ? `vs-${runId}-${mode.id}` : `solo-${boardId}-${runId}`}
@@ -971,49 +1096,7 @@ export default function Minesweeper(_props: GameComponentProps) {
                 </ChatTrigger>
               </span>
               <canvas
-                ref={(canvas) => {
-                  if (!canvas) return;
-                  const ctx = canvas.getContext('2d');
-                  if (!ctx) return;
-                  const dpr = window.devicePixelRatio || 1;
-                  const width = canvas.clientWidth || 180;
-                  const height = width * (mode.rows / mode.cols);
-                  const targetW = Math.round(width * dpr);
-                  const targetH = Math.round(height * dpr);
-                  if (canvas.width !== targetW || canvas.height !== targetH) {
-                    canvas.width = targetW;
-                    canvas.height = targetH;
-                  }
-                  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-                  ctx.fillStyle = '#070b14';
-                  ctx.fillRect(0, 0, width, height);
-                  const cell = width / mode.cols;
-                  const sync = opponentRef.current;
-                  ctx.font = `${Math.round(cell * 0.55)}px sans-serif`;
-                  ctx.textAlign = 'center';
-                  ctx.textBaseline = 'middle';
-                  if (sync) {
-                    for (let i = 0; i < sync.board.length && i < mode.rows * mode.cols; i++) {
-                      const ch = sync.board[i];
-                      const x = i % mode.cols;
-                      const y = Math.floor(i / mode.cols);
-                      if (ch === '_') continue;
-                      let bg = '#1e3a5f';
-                      if (ch === 'F') bg = '#3b2f0b';
-                      if (ch === 'M') bg = '#ef4444';
-                      ctx.fillStyle = bg;
-                      ctx.fillRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
-                      if (ch >= '1' && ch <= '8') {
-                        const n = Number(ch);
-                        ctx.fillStyle = n === 1 ? '#38bdf8' : n === 2 ? '#4ade80' : n === 3 ? '#fbbf24' : '#f87171';
-                        ctx.fillText(ch, x * cell + cell / 2, y * cell + cell / 2 + 1);
-                      } else if (ch === 'F') {
-                        ctx.fillStyle = '#fbbf24';
-                        ctx.fillText('⚑', x * cell + cell / 2, y * cell + cell / 2 + 1);
-                      }
-                    }
-                  }
-                }}
+                ref={opponentCanvasRef}
                 className="minesweeper-opponent-canvas"
                 aria-label="Opponent board"
               />

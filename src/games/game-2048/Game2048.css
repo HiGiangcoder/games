@@ -68,6 +68,7 @@
 }
 
 .game-2048-board-wrap {
+  --game-2048-gap: 10px;
   position: relative;
   width: min(100%, 420px);
   aspect-ratio: 1 / 1;
@@ -81,6 +82,7 @@
 }
 
 .game-2048-board-wrap.is-5 {
+  --game-2048-gap: 8px;
   width: min(100%, 450px);
 }
 
@@ -284,7 +286,6 @@
   .game-2048-board-wrap,
   .game-2048-board-wrap.is-5 {
     width: min(100%, 350px);
-    padding: 8px;
     --game-2048-gap: 8px;
   }
 

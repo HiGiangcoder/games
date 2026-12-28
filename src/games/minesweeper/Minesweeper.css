@@ -206,16 +206,21 @@
   }
 }
 
-/* HUD overlays the top of the sized board instead of eating its height. */
-.minesweeper-board-wrap .game-hud {
-  position: absolute;
-  inset-block-start: 10px;
-  inset-inline: 0;
-  z-index: 2;
-  pointer-events: none;
+.minesweeper-board-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.minesweeper-canvas-box {
+  position: relative;
+  width: 100%;
 }
 
 .minesweeper-board-wrap .minesweeper-canvas {
+  display: block;
+  width: 100%;
   height: 100%;
 }
 
