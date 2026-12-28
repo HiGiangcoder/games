@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 
@@ -18,14 +19,44 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+  const enteredFsRef = useRef<boolean>(Boolean(document.fullscreenElement));
+  const hideHudTimerRef = useRef<number | null>(null);
+  const hudHoveredRef = useRef<boolean>(false);
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [pageNum, setPageNum] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [hudVisible, setHudVisible] = useState(false);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideHudTimerRef.current !== null) {
+      window.clearTimeout(hideHudTimerRef.current);
+      hideHudTimerRef.current = null;
+    }
+  }, []);
+
+  const revealHud = useCallback(() => {
+    setHudVisible(true);
+    clearHideTimer();
+    hideHudTimerRef.current = window.setTimeout(() => {
+      if (!hudHoveredRef.current) setHudVisible(false);
+    }, 2000);
+  }, [clearHideTimer]);
+
+  useEffect(() => () => clearHideTimer(), [clearHideTimer]);
+
+  // Lock page scroll while presenting
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
 
   // Load PDF document
   useEffect(() => {
@@ -62,13 +93,13 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
     };
   }, [pdfUrl]);
 
-  // Observe stage size so canvas always fits crisply on resize / fullscreen toggle
+  // Observe exact full stage size so canvas always fills crisply on resize / fullscreen toggle
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
     const update = () => {
       const rect = stage.getBoundingClientRect();
-      setStageSize({ w: Math.max(0, rect.width - 32), h: Math.max(0, rect.height - 24) });
+      setStageSize({ w: Math.max(0, rect.width), h: Math.max(0, rect.height) });
     };
     update();
     const ro = new ResizeObserver(update);
@@ -130,29 +161,43 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
     [numPages],
   );
 
-  const toggleFullscreen = useCallback(() => {
-    const el = overlayRef.current;
-    if (!el) return;
+  const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
+      enteredFsRef.current = false;
+      void document.exitFullscreen().catch(() => undefined);
+    }
+    onClose();
+  }, [onClose]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      enteredFsRef.current = false;
       void document.exitFullscreen().catch(() => undefined);
     } else {
-      void el.requestFullscreen?.().catch(() => undefined);
+      void document.documentElement.requestFullscreen?.().catch(() => undefined);
     }
   }, []);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (active) {
+        enteredFsRef.current = true;
+      } else if (enteredFsRef.current) {
+        enteredFsRef.current = false;
+        onClose();
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+  }, [onClose]);
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (!document.fullscreenElement) {
-          e.preventDefault();
-          onClose();
-        }
+        e.preventDefault();
+        handleClose();
         return;
       }
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ') {
@@ -174,17 +219,24 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goNext, goPrev, numPages, onClose, toggleFullscreen]);
+  }, [goNext, goPrev, numPages, handleClose, toggleFullscreen]);
 
   const progress = numPages > 0 ? (pageNum / numPages) * 100 : 0;
 
-  return (
+  return createPortal(
     <div
       ref={overlayRef}
-      className="latex-present-overlay"
+      className={`latex-present-overlay${hudVisible ? '' : ' is-idle'}`}
       role="dialog"
       aria-modal="true"
       aria-label={`Trình chiếu ${title}`}
+      onMouseMove={(e) => {
+        if (e.clientY >= window.innerHeight - 96 || hudHoveredRef.current) {
+          revealHud();
+        } else if (!hudVisible) {
+          // Keep cursor & HUD hidden during normal slide viewing; move near bottom to reveal.
+        }
+      }}
       onTouchStart={(e) => {
         touchStartXRef.current = e.touches[0]?.clientX ?? null;
       }}
@@ -204,7 +256,7 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           const relX = (e.clientX - rect.left) / rect.width;
-          if (relX < 0.3) goPrev();
+          if (relX < 0.25) goPrev();
           else goNext();
         }}
       >
@@ -221,11 +273,21 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
         />
       </div>
 
-      <div className="latex-present-progress" aria-hidden="true">
-        <div className="latex-present-progress-fill" style={{ width: `${progress}%` }} />
-      </div>
-
-      <footer className="latex-present-hud">
+      <footer
+        className={`latex-present-hud${hudVisible ? ' is-visible' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+        onMouseEnter={() => {
+          hudHoveredRef.current = true;
+          revealHud();
+        }}
+        onMouseLeave={() => {
+          hudHoveredRef.current = false;
+          revealHud();
+        }}
+      >
+        <div className="latex-present-progress" aria-hidden="true">
+          <div className="latex-present-progress-fill" style={{ width: `${progress}%` }} />
+        </div>
         <span className="latex-present-title" title={title}>
           {title}
         </span>
@@ -250,11 +312,12 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
           <button type="button" className="btn" onClick={toggleFullscreen} title="Toàn màn hình (F)">
             {isFullscreen ? '⤢ Thu nhỏ' : '⛶ Toàn màn hình'}
           </button>
-          <button type="button" className="btn" onClick={onClose} title="Thoát trình chiếu (Esc)">
+          <button type="button" className="btn" onClick={handleClose} title="Thoát trình chiếu (Esc)">
             ✕ Thoát
           </button>
         </div>
       </footer>
-    </div>
+    </div>,
+    document.body,
   );
 }

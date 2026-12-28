@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { KeyboardEvent } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import WorkspaceShell, { WorkspacePreviewActions, useWorkspaceCtx } from '@/components/workspace/WorkspaceShell';
@@ -10,6 +11,10 @@ const PdfPresentation = lazy(() => import('@/components/workspace/PdfPresentatio
 function LatexPanes() {
   const { source, setSource, fileName, compiling, compileResult, compilePdfUrl } = useWorkspaceCtx();
   const [presenting, setPresenting] = useState(false);
+
+  const errorSig = compileResult
+    ? `${compileResult.ok}:${compileResult.actualEngine || compileResult.engine}:${compileResult.errors?.length ?? 0}:${compileResult.warnings?.length ?? 0}:${(compileResult.log || '').length}`
+    : '';
 
   const handleSourceKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== 'Tab') return;
@@ -69,7 +74,10 @@ function LatexPanes() {
               )}
             </div>
             <WorkspacePreviewActions
-              onPresent={() => setPresenting(true)}
+              onPresent={() => {
+                void document.documentElement.requestFullscreen?.().catch(() => undefined);
+                setPresenting(true);
+              }}
               presentDisabled={!compilePdfUrl || compiling}
               presentTitle={
                 compilePdfUrl
@@ -87,56 +95,80 @@ function LatexPanes() {
           ) : compilePdfUrl ? (
             <>
               {compileResult?.ok && compileResult.warnings && compileResult.warnings.length > 0 && (
-                <div className="latex-compile-warnings" role="status">
-                  <p className="latex-compile-warnings-title">
-                    Lưu ý biên dịch ({compileResult.warnings.length})
-                  </p>
+                <details key={compilePdfUrl} className="latex-collapsible latex-compile-warnings" role="status">
+                  <summary className="latex-collapsible-summary">
+                    <span className="latex-collapsible-arrow" aria-hidden="true">▸</span>
+                    <span>Lưu ý biên dịch ({compileResult.warnings.length})</span>
+                  </summary>
                   <ul>
                     {compileResult.warnings.map((w, idx) => (
                       <li key={idx}>{w}</li>
                     ))}
                   </ul>
-                </div>
+                </details>
               )}
               <iframe className="latex-pdf-frame" title="LaTeX PDF preview" src={compilePdfUrl} />
             </>
           ) : compileResult && !compileResult.ok ? (
-            <div className="latex-compile-error" role="alert">
-              <p className="latex-compile-error-title">
-                Biên dịch thất bại ({compileResult.actualEngine || compileResult.engine})
-              </p>
+            <div key={errorSig} className="latex-compile-error" role="alert">
+              <div className="latex-compile-error-head">
+                <p className="latex-compile-error-title">
+                  Biên dịch thất bại ({compileResult.actualEngine || compileResult.engine})
+                </p>
+                <span className="latex-compile-error-summary">
+                  {[
+                    compileResult.errors?.length ? `${compileResult.errors.length} lỗi` : null,
+                    compileResult.warnings?.length ? `${compileResult.warnings.length} cảnh báo` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
               <p className="latex-preview-hint">
-                {compileResult.error || 'Kiểm tra log bên dưới để sửa lỗi rồi bấm Compile lại.'}
+                {compileResult.error || 'Bấm mũi tên để mở rộng chi tiết lỗi / log rồi sửa và bấm Compile lại.'}
               </p>
               {compileResult.errors && compileResult.errors.length > 0 && (
-                <ul className="latex-error-list">
-                  {compileResult.errors.map((diag, idx) => (
-                    <li key={idx} className="latex-error-item">
-                      <div className="latex-error-head">
-                        {diag.line !== null && (
-                          <span className="latex-error-line">Dòng {diag.line}</span>
-                        )}
-                        <span className="latex-error-msg">{diag.message}</span>
-                      </div>
-                      {diag.context && <code className="latex-error-context">{diag.context}</code>}
-                      {diag.hint && <p className="latex-error-hint">{diag.hint}</p>}
-                    </li>
-                  ))}
-                </ul>
+                <details className="latex-collapsible latex-collapsible-errors">
+                  <summary className="latex-collapsible-summary">
+                    <span className="latex-collapsible-arrow" aria-hidden="true">▸</span>
+                    <span>Chi tiết lỗi ({compileResult.errors.length})</span>
+                  </summary>
+                  <ul className="latex-error-list">
+                    {compileResult.errors.map((diag, idx) => (
+                      <li key={idx} className="latex-error-item">
+                        <div className="latex-error-head">
+                          {diag.line !== null && (
+                            <span className="latex-error-line">Dòng {diag.line}</span>
+                          )}
+                          <span className="latex-error-msg">{diag.message}</span>
+                        </div>
+                        {diag.context && <code className="latex-error-context">{diag.context}</code>}
+                        {diag.hint && <p className="latex-error-hint">{diag.hint}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               )}
               {compileResult.warnings && compileResult.warnings.length > 0 && (
-                <div className="latex-compile-warnings">
-                  <p className="latex-compile-warnings-title">
-                    Lưu ý thêm ({compileResult.warnings.length})
-                  </p>
+                <details className="latex-collapsible latex-compile-warnings">
+                  <summary className="latex-collapsible-summary">
+                    <span className="latex-collapsible-arrow" aria-hidden="true">▸</span>
+                    <span>Lưu ý thêm ({compileResult.warnings.length})</span>
+                  </summary>
                   <ul>
                     {compileResult.warnings.map((w, idx) => (
                       <li key={idx}>{w}</li>
                     ))}
                   </ul>
-                </div>
+                </details>
               )}
-              <pre className="latex-compile-log">{compileResult.log || compileResult.error || 'Không có log.'}</pre>
+              <details className="latex-collapsible latex-collapsible-log">
+                <summary className="latex-collapsible-summary">
+                  <span className="latex-collapsible-arrow" aria-hidden="true">▸</span>
+                  <span>Log biên dịch</span>
+                </summary>
+                <pre className="latex-compile-log">{compileResult.log || compileResult.error || 'Không có log.'}</pre>
+              </details>
             </div>
           ) : (
             <div className="latex-preview-placeholder">
@@ -150,13 +182,14 @@ function LatexPanes() {
 
       {presenting && compilePdfUrl && (
         <Suspense
-          fallback={
+          fallback={createPortal(
             <div className="latex-present-overlay" role="status">
               <div className="latex-present-stage">
                 <p className="latex-present-status">Đang khởi tạo trình chiếu PDF…</p>
               </div>
-            </div>
-          }
+            </div>,
+            document.body,
+          )}
         >
           <PdfPresentation
             pdfUrl={compilePdfUrl}
