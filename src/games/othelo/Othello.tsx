@@ -311,7 +311,7 @@ function createGameState(rules: OthelloRules, seed: number, handicapTarget: Disc
     lastMove: null,
     lastPass: null,
     clockMs: initialClock(rules),
-    turnStartedAt: rules.clockMode === 'off' ? null : Date.now(),
+    turnStartedAt: null,
     history: [],
     diffHistory: [discDiff(board)],
   };
@@ -422,7 +422,7 @@ function evaluateBoard(board: Cell[][], disc: Disc, filled: number): number {
   }
 
   const discScore = discDiff(board) * (disc === 'B' ? 1 : -1);
-  const endgameWeight = filled >= 46 ? 10 : filled >= 55 ? 25 : 1;
+  const endgameWeight = filled >= 55 ? 25 : filled >= 46 ? 10 : 1;
   return positionalValue(board, disc, opponent) + mobility * 2 + frontier * 4 + discScore * endgameWeight;
 }
 
@@ -444,7 +444,7 @@ function negamax(
   beta: number,
   deadline: number,
 ): number {
-  if (Date.now() > deadline) return evaluateBoard(board, disc, SIZE * SIZE - legalMoves(board, 'B').length);
+  if (Date.now() > deadline) return evaluateBoard(board, disc, countDisc(board, 'B') + countDisc(board, 'W'));
   const moves = legalMoves(board, disc);
   const opponent = otherDisc(disc);
   if (moves.length === 0) {
@@ -461,12 +461,15 @@ function negamax(
     const next = applyMoveToBoard(board, move.x, move.y, disc);
     if (!next) continue;
     const outcome = advanceAfterMove(next, disc, 0);
+    const sameTurn = outcome.turn === disc;
     const score = outcome.over
       ? (() => {
           const diff = discDiff(next) * (disc === 'B' ? 1 : -1);
           return diff > 0 ? 100000 + diff : diff < 0 ? -100000 + diff : 0;
         })()
-      : -negamax(next, outcome.turn === disc ? disc : opponent, depth - 1, -beta, -alpha, deadline);
+      : sameTurn
+        ? negamax(next, disc, depth - 1, alpha, beta, deadline)
+        : -negamax(next, opponent, depth - 1, -beta, -alpha, deadline);
     if (score > best) best = score;
     if (best > alpha) alpha = best;
     if (alpha >= beta) break;
@@ -474,7 +477,14 @@ function negamax(
   return best;
 }
 
-function solveExact(board: Cell[][], disc: Disc): number {
+function solveExact(
+  board: Cell[][],
+  disc: Disc,
+  alpha: number,
+  beta: number,
+  deadline: number,
+): number {
+  if (Date.now() > deadline) return evaluateBoard(board, disc, countDisc(board, 'B') + countDisc(board, 'W'));
   const moves = legalMoves(board, disc);
   const opponent = otherDisc(disc);
   if (moves.length === 0) {
@@ -482,20 +492,26 @@ function solveExact(board: Cell[][], disc: Disc): number {
       const diff = discDiff(board) * (disc === 'B' ? 1 : -1);
       return diff > 0 ? 100000 + diff : diff < 0 ? -100000 + diff : 0;
     }
-    return -solveExact(board, opponent);
+    return -solveExact(board, opponent, -beta, -alpha, deadline);
   }
   let best = -Infinity;
   for (const move of orderMoves(board, moves, disc)) {
     const next = applyMoveToBoard(board, move.x, move.y, disc);
     if (!next) continue;
     const outcome = advanceAfterMove(next, disc, 0);
+    const sameTurn = outcome.turn === disc;
     const score = outcome.over
       ? (() => {
           const diff = discDiff(next) * (disc === 'B' ? 1 : -1);
           return diff > 0 ? 100000 + diff : diff < 0 ? -100000 + diff : 0;
         })()
-      : -solveExact(next, outcome.turn === disc ? disc : opponent);
+      : sameTurn
+        ? solveExact(next, disc, alpha, beta, deadline)
+        : -solveExact(next, opponent, -beta, -alpha, deadline);
     if (score > best) best = score;
+    if (best > alpha) alpha = best;
+    if (alpha >= beta) break;
+    if (Date.now() > deadline) break;
   }
   return best;
 }
@@ -543,22 +559,29 @@ function chooseAiMove(board: Cell[][], aiDisc: Disc, level: AiLevel): Point | nu
 
   const exactLimit = level === 'hard' ? 10 : 12;
   if (empties <= exactLimit) {
+    const exactDeadline = Date.now() + (level === 'hard' ? 250 : 650);
+    let alpha = -Infinity;
     let best: Point | null = null;
     let bestScore = -Infinity;
     for (const move of orderMoves(board, moves, aiDisc)) {
       const next = applyMoveToBoard(board, move.x, move.y, aiDisc);
       if (!next) continue;
       const outcome = advanceAfterMove(next, aiDisc, 0);
+      const sameTurn = outcome.turn === aiDisc;
       const score = outcome.over
         ? (() => {
             const diff = discDiff(next) * (aiDisc === 'B' ? 1 : -1);
             return diff > 0 ? 100000 + diff : diff < 0 ? -100000 + diff : 0;
           })()
-        : -solveExact(next, outcome.turn === aiDisc ? aiDisc : opponent);
+        : sameTurn
+          ? solveExact(next, aiDisc, alpha, Infinity, exactDeadline)
+          : -solveExact(next, opponent, -Infinity, -alpha, exactDeadline);
       if (score > bestScore) {
         bestScore = score;
         best = move;
       }
+      if (score > alpha) alpha = score;
+      if (Date.now() > exactDeadline) break;
     }
     return best;
   }
@@ -574,12 +597,15 @@ function chooseAiMove(board: Cell[][], aiDisc: Disc, level: AiLevel): Point | nu
       const next = applyMoveToBoard(board, move.x, move.y, aiDisc);
       if (!next) continue;
       const outcome = advanceAfterMove(next, aiDisc, 0);
+      const sameTurn = outcome.turn === aiDisc;
       const score = outcome.over
         ? (() => {
             const diff = discDiff(next) * (aiDisc === 'B' ? 1 : -1);
             return diff > 0 ? 100000 + diff : diff < 0 ? -100000 + diff : 0;
           })()
-        : -negamax(next, outcome.turn === aiDisc ? aiDisc : opponent, depth - 1, -Infinity, -alpha, deadline);
+        : sameTurn
+          ? negamax(next, aiDisc, depth - 1, alpha, Infinity, deadline)
+          : -negamax(next, opponent, depth - 1, -Infinity, -alpha, deadline);
       if (score > currentBestScore) {
         currentBestScore = score;
         currentBest = move;
@@ -879,14 +905,19 @@ function OthelloBoardCanvas({
     return () => observer.disconnect();
   }, []);
 
-  // Keep the flip animation alive only for its short duration.
+  // Keep the flip animation alive frame-by-frame across its duration.
   useEffect(() => {
     if (!flipAnim) return;
-    const elapsed = Date.now() - flipAnim.startedAt;
     const total = 240 + Math.max(0, ...flipAnim.flips.map((f) => f.delay));
-    if (elapsed >= total) return;
-    const timer = window.setTimeout(() => setResizeTick((t) => t + 1), Math.max(16, total - elapsed));
-    return () => window.clearTimeout(timer);
+    let raf = 0;
+    const tick = () => {
+      setResizeTick((t) => t + 1);
+      if (Date.now() - flipAnim.startedAt < total) {
+        raf = window.requestAnimationFrame(tick);
+      }
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
   }, [flipAnim]);
 
   const drawDisc = useCallback(
@@ -1261,7 +1292,19 @@ function RulesPills({
           { value: '4', label: '4 Corners' },
         ],
         String(rules.handicap),
-        (value) => onChange({ ...rules, handicap: Number(value) as Handicap }),
+        (value) => {
+          const handicap = Number(value) as Handicap;
+          onChange({
+            ...rules,
+            handicap,
+            handicapTarget:
+              handicap === 0
+                ? 'none'
+                : rules.handicapTarget === 'none'
+                  ? 'guest'
+                  : rules.handicapTarget,
+          });
+        },
       )}
       {group(
         'Hints',
@@ -1461,7 +1504,10 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
   const undo = () => {
     const previous = historyStack[historyStack.length - 1];
     if (!previous || over) return;
-    setGame(previous);
+    setGame({
+      ...previous,
+      turnStartedAt: rules.clockMode === 'off' || previous.moves === 0 ? null : Date.now(),
+    });
     setHistoryStack((prev) => prev.slice(0, -1));
     setFlipAnim(null);
     setNotice(null);
@@ -1634,6 +1680,8 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const gameRef = useRef<GameState>(game);
   const prevPhaseRef = useRef<LobbyState['phase'] | null>(null);
   const submittingRef = useRef(false);
+  const localTurnStartRef = useRef<number | null>(null);
+  const lastTurnKeyRef = useRef<string>('');
 
   const myDisc: Disc | null = role && lobby ? (role === 'host' ? lobby.hostColor : otherDisc(lobby.hostColor)) : null;
   const winner = lobby?.result
@@ -1648,22 +1696,29 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const over = lobby?.phase === 'done';
   const running = lobby?.phase === 'running';
   const rules = lobby?.rules ?? rulesPick;
-  const now = useClockTick(rules, game.turn, game.turnStartedAt, Boolean(running && !over && game.moves > 0));
-  const displayClock = elapsedFor(game, rules, now);
+  const turnKey = `${lobby?.round ?? 0}:${game.moves}:${game.turn}`;
+  if (turnKey !== lastTurnKeyRef.current) {
+    lastTurnKeyRef.current = turnKey;
+    localTurnStartRef.current = running && !over && game.moves > 0 && rules.clockMode !== 'off' ? Date.now() : null;
+  }
+  const now = useClockTick(rules, game.turn, localTurnStartRef.current, Boolean(running && !over && game.moves > 0));
+  const displayClock = elapsedFor(
+    { ...game, turnStartedAt: localTurnStartRef.current },
+    rules,
+    now,
+  );
 
   const applyMatch = useCallback(
     (m: MatchRow) => {
       matchRowRef.current = m;
       setMatchRow(m);
       const parsed = readOnlineState(m, claimFirstPlayer);
-      if (
-        lobbyRef.current &&
-        parsed.lobby.round === lobbyRef.current.round &&
-        parsed.lobby.phase === 'running' &&
-        lobbyRef.current.phase === 'running' &&
-        parsed.game.moves < gameRef.current.moves
-      ) {
-        return;
+      if (lobbyRef.current) {
+        if (parsed.lobby.round < lobbyRef.current.round) return;
+        if (parsed.lobby.round === lobbyRef.current.round) {
+          if (lobbyRef.current.phase === 'done' && parsed.lobby.phase !== 'done') return;
+          if (parsed.game.moves < gameRef.current.moves) return;
+        }
       }
       lobbyRef.current = parsed.lobby;
       gameRef.current = parsed.game;
@@ -1720,12 +1775,12 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       role,
       (msg) => {
         if (msg.type !== 'move') return;
-        if (
-          lobbyRef.current &&
-          msg.lobby.round === lobbyRef.current.round &&
-          msg.game.moves < gameRef.current.moves
-        ) {
-          return;
+        if (lobbyRef.current) {
+          if (msg.lobby.round < lobbyRef.current.round) return;
+          if (msg.lobby.round === lobbyRef.current.round) {
+            if (lobbyRef.current.phase === 'done' && msg.lobby.phase !== 'done') return;
+            if (msg.game.moves < gameRef.current.moves) return;
+          }
         }
         lobbyRef.current = msg.lobby;
         gameRef.current = msg.game;
@@ -1753,7 +1808,7 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   }, [lobby]);
 
   useEffect(() => {
-    if (!matchId || !matchRow || !lobby) return;
+    if (!matchId || !matchRow || !lobby || role !== 'host') return;
     if (lobby.phase !== 'lobby' || !matchRow.guestUsername) return;
     if (!lobby.ready.host || !lobby.ready.guest) return;
     void mergeMatchState(matchId, (state) => {
@@ -1765,7 +1820,7 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       const freshGame = createGameState(lb.rules, freshSeed, handicapTarget);
       return { ...state, lobby: nextLobby, game: freshGame };
     });
-  }, [matchId, matchRow, lobby, claimFirstPlayer]);
+  }, [matchId, matchRow, lobby, claimFirstPlayer, role]);
 
   // Clock timeout while running.
   useEffect(() => {
@@ -1789,7 +1844,6 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
     if (!nextLobby) return;
     lobbyRef.current = nextLobby;
     setLobby(nextLobby);
-    playSfx('gameover');
     void updateMatchState(matchId, {
       state: { lobby: nextLobby, game },
       status: 'finished',
@@ -1814,16 +1868,12 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const setReady = useCallback(async () => {
     const id = matchIdRef.current;
     const r = roleRef.current;
-    if (!id || !r || lobbyRef.current?.phase !== 'lobby') return;
-    await mergeMatchState(id, (state) => {
-      const lb = parseLobby(state.lobby, claimFirstPlayer);
-      if (lb.phase !== 'lobby') return state;
-      const current = r === 'host' ? lb.ready.host : lb.ready.guest;
-      const ready = r === 'host' ? { ...lb.ready, host: !current } : { ...lb.ready, guest: !current };
-      return { ...state, lobby: { ...lb, ready } };
-    });
+    const lb = lobbyRef.current;
+    if (!id || !r || !lb || lb.phase !== 'lobby') return;
+    const current = r === 'host' ? lb.ready.host : lb.ready.guest;
+    await updateMatchState(id, { lobbyPatch: { ready: { [r]: !current } } });
     playSfx('confirmation');
-  }, [claimFirstPlayer]);
+  }, []);
 
   const setRules = useCallback(
     (nextRules: OthelloRules) => {
@@ -1915,7 +1965,12 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       playSfx('error');
       return;
     }
-    const played = playDisc(settleClock(currentGame, currentLobby.rules), x, y, myDisc);
+    const played = playDisc(
+      settleClock({ ...currentGame, turnStartedAt: localTurnStartRef.current }, currentLobby.rules),
+      x,
+      y,
+      myDisc,
+    );
     if (!played) return;
 
     const nextWinner = winnerOf(played.state.board);
@@ -2043,6 +2098,14 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
             gameId="othelo"
             initialState={initialState as unknown as Record<string, unknown>}
             onMatchCreated={(id) => {
+              lobbyRef.current = null;
+              gameRef.current = createGameState(rulesPick, 1, null);
+              prevPhaseRef.current = null;
+              submittingRef.current = false;
+              localTurnStartRef.current = null;
+              lastTurnKeyRef.current = '';
+              setLobby(null);
+              setGame(gameRef.current);
               matchIdRef.current = id;
               roleRef.current = 'host';
               setMatchId(id);

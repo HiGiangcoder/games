@@ -364,8 +364,8 @@
   flex: 0 1 auto;
   min-width: 0;
   min-height: 0;
-  height: var(--snake-max-h);
-  max-width: 100%;
+  width: min(100%, var(--snake-max-h));
+  max-height: var(--snake-max-h);
   aspect-ratio: 1;
   margin: 0 auto;
   border-radius: 16px;
@@ -512,7 +512,7 @@
 }
 
 .game-shell-stage:fullscreen .snake-root {
-  --snake-max-h: max(240px, calc(100dvh - 80px));
+  --snake-max-h: max(240px, min(calc(100dvh - 160px), calc(100vw - 320px)));
 }
 
 @media (hover: none) and (pointer: coarse), (max-width: 640px) {
@@ -554,8 +554,8 @@
   }
 
   .snake-board-wrap {
-    width: 100%;
+    width: min(100%, max(240px, calc(100dvh - 220px)));
     height: auto;
-    max-height: calc(100dvh - 300px);
+    max-height: max(240px, calc(100dvh - 220px));
   }
 }

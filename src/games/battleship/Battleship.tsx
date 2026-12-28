@@ -568,7 +568,7 @@ function parseLobby(raw: unknown, fallbackFirst: Role): LobbyState {
     owner: typeof raw.owner === 'string' ? raw.owner : fallback.owner,
     phase,
     round: typeof raw.round === 'number' && raw.round >= 1 ? Math.floor(raw.round) : 1,
-    firstPlayer: raw.firstPlayer === 'guest' ? 'guest' : fallbackFirst,
+    firstPlayer: raw.firstPlayer === 'host' || raw.firstPlayer === 'guest' ? raw.firstPlayer : fallbackFirst,
     ready: { host: readyRaw.host === true, guest: readyRaw.guest === true },
     setupLocked: { host: lockedRaw.host === true, guest: lockedRaw.guest === true },
     startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : null,
@@ -608,7 +608,7 @@ function parseBattle(raw: unknown, first: Role): BattleState {
   }
   const sunkRaw = isRecord(raw.sunkCounts) ? raw.sunkCounts : {};
   return {
-    turn: raw.turn === 'guest' ? 'guest' : first,
+    turn: raw.turn === 'host' || raw.turn === 'guest' ? raw.turn : first,
     shots,
     sunkCounts: {
       host: typeof sunkRaw.host === 'number' ? sunkRaw.host : 0,
@@ -710,11 +710,12 @@ interface BoardCanvasProps {
   ghostValid: boolean;
   revealedFleet: PlacedShip[] | null;
   customDraft: Point[];
+  salvoPins?: Point[];
   hover: Point | null;
   onCell: (point: Point) => void;
   onHover: (point: Point | null) => void;
   onRightClick?: () => void;
-  onDragCell?: (point: Point) => void;
+  onDragCell?: (point: Point, dragMode?: 'add' | 'remove') => void;
 }
 
 function BattleshipCanvas({
@@ -729,6 +730,7 @@ function BattleshipCanvas({
   ghostValid,
   revealedFleet,
   customDraft,
+  salvoPins,
   hover,
   onCell,
   onHover,
@@ -737,6 +739,9 @@ function BattleshipCanvas({
 }: BoardCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingRef = useRef(false);
+  const dragMovedRef = useRef(false);
+  const dragLastKeyRef = useRef<string | null>(null);
+  const dragModeRef = useRef<'add' | 'remove'>('add');
   const [resizeTick, setResizeTick] = useState(0);
 
   useEffect(() => {
@@ -924,10 +929,31 @@ function BattleshipCanvas({
       }
     }
 
+    // Salvo target pins.
+    if (salvoPins && salvoPins.length > 0 && view === 'target') {
+      for (const pin of salvoPins) {
+        if (!inBounds(pin.x, pin.y, size)) continue;
+        const center = centerOf(pin.x, pin.y);
+        ctx.save();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, cell * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, Math.max(2, cell * 0.08), 0, Math.PI * 2);
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
     ctx.lineWidth = 1;
     ctx.strokeRect(offsetX + 0.5, offsetY + 0.5, boardSize - 1, boardSize - 1);
-  }, [customDraft, fleet, ghostCells, ghostValid, hover, interactive, revealedFleet, resizeTick, selectedShip, shotsByKey, size, sunkShips, view]);
+  }, [customDraft, fleet, ghostCells, ghostValid, hover, interactive, revealedFleet, resizeTick, salvoPins, selectedShip, shotsByKey, size, sunkShips, view]);
 
   useEffect(() => {
     draw();
@@ -957,6 +983,10 @@ function BattleshipCanvas({
       style={{ touchAction: view === 'setup' ? 'none' : 'manipulation' }}
       onClick={(e) => {
         if (!interactive) return;
+        if (dragMovedRef.current) {
+          dragMovedRef.current = false;
+          return;
+        }
         const point = cellFromClient(e.clientX, e.clientY);
         if (point) onCell(point);
       }}
@@ -967,16 +997,37 @@ function BattleshipCanvas({
       onPointerMove={(e) => {
         const point = cellFromClient(e.clientX, e.clientY);
         onHover(point);
-        if (draggingRef.current && interactive && point) onDragCell?.(point);
+        if (draggingRef.current && interactive && point && onDragCell) {
+          const k = keyOf(point.x, point.y);
+          if (k !== dragLastKeyRef.current) {
+            dragLastKeyRef.current = k;
+            dragMovedRef.current = true;
+            onDragCell(point, dragModeRef.current);
+          }
+        }
       }}
       onPointerDown={(e) => {
-        if (e.pointerType === 'mouse' && e.button === 0) draggingRef.current = true;
+        if (e.button !== 0 || !interactive || !onDragCell) return;
+        const point = cellFromClient(e.clientX, e.clientY);
+        if (!point) return;
+        draggingRef.current = true;
+        dragMovedRef.current = false;
+        const k = keyOf(point.x, point.y);
+        dragLastKeyRef.current = k;
+        dragModeRef.current = customDraft.some((c) => keyOf(c.x, c.y) === k) ? 'remove' : 'add';
       }}
       onPointerUp={() => {
         draggingRef.current = false;
+        dragLastKeyRef.current = null;
+      }}
+      onPointerCancel={() => {
+        draggingRef.current = false;
+        dragMovedRef.current = false;
+        dragLastKeyRef.current = null;
       }}
       onPointerLeave={() => {
         draggingRef.current = false;
+        dragLastKeyRef.current = null;
         onHover(null);
       }}
     />
@@ -1429,7 +1480,8 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
   const playerWon = phase === 'done' && sunkEnemy.length === SHIP_DEFS.length;
   const score = myShots.filter((shot) => shot.result !== 'miss').length * 10 + (playerWon ? 500 : 0);
   const aliveEnemyShips = SHIP_DEFS.length - sunkEnemy.length;
-  const salvoAllowance = Math.max(1, SHIP_DEFS.length - sunkMine.length);
+  const remainingUnshotEnemy = Math.max(0, rules.gridSize * rules.gridSize - myShotMap.size);
+  const salvoAllowance = Math.max(1, Math.min(SHIP_DEFS.length - sunkMine.length, remainingUnshotEnemy || 1));
   const myAccuracy = accuracyOf(myShots, 'host');
   const turnLabel = phase === 'battle' ? (turnRef.current === 'player' ? 'You' : 'Machine') : phase;
 
@@ -1502,20 +1554,39 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
     if (nextDef) setSelectedShip(nextDef.id);
   };
 
-  const toggleCustomCell = (point: Point) => {
+  const toggleCustomCell = (point: Point, mode?: 'add' | 'remove') => {
     const def = SHIP_BY_ID[selectedShip];
     const key = keyOf(point.x, point.y);
     const exists = customDraft.some((cell) => keyOf(cell.x, cell.y) === key);
+    if (mode === 'add' && exists) return;
+    if (mode === 'remove' && !exists) return;
     let nextDraft: Point[];
     if (exists) {
       nextDraft = customDraft.filter((cell) => keyOf(cell.x, cell.y) !== key);
     } else {
+      const occupiedByOther = fleet.some(
+        (ship) => ship.id !== selectedShip && ship.cells.some((c) => keyOf(c.x, c.y) === key),
+      );
+      if (occupiedByOther) {
+        setNotice('That cell is already occupied by another ship.');
+        playSfx('error');
+        return;
+      }
       if (customDraft.length >= def.length) {
         setNotice(`${def.name} already has ${def.length} cells.`);
         playSfx('error');
         return;
       }
       nextDraft = [...customDraft, point];
+      if (rules.noTouchBuffer) {
+        const others = fleet.filter((ship) => ship.id !== selectedShip);
+        const check = validateFleet([...others, { id: selectedShip, length: def.length, cells: nextDraft }], rules, true);
+        if (!check.valid && !check.complete) {
+          setNotice(check.reason ?? 'Cannot touch another ship.');
+          playSfx('error');
+          return;
+        }
+      }
     }
     setCustomDraft(nextDraft);
     const others = fleet.filter((ship) => ship.id !== selectedShip);
@@ -1566,6 +1637,7 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableFocused()) return;
       if (phaseRef.current !== 'setup') return;
       if (e.code === 'KeyR') {
@@ -1625,11 +1697,12 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
     };
     const nextShots = [...shotsRef.current, record];
     if (rules.noTouchBuffer && record.result === 'sunk' && record.sunkShip) {
-      const already = new Set(nextShots.map((shot) => keyOf(shot.x, shot.y)));
+      const already = new Set(nextShots.filter((s) => s.by === 'host').map((shot) => keyOf(shot.x, shot.y)));
       for (const mark of noTouchAutoMarks(record.sunkShip, rules.gridSize, already)) {
         nextShots.push({ x: mark.x, y: mark.y, by: 'host', result: 'miss', turnIndex: nextShots.length });
       }
     }
+    shotsRef.current = nextShots;
     setShots(nextShots);
     setSalvoPins((prev) => prev.filter((pin) => keyOf(pin.x, pin.y) !== keyOf(point.x, point.y)));
     setLastShotText(
@@ -1649,12 +1722,44 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
   };
 
   const fireSalvo = () => {
+    if (phase !== 'battle' || turnRef.current !== 'player') return;
     if (rules.firingMode !== 'salvo' || salvoPins.length !== salvoAllowance) return;
     const pins = [...salvoPins];
-    pins.forEach((pin, index) => {
-      window.setTimeout(() => applyPlayerShot(pin), index * 160);
-    });
+    let workingShots = [...shotsRef.current];
+    let hits = 0;
+    let sinks = 0;
+    let finished = false;
+    const firedLabels: string[] = [];
+
+    for (const pin of pins) {
+      const myPrior = workingShots.filter((shot) => shot.by === 'host');
+      if (myPrior.some((s) => s.x === pin.x && s.y === pin.y)) continue;
+      const evaluated = evaluateShot(enemyFleetRef.current, pin.x, pin.y, myPrior);
+      const record: ShotRecord = { ...evaluated, by: 'host', turnIndex: workingShots.length };
+      workingShots.push(record);
+      if (record.result === 'sunk') sinks += 1;
+      else if (record.result === 'hit') hits += 1;
+      firedLabels.push(`${notationOf(pin.x, pin.y)}:${record.result}`);
+      if (rules.noTouchBuffer && record.result === 'sunk' && record.sunkShip) {
+        const already = new Set(workingShots.filter((s) => s.by === 'host').map((s) => keyOf(s.x, s.y)));
+        for (const mark of noTouchAutoMarks(record.sunkShip, rules.gridSize, already)) {
+          workingShots.push({ x: mark.x, y: mark.y, by: 'host', result: 'miss', turnIndex: workingShots.length });
+        }
+      }
+      if (sunkShipsFrom(workingShots.filter((s) => s.by === 'host')).length >= SHIP_DEFS.length) {
+        finished = true;
+        break;
+      }
+    }
+
+    shotsRef.current = workingShots;
+    setShots(workingShots);
     setSalvoPins([]);
+    setLastShotText(`Salvo (${firedLabels.join(', ')})`);
+    playSfx(sinks > 0 ? 'explosion' : hits > 0 ? 'impactMetal' : 'miss');
+    if (finished || finishIfDone(workingShots)) return;
+    turnRef.current = 'ai';
+    setNotice(null);
   };
 
   const handleBattleCell = (point: Point) => {
@@ -1683,35 +1788,48 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
   useEffect(() => {
     if (phase !== 'battle' || turnRef.current !== 'ai') return;
     const timer = window.setTimeout(() => {
-      const currentShots = shotsRef.current;
-      const aiShotsNow = currentShots.filter((shot) => shot.by === 'guest');
-      const sunkEnemyNow = sunkShipsFrom(aiShotsNow);
-      const point = aiChooseShot(rules.gridSize, rules, aiShotsNow, sunkEnemyNow, aiLevel);
-      if (!point) return;
-      const evaluated = evaluateShot(fleetRef.current, point.x, point.y, aiShotsNow);
-      const record: ShotRecord = { ...evaluated, by: 'guest', turnIndex: currentShots.length };
-      let nextShots = [...currentShots, record];
-      if (rules.noTouchBuffer && record.result === 'sunk' && record.sunkShip) {
-        const already = new Set(nextShots.map((shot) => keyOf(shot.x, shot.y)));
-        for (const mark of noTouchAutoMarks(record.sunkShip, rules.gridSize, already)) {
-          nextShots.push({ x: mark.x, y: mark.y, by: 'guest', result: 'miss', turnIndex: nextShots.length });
+      let nextShots = [...shotsRef.current];
+      const aiShotsBefore = nextShots.filter((shot) => shot.by === 'guest');
+      const sunkPlayerBefore = sunkShipsFrom(nextShots.filter((shot) => shot.by === 'host')).length;
+      const maxAiShots =
+        rules.firingMode === 'salvo'
+          ? Math.max(1, Math.min(SHIP_DEFS.length - sunkPlayerBefore, rules.gridSize * rules.gridSize - aiShotsBefore.length))
+          : 1;
+      let lastRecord: ShotRecord | null = null;
+      let anyHit = false;
+      let anySink = false;
+      for (let i = 0; i < maxAiShots; i++) {
+        const aiShotsNow = nextShots.filter((shot) => shot.by === 'guest');
+        const sunkEnemyNow = sunkShipsFrom(aiShotsNow);
+        const point = aiChooseShot(rules.gridSize, rules, aiShotsNow, sunkEnemyNow, aiLevel);
+        if (!point) break;
+        const evaluated = evaluateShot(fleetRef.current, point.x, point.y, aiShotsNow);
+        const record: ShotRecord = { ...evaluated, by: 'guest', turnIndex: nextShots.length };
+        nextShots.push(record);
+        lastRecord = record;
+        if (record.result === 'sunk') anySink = true;
+        else if (record.result === 'hit') anyHit = true;
+        if (rules.noTouchBuffer && record.result === 'sunk' && record.sunkShip) {
+          const already = new Set(nextShots.filter((s) => s.by === 'guest').map((shot) => keyOf(shot.x, shot.y)));
+          for (const mark of noTouchAutoMarks(record.sunkShip, rules.gridSize, already)) {
+            nextShots.push({ x: mark.x, y: mark.y, by: 'guest', result: 'miss', turnIndex: nextShots.length });
+          }
         }
+        if (sunkShipsFrom(nextShots.filter((shot) => shot.by === 'guest')).length >= SHIP_DEFS.length) break;
       }
+      if (!lastRecord) return;
+      shotsRef.current = nextShots;
       setShots(nextShots);
       setLastShotText(
-        `Machine fired ${notationOf(point.x, point.y)} — ${record.result === 'sunk' ? 'sunk your ship!' : record.result === 'hit' ? 'hit your fleet!' : 'missed.'}`,
+        maxAiShots > 1
+          ? `Machine fired salvo (${maxAiShots} shots) — ${anySink ? 'sunk your ship!' : anyHit ? 'hit your fleet!' : 'missed.'}`
+          : `Machine fired ${notationOf(lastRecord.x, lastRecord.y)} — ${lastRecord.result === 'sunk' ? 'sunk your ship!' : lastRecord.result === 'hit' ? 'hit your fleet!' : 'missed.'}`,
       );
-      playSfx(record.result === 'sunk' ? 'explosion' : record.result === 'hit' ? 'impactMetal' : 'miss');
+      playSfx(anySink ? 'explosion' : anyHit ? 'impactMetal' : 'miss');
       if (finishIfDone(nextShots)) return;
-      const keepTurn = rules.firingMode === 'hit-streak' && record.result !== 'miss';
+      const keepTurn = rules.firingMode === 'hit-streak' && lastRecord.result !== 'miss';
       turnRef.current = keepTurn ? 'ai' : 'player';
-      if (!keepTurn) {
-        // Force a re-render tick so the effect above can schedule the next AI
-        // decision when Hit-Streak keeps the turn with the machine.
-        setShots([...nextShots]);
-      } else {
-        setShots([...nextShots]);
-      }
+      setShots([...nextShots]);
     }, 520);
     return () => window.clearTimeout(timer);
   }, [phase, shots, rules.firingMode, rules.gridSize, rules.noTouchBuffer, aiLevel]);
@@ -1866,8 +1984,8 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
               onCell={handleSetupCell}
               onHover={setHover}
               onRightClick={handleRightClick}
-              onDragCell={(point) => {
-                if (rules.fleetMode === 'custom-8way') toggleCustomCell(point);
+              onDragCell={(point, dragMode) => {
+                if (rules.fleetMode === 'custom-8way') toggleCustomCell(point, dragMode);
               }}
             />
           </div>
@@ -1888,6 +2006,7 @@ function SoloGame({ mode, onModeChange }: SoloProps) {
                   ghostValid
                   revealedFleet={phase === 'done' ? enemyFleet : null}
                   customDraft={[]}
+                  salvoPins={rules.firingMode === 'salvo' ? salvoPins : []}
                   hover={hover}
                   onCell={handleBattleCell}
                   onHover={setHover}
@@ -1995,6 +2114,14 @@ type BattleshipFastMessage =
   const localLockedRef = useRef(false);
   const prevPhaseRef = useRef<LobbyState['phase'] | null>(null);
   const prevShotsLengthRef = useRef(0);
+  const flashTimerRef = useRef<number | null>(null);
+  const pendingShotLockRef = useRef(false);
+  const revealedSelfRef = useRef(false);
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+
+  useEffect(() => () => {
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+  }, []);
 
   useEffect(() => {
     fleetRef.current = myFleet;
@@ -2009,7 +2136,11 @@ type BattleshipFastMessage =
           `Opponent fired ${notationOf(latest.x, latest.y)} — ${latest.result === 'sunk' ? 'hit your ship!' : latest.result === 'hit' ? 'hit!' : 'miss.'}`,
         );
         setEnemyShotFlash(true);
-        window.setTimeout(() => setEnemyShotFlash(false), 1200);
+        if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = window.setTimeout(() => {
+          flashTimerRef.current = null;
+          setEnemyShotFlash(false);
+        }, 1200);
       }
     }
     prevShotsLengthRef.current = enemyShots.length;
@@ -2031,7 +2162,8 @@ type BattleshipFastMessage =
     ((role === 'host' && lobby?.setupLocked.host) || (role === 'guest' && lobby?.setupLocked.guest));
   const iWon = lobby?.phase === 'done' && lobby.result?.winner === role;
   const score = myShots.filter((shot) => shot.result !== 'miss').length * 10 + (iWon ? 500 : 0);
-  const salvoAllowance = Math.max(1, SHIP_DEFS.length - sunkMine.length);
+  const remainingUnshotEnemy = Math.max(0, rules.gridSize * rules.gridSize - myShotMap.size);
+  const salvoAllowance = Math.max(1, Math.min(SHIP_DEFS.length - sunkMine.length, remainingUnshotEnemy || 1));
   const revealedEnemyFleet =
     phase === 'done' && commits
       ? role === 'host'
@@ -2082,15 +2214,18 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
       matchRowRef.current = m;
       setMatchRow(m);
       const parsed = readOnlineState(m, claimFirstPlayer);
-      const currentRound = lobbyRef.current?.round;
-      const isSameBattleRound =
-        currentRound !== undefined &&
-        parsed.lobby.round === currentRound &&
-        parsed.lobby.phase === 'battle' &&
-        lobbyRef.current?.phase === 'battle';
-      // Never let a stale SSE echo regress a newer P2P-resolved battle turn!
-      if (isSameBattleRound && parsed.battle.turnIndex < battleRef.current.turnIndex) {
-        return;
+      if (lobbyRef.current) {
+        if (parsed.lobby.round < lobbyRef.current.round) return;
+        if (parsed.lobby.round === lobbyRef.current.round) {
+          if (lobbyRef.current.phase === 'done' && parsed.lobby.phase !== 'done') return;
+          if (
+            parsed.lobby.phase === 'battle' &&
+            lobbyRef.current.phase === 'battle' &&
+            parsed.battle.turnIndex < battleRef.current.turnIndex
+          ) {
+            return;
+          }
+        }
       }
       lobbyRef.current = parsed.lobby;
       battleRef.current = parsed.battle;
@@ -2100,9 +2235,14 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
       setCommits(parsed.commits);
       setPendingShot(parsed.pendingShot);
       setPendingSalvo(parsed.pendingSalvo);
+      if (!parsed.pendingShot && !parsed.pendingSalvo) pendingShotLockRef.current = false;
       setRulesPick(parsed.lobby.rules);
       if (parsed.lobby.phase === 'lobby') {
         localLockedRef.current = false;
+        revealedSelfRef.current = false;
+        handledPendingRef.current = '';
+        pendingShotLockRef.current = false;
+        setLastShotText(null);
         setMyFleet([]);
         saltRef.current = null;
         setCustomDraft([]);
@@ -2194,12 +2334,12 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
         return;
       }
       if (msg.type === 'resolved') {
-        if (
-          lobbyRef.current &&
-          msg.lobby.round === lobbyRef.current.round &&
-          msg.battle.turnIndex < battleRef.current.turnIndex
-        ) {
-          return;
+        if (lobbyRef.current) {
+          if (msg.lobby.round < lobbyRef.current.round) return;
+          if (msg.lobby.round === lobbyRef.current.round) {
+            if (lobbyRef.current.phase === 'done' && msg.lobby.phase !== 'done') return;
+            if (msg.battle.turnIndex < battleRef.current.turnIndex) return;
+          }
         }
         lobbyRef.current = msg.lobby;
         battleRef.current = msg.battle;
@@ -2209,6 +2349,7 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
         setCommits(msg.commits);
         setPendingShot(null);
         setPendingSalvo(null);
+        pendingShotLockRef.current = false;
       }
     });
     fastLinkRef.current = link;
@@ -2235,40 +2376,115 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
     }
   }, [lobby?.phase, lobby?.result]);
 
-  // Both ready -> setup.
+  // Both ready -> setup (host-authoritative to avoid race).
   useEffect(() => {
-    if (!matchId || !matchRow || !lobby) return;
+    if (!matchId || !matchRow || !lobby || role !== 'host') return;
     if (lobby.phase !== 'lobby' || !matchRow.guestUsername) return;
     if (!lobby.ready.host || !lobby.ready.guest) return;
-    void mergeMatchState(matchId, (state) => {
-      const lb = parseLobby(state.lobby, claimFirstPlayer);
-      if (lb.phase !== 'lobby' || !lb.ready.host || !lb.ready.guest) return state;
-      const now = Date.now();
-      return {
-        ...state,
-        lobby: { ...lb, phase: 'setup', startedAt: now, setupStartedAt: now, result: null },
-        battle: { turn: lb.firstPlayer, shots: [], sunkCounts: { host: 0, guest: 0 }, turnIndex: 0 },
+    const now = Date.now();
+    void updateMatchState(matchId, {
+      statePatch: {
+        battle: { turn: lobby.firstPlayer, shots: [], sunkCounts: { host: 0, guest: 0 }, turnIndex: 0 },
         commits: { hostCommitHash: null, guestCommitHash: null },
         pendingShot: null,
-      };
+        pendingSalvo: null,
+      },
+      lobbyPatch: {
+        phase: 'setup',
+        startedAt: now,
+        setupStartedAt: now,
+        setupLocked: { host: false, guest: false },
+        result: null,
+      },
     });
-  }, [matchId, matchRow, lobby, claimFirstPlayer]);
+  }, [matchId, matchRow, lobby, role]);
 
-  // Setup timer: lock whatever is placed (auto-complete missing ships).
+  // Host transitions setup -> battle once both players lock their fleets.
+  useEffect(() => {
+    if (!matchId || !lobby || role !== 'host') return;
+    if (lobby.phase !== 'setup') return;
+    if (!lobby.setupLocked.host || !lobby.setupLocked.guest) return;
+    void updateMatchState(matchId, {
+      statePatch: {
+        battle: { turn: lobby.firstPlayer, shots: [], sunkCounts: { host: 0, guest: 0 }, turnIndex: 0 },
+      },
+      lobbyPatch: { phase: 'battle', turnStartedAt: Date.now() },
+    });
+  }, [matchId, lobby, role]);
+
+  // Live clock tick for setup timer and battle turn timer.
+  useEffect(() => {
+    if (!lobby) return;
+    if (lobby.phase !== 'setup' && lobby.phase !== 'battle') return;
+    setClockNowMs(Date.now());
+    const timer = window.setInterval(() => setClockNowMs(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [lobby?.phase]);
+
+  // Setup timer: auto-lock immediately if remaining <= 0 (including on reload).
   useEffect(() => {
     if (lobby?.phase !== 'setup' || rules.setupTimerSec === 0 || !lobby.setupStartedAt || !role) return;
-    const remaining = lobby.setupStartedAt + rules.setupTimerSec * 1000 - Date.now();
-    if (remaining <= 0) return;
-    const timer = window.setTimeout(() => {
-      if (localLockedRef.current) return;
+    if (localLockedRef.current) return;
+    const remaining = lobby.setupStartedAt + rules.setupTimerSec * 1000 - clockNowMs;
+    if (remaining <= 0) {
       const filledFleet = generateFleet(rules, fleetRef.current);
       setMyFleet(filledFleet);
       void lockFleetNow(filledFleet);
-    }, remaining);
-    return () => window.clearTimeout(timer);
-    // lockFleetNow is stable enough through refs; rules/phase gate the timer.
+    }
+    // lockFleetNow is stable enough through refs; rules/phase/clock gate the timer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lobby?.phase, lobby?.setupStartedAt, rules.setupTimerSec, rules.gridSize, rules.fleetMode, rules.noTouchBuffer, role]);
+  }, [lobby?.phase, lobby?.setupStartedAt, rules.setupTimerSec, clockNowMs, role]);
+
+  // Battle turn timer: auto-fire a random valid unshot cell if turn expires.
+  useEffect(() => {
+    if (lobby?.phase !== 'battle' || rules.turnTimerSec === 0 || !lobby.turnStartedAt || !role) return;
+    if (battle.turn !== role || pendingShotLockRef.current || pendingShot || pendingSalvo) return;
+    const remaining = lobby.turnStartedAt + rules.turnTimerSec * 1000 - clockNowMs;
+    if (remaining > 0) return;
+    const myPrior = battle.shots.filter((s) => s.by === role);
+    const used = new Set(myPrior.map((s) => keyOf(s.x, s.y)));
+    const candidates: Point[] = [];
+    for (let y = 0; y < rules.gridSize; y++) {
+      for (let x = 0; x < rules.gridSize; x++) {
+        if (!used.has(keyOf(x, y))) candidates.push({ x, y });
+      }
+    }
+    if (candidates.length === 0) return;
+    if (rules.firingMode === 'salvo') {
+      const count = Math.min(salvoAllowance, candidates.length);
+      const picked: Point[] = [];
+      for (let i = 0; i < count; i++) {
+        const idx = Math.floor(Math.random() * candidates.length);
+        picked.push(candidates.splice(idx, 1)[0]);
+      }
+      setMyPins([]);
+      void submitShot(picked);
+    } else {
+      const pick = candidates[Math.floor(Math.random() * candidates.length)];
+      void submitShot([pick]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lobby?.phase, lobby?.turnStartedAt, rules.turnTimerSec, clockNowMs, role, battle.turn, pendingShot, pendingSalvo]);
+
+  // Ensure the winner also reveals their fleet at match end.
+  useEffect(() => {
+    if (lobby?.phase !== 'done' || !role || !matchId || revealedSelfRef.current) return;
+    if (fleetRef.current.length === 0) return;
+    const alreadyRevealed =
+      role === 'host' ? Boolean(commitsRef.current.hostFleetReveal) : Boolean(commitsRef.current.guestFleetReveal);
+    if (alreadyRevealed) {
+      revealedSelfRef.current = true;
+      return;
+    }
+    revealedSelfRef.current = true;
+    const revealSalt = saltRef.current ?? '';
+    void updateMatchState(matchId, {
+      commitsPatch:
+        role === 'host'
+          ? { hostFleetReveal: fleetRef.current, hostSalt: revealSalt }
+          : { guestFleetReveal: fleetRef.current, guestSalt: revealSalt },
+    });
+  }, [lobby?.phase, role, matchId]);
 
   // Defender resolves a pending shot IMMEDIATELY against the local fleet (0 GETs, instant P2P reply!).
   useEffect(() => {
@@ -2282,7 +2498,8 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
           ? { by: pendingShot.by, turnIndex: pendingShot.turnIndex, cells: [{ x: pendingShot.x, y: pendingShot.y }] }
           : null;
     if (!activePending || activePending.by === role) return;
-    const pendingKey = `${activePending.turnIndex}:${activePending.by}:${activePending.cells.map((c) => keyOf(c.x, c.y)).join(';')}`;
+    if (activePending.by !== battleRef.current.turn) return;
+    const pendingKey = `${lobby.round}:${activePending.turnIndex}:${activePending.by}:${activePending.cells.map((c) => keyOf(c.x, c.y)).join(';')}`;
     if (handledPendingRef.current === pendingKey) return;
     const defenderFleet = fleetRef.current;
     if (defenderFleet.length === 0) return;
@@ -2303,7 +2520,7 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
       newRecords.push(record);
       workingShots.push(record);
       if (rules.noTouchBuffer && record.result === 'sunk' && record.sunkShip) {
-        const already = new Set(workingShots.map((shot) => keyOf(shot.x, shot.y)));
+        const already = new Set(workingShots.filter((s) => s.by === activePending.by).map((shot) => keyOf(shot.x, shot.y)));
         for (const mark of noTouchAutoMarks(record.sunkShip, rules.gridSize, already)) {
           workingShots.push({ x: mark.x, y: mark.y, by: activePending.by, result: 'miss', turnIndex: workingShots.length });
         }
@@ -2390,16 +2607,12 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
   const setReady = useCallback(async () => {
     const id = matchIdRef.current;
     const r = roleRef.current;
-    if (!id || !r || lobbyRef.current?.phase !== 'lobby') return;
-    await mergeMatchState(id, (state) => {
-      const lb = parseLobby(state.lobby, claimFirstPlayer);
-      if (lb.phase !== 'lobby') return state;
-      const current = r === 'host' ? lb.ready.host : lb.ready.guest;
-      const ready = r === 'host' ? { ...lb.ready, host: !current } : { ...lb.ready, guest: !current };
-      return { ...state, lobby: { ...lb, ready } };
-    });
+    const lb = lobbyRef.current;
+    if (!id || !r || !lb || lb.phase !== 'lobby') return;
+    const current = r === 'host' ? lb.ready.host : lb.ready.guest;
+    await updateMatchState(id, { lobbyPatch: { ready: { [r]: !current } } });
     playSfx('confirmation');
-  }, [claimFirstPlayer]);
+  }, []);
 
   const setRulesOnline = useCallback(
     (nextRules: BattleshipRules) => {
@@ -2436,7 +2649,7 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
   };
 
   const handleSetupCell = useCallback(
-    (point: Point) => {
+    (point: Point, dragMode?: 'add' | 'remove') => {
       if (myLocked || localLockedRef.current) return;
       if (rules.fleetMode === 'classic') {
         const def = SHIP_BY_ID[selectedShip];
@@ -2469,15 +2682,34 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
       const def = SHIP_BY_ID[selectedShip];
       const key = keyOf(point.x, point.y);
       const exists = customDraft.some((cell) => keyOf(cell.x, cell.y) === key);
+      if (dragMode === 'add' && exists) return;
+      if (dragMode === 'remove' && !exists) return;
       let nextDraft: Point[];
       if (exists) nextDraft = customDraft.filter((cell) => keyOf(cell.x, cell.y) !== key);
       else {
+        const occupiedByOther = myFleet.some(
+          (ship) => ship.id !== selectedShip && ship.cells.some((c) => keyOf(c.x, c.y) === key),
+        );
+        if (occupiedByOther) {
+          setNotice('That cell is already occupied by another ship.');
+          playSfx('error');
+          return;
+        }
         if (customDraft.length >= def.length) {
           setNotice(`${def.name} already has ${def.length} cells.`);
           playSfx('error');
           return;
         }
         nextDraft = [...customDraft, point];
+        if (rules.noTouchBuffer) {
+          const others = myFleet.filter((ship) => ship.id !== selectedShip);
+          const check = validateFleet([...others, { id: selectedShip, length: def.length, cells: nextDraft }], rules, true);
+          if (!check.valid && !check.complete) {
+            setNotice(check.reason ?? 'Cannot touch another ship.');
+            playSfx('error');
+            return;
+          }
+        }
       }
       setCustomDraft(nextDraft);
       setMyFleet((prev) => {
@@ -2502,7 +2734,9 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableFocused()) return;
+      if (lobbyRef.current?.phase !== 'setup') return;
       if (e.code === 'KeyR') {
         e.preventDefault();
         handleRightClick();
@@ -2534,29 +2768,9 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
     const hash = await sha256Hex(fleetPayload(fleetToLock, salt));
     setNotice(null);
     playSfx('confirmation');
-    await mergeMatchState(id, (state) => {
-      const lb = parseLobby(state.lobby, claimFirstPlayer);
-      if (lb.phase !== 'setup') return state;
-      const setupLocked = r === 'host' ? { ...lb.setupLocked, host: true } : { ...lb.setupLocked, guest: true };
-      const commitsRaw = isRecord(state.commits) ? state.commits : {};
-      const commits = {
-        ...commitsRaw,
-        ...(r === 'host' ? { hostCommitHash: hash } : { guestCommitHash: hash }),
-      };
-      const bothLocked = setupLocked.host && setupLocked.guest;
-      return {
-        ...state,
-        commits,
-        lobby: {
-          ...lb,
-          setupLocked,
-          phase: bothLocked ? 'battle' : 'setup',
-          turnStartedAt: bothLocked ? Date.now() : lb.turnStartedAt,
-        },
-        battle: bothLocked
-          ? { turn: lb.firstPlayer, shots: [], sunkCounts: { host: 0, guest: 0 }, turnIndex: 0 }
-          : state.battle,
-      };
+    await updateMatchState(id, {
+      commitsPatch: r === 'host' ? { hostCommitHash: hash } : { guestCommitHash: hash },
+      lobbyPatch: { setupLocked: { [r]: true } },
     });
   }
 
@@ -2571,6 +2785,8 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
       const currentLobby = lobbyRef.current;
       const currentBattle = battleRef.current;
       if (!id || !r || !currentLobby || currentLobby.phase !== 'battle' || currentBattle.turn !== r) return;
+      if (pendingShotLockRef.current) return;
+      pendingShotLockRef.current = true;
       const turnIndex = currentBattle.turnIndex;
       const now = Date.now();
       const nextPendingShot: OnlineState['pendingShot'] =
@@ -2605,7 +2821,7 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
   );
 
   const handleBattleCell = (point: Point) => {
-    if (!role || phase !== 'battle' || battle.turn !== role) return;
+    if (!role || phase !== 'battle' || battle.turn !== role || pendingShotLockRef.current || pendingShot || pendingSalvo) return;
     if (rules.firingMode === 'salvo') {
       const key = keyOf(point.x, point.y);
       if (myShotMap.has(key)) return;
@@ -2635,26 +2851,42 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
   const resign = useCallback(async () => {
     const id = matchIdRef.current;
     const r = roleRef.current;
-    if (!id || !r || lobbyRef.current?.phase !== 'battle') return;
+    const currentLobby = lobbyRef.current;
+    if (!id || !r || !currentLobby || currentLobby.phase !== 'battle') return;
     const winnerRole = otherRole(r);
-    await mergeMatchState(id, (state) => {
-      const lb = parseLobby(state.lobby, claimFirstPlayer);
-      if (lb.phase !== 'battle') return state;
-      return {
-        ...state,
-        lobby: { ...lb, phase: 'done', result: { winner: winnerRole, reason: 'resign' } },
-        commits: {
-          ...(isRecord(state.commits) ? state.commits : {}),
-          ...(r === 'host'
-            ? { hostFleetReveal: fleetRef.current, hostSalt: saltRef.current ?? '' }
-            : { guestFleetReveal: fleetRef.current, guestSalt: saltRef.current ?? '' }),
-        },
-      };
+    const nextLobby: LobbyState = {
+      ...currentLobby,
+      phase: 'done',
+      result: { winner: winnerRole, reason: 'resign' },
+    };
+    const nextCommits: CommitState = {
+      ...commitsRef.current,
+      ...(r === 'host'
+        ? { hostFleetReveal: fleetRef.current, hostSalt: saltRef.current ?? '' }
+        : { guestFleetReveal: fleetRef.current, guestSalt: saltRef.current ?? '' }),
+    };
+    const row = matchRowRef.current;
+    lobbyRef.current = nextLobby;
+    commitsRef.current = nextCommits;
+    setLobby(nextLobby);
+    setCommits(nextCommits);
+    fastLinkRef.current?.send({
+      type: 'resolved',
+      battle: battleRef.current,
+      lobby: nextLobby,
+      commits: nextCommits,
     });
-    await getMatch(id).then((m) => {
-      if (m) applyMatch(m);
+    await updateMatchState(id, {
+      lobbyPatch: { phase: 'done', result: { winner: winnerRole, reason: 'resign' } },
+      commitsPatch:
+        r === 'host'
+          ? { hostFleetReveal: fleetRef.current, hostSalt: saltRef.current ?? '' }
+          : { guestFleetReveal: fleetRef.current, guestSalt: saltRef.current ?? '' },
+      status: 'finished',
+      winnerUserId: winnerRole === 'host' ? row?.hostUserId ?? null : row?.guestUserId ?? null,
+      turnUserId: null,
     });
-  }, [applyMatch, claimFirstPlayer]);
+  }, []);
 
   const backToLobby = useCallback(async () => {
     const id = matchIdRef.current;
@@ -2680,6 +2912,10 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
       result: null,
     };
     localLockedRef.current = false;
+    revealedSelfRef.current = false;
+    handledPendingRef.current = '';
+    pendingShotLockRef.current = false;
+    setLastShotText(null);
     setMyFleet([]);
     saltRef.current = null;
     setCustomDraft([]);
@@ -2722,7 +2958,12 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
 
   const setupRemaining =
     lobby?.phase === 'setup' && lobby.setupStartedAt && rules.setupTimerSec > 0
-      ? Math.max(0, lobby.setupStartedAt + rules.setupTimerSec * 1000 - Date.now())
+      ? Math.max(0, lobby.setupStartedAt + rules.setupTimerSec * 1000 - clockNowMs)
+      : null;
+
+  const turnRemaining =
+    lobby?.phase === 'battle' && lobby.turnStartedAt && rules.turnTimerSec > 0
+      ? Math.max(0, lobby.turnStartedAt + rules.turnTimerSec * 1000 - clockNowMs)
       : null;
 
   const lobbyStatus = !matchId
@@ -2742,10 +2983,10 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
     statusDetail = joinError;
   } else if (phase === 'done' && lobby?.result) {
     statusTitle = lobby.result.winner === role ? 'You win!' : `${opponentName ?? 'Opponent'} wins`;
-    statusDetail = `Enemy accuracy ${accuracyOf(myShots, role ?? 'host')}% · fleets revealed below.`;
+    statusDetail = `Your accuracy ${accuracyOf(myShots, role ?? 'host')}% · fleets revealed below.`;
   } else if (phase === 'battle') {
     statusTitle = isMyTurn ? 'Your turn — fire!' : `${opponentName ?? 'Opponent'} is firing…`;
-    statusDetail = lastShotText ?? (isMyTurn ? 'Click the enemy radar.' : 'Waiting for their shot to resolve.');
+    statusDetail = `${lastShotText ?? (isMyTurn ? 'Click the enemy radar.' : 'Waiting for their shot to resolve.')}${turnRemaining !== null ? ` · ⏱ ${Math.ceil(turnRemaining / 1000)}s` : ''}`;
   } else if (lobby?.phase === 'setup') {
     statusTitle = myLocked ? 'Fleet locked ✓' : 'Deploy your fleet';
     statusDetail = opponentLocked ? 'Opponent locked. Waiting for you…' : 'Opponent is still placing…';
@@ -2771,6 +3012,19 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
               } as unknown as Record<string, unknown>
             }
             onMatchCreated={(id) => {
+              lobbyRef.current = null;
+              battleRef.current = { turn: claimFirstPlayer, shots: [], sunkCounts: { host: 0, guest: 0 }, turnIndex: 0 };
+              commitsRef.current = { hostCommitHash: null, guestCommitHash: null };
+              localLockedRef.current = false;
+              revealedSelfRef.current = false;
+              handledPendingRef.current = '';
+              pendingShotLockRef.current = false;
+              setLobby(null);
+              setBattle(battleRef.current);
+              setMyFleet([]);
+              setCustomDraft([]);
+              setMyPins([]);
+              setLastShotText(null);
               matchIdRef.current = id;
               roleRef.current = 'host';
               setMatchId(id);
@@ -2939,8 +3193,8 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
               onCell={handleSetupCell}
               onHover={setHover}
               onRightClick={handleRightClick}
-              onDragCell={(point) => {
-                if (rules.fleetMode === 'custom-8way') handleSetupCell(point);
+              onDragCell={(point, dragMode) => {
+                if (rules.fleetMode === 'custom-8way') handleSetupCell(point, dragMode);
               }}
             />
             {myLocked && (
@@ -2984,6 +3238,7 @@ function loadOnlineFleetBackup(id: string, r: Role, round: number): OnlineFleetB
                     ghostValid
                     revealedFleet={revealedEnemyFleet}
                     customDraft={[]}
+                    salvoPins={rules.firingMode === 'salvo' ? myPins : []}
                     hover={hover}
                     onCell={handleBattleCell}
                     onHover={setHover}

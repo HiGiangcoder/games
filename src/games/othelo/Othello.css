@@ -183,8 +183,9 @@
   flex: 0 1 auto;
   min-height: 0;
   min-width: 0;
-  height: var(--othelo-max-h);
-  max-width: 100%;
+  width: min(100%, var(--othelo-max-h));
+  height: auto;
+  max-height: var(--othelo-max-h);
   aspect-ratio: 1;
 }
 
@@ -242,7 +243,7 @@
   }
 
   .othelo-board-wrap {
-    width: min(100%, calc(100dvh - 300px));
+    width: min(100%, max(220px, calc(100dvh - 300px)));
     height: auto;
   }
 }

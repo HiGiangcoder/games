@@ -123,33 +123,45 @@
 .md-present-overlay {
   position: fixed;
   inset: 0;
-  z-index: 120;
+  width: 100vw;
+  height: 100dvh;
+  z-index: 10000;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
   display: flex;
   flex-direction: column;
-  background: radial-gradient(circle at 20% 15%, rgba(30, 58, 138, 0.35), transparent 55%), #050a18;
+  background: radial-gradient(circle at 20% 15%, rgba(30, 58, 138, 0.28), transparent 55%), #070d1e;
   color: var(--text-primary);
+  overflow: hidden;
+}
+
+.md-present-overlay.is-idle {
+  cursor: none;
 }
 
 .md-present-stage {
-  flex: 1 1 auto;
-  min-height: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 28px 36px;
   overflow: hidden;
 }
 
 .md-present-slide {
-  flex: 0 1 auto;
-  width: min(1120px, 100%);
-  max-height: 100%;
-  min-height: min(520px, 78vh);
-  padding: clamp(24px, 4vw, 52px) clamp(28px, 5vw, 64px);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 16px;
-  background: rgba(11, 20, 45, 0.92);
-  box-shadow: 0 28px 80px rgba(2, 6, 23, 0.78);
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  min-height: 100%;
+  margin: 0;
+  padding: clamp(32px, 5vw, 72px) clamp(40px, 7vw, 110px);
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: radial-gradient(circle at 20% 15%, rgba(30, 58, 138, 0.28), transparent 55%), #070d1e;
   font-size: clamp(1.05rem, 1.8vw, 1.38rem);
   line-height: 1.65;
   overflow: auto;
@@ -167,9 +179,42 @@
   font-size: clamp(1.15rem, 1.9vw, 1.5rem);
 }
 
+.md-present-hud {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 10001;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  max-width: calc(100vw - 24px);
+  flex-wrap: wrap;
+  padding: 8px 14px 10px;
+  border-radius: 999px;
+  background: rgba(7, 13, 30, 0.88);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+  transition: opacity 180ms ease;
+}
+
+.md-present-hud.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .md-present-progress {
-  height: 3px;
-  background: rgba(148, 163, 184, 0.16);
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(148, 163, 184, 0.2);
 }
 
 .md-present-progress-fill {
@@ -178,21 +223,10 @@
   transition: width 180ms ease;
 }
 
-.md-present-hud {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 20px;
-  background: rgba(7, 13, 30, 0.94);
-  border-top: 1px solid rgba(148, 163, 184, 0.2);
-}
-
 .md-present-title {
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   color: var(--text-secondary);
-  max-width: 240px;
+  max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -202,20 +236,26 @@
 .md-present-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .md-present-counter {
-  min-width: 64px;
+  min-width: 58px;
   text-align: center;
   font-family: var(--font-mono, monospace);
-  font-size: 0.88rem;
+  font-size: 0.84rem;
   color: #e0f2fe;
 }
 
 @media (max-width: 640px) {
-  .md-present-stage {
-    padding: 12px;
+  .md-present-slide {
+    padding: 20px 18px;
+  }
+
+  .md-present-hud {
+    border-radius: 14px;
+    bottom: 10px;
+    padding: 8px 10px 10px;
   }
 
   .md-present-title {

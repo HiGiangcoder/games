@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { KeyboardEvent } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
@@ -17,12 +18,42 @@ function MarkdownPresentation({
   onClose: () => void;
 }) {
   const [index, setIndex] = useState(0);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
+  const [hudVisible, setHudVisible] = useState(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+  const enteredFsRef = useRef<boolean>(Boolean(document.fullscreenElement));
+  const hideHudTimerRef = useRef<number | null>(null);
+  const hudHoveredRef = useRef<boolean>(false);
 
   const safeIndex = Math.min(index, Math.max(0, slides.length - 1));
   const slideHtml = useMemo(() => renderMarkdownWithMath(slides[safeIndex] ?? ''), [slides, safeIndex]);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideHudTimerRef.current !== null) {
+      window.clearTimeout(hideHudTimerRef.current);
+      hideHudTimerRef.current = null;
+    }
+  }, []);
+
+  const revealHud = useCallback(() => {
+    setHudVisible(true);
+    clearHideTimer();
+    hideHudTimerRef.current = window.setTimeout(() => {
+      if (!hudHoveredRef.current) setHudVisible(false);
+    }, 2000);
+  }, [clearHideTimer]);
+
+  useEffect(() => () => clearHideTimer(), [clearHideTimer]);
+
+  // Lock page scroll while presenting
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
 
   const goPrev = useCallback(() => setIndex((i) => Math.max(0, i - 1)), []);
   const goNext = useCallback(
@@ -30,29 +61,43 @@ function MarkdownPresentation({
     [slides.length],
   );
 
-  const toggleFullscreen = useCallback(() => {
-    const el = overlayRef.current;
-    if (!el) return;
+  const handleClose = useCallback(() => {
     if (document.fullscreenElement) {
+      enteredFsRef.current = false;
+      void document.exitFullscreen().catch(() => undefined);
+    }
+    onClose();
+  }, [onClose]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      enteredFsRef.current = false;
       void document.exitFullscreen().catch(() => undefined);
     } else {
-      void el.requestFullscreen?.().catch(() => undefined);
+      void document.documentElement.requestFullscreen?.().catch(() => undefined);
     }
   }, []);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (active) {
+        enteredFsRef.current = true;
+      } else if (enteredFsRef.current) {
+        enteredFsRef.current = false;
+        onClose();
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+  }, [onClose]);
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (!document.fullscreenElement) {
-          e.preventDefault();
-          onClose();
-        }
+        e.preventDefault();
+        handleClose();
         return;
       }
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ') {
@@ -74,17 +119,22 @@ function MarkdownPresentation({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goNext, goPrev, onClose, slides.length, toggleFullscreen]);
+  }, [goNext, goPrev, handleClose, slides.length, toggleFullscreen]);
 
   const progress = slides.length > 0 ? ((safeIndex + 1) / slides.length) * 100 : 100;
 
-  return (
+  return createPortal(
     <div
       ref={overlayRef}
-      className="md-present-overlay"
+      className={`md-present-overlay${hudVisible ? '' : ' is-idle'}`}
       role="dialog"
       aria-modal="true"
       aria-label={`Trình chiếu ${title}`}
+      onMouseMove={(e) => {
+        if (e.clientY >= window.innerHeight - 96 || hudHoveredRef.current) {
+          revealHud();
+        }
+      }}
       onTouchStart={(e) => {
         touchStartXRef.current = e.touches[0]?.clientX ?? null;
       }}
@@ -98,15 +148,36 @@ function MarkdownPresentation({
         else if (dx > 45) goPrev();
       }}
     >
-      <div className="md-present-stage">
+      <div
+        className="md-present-stage"
+        onClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('a, button, input, summary')) return;
+          if (window.getSelection()?.toString().trim()) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = (e.clientX - rect.left) / rect.width;
+          if (relX < 0.25) goPrev();
+          else goNext();
+        }}
+      >
         <article className="md-present-slide md-preview" dangerouslySetInnerHTML={{ __html: slideHtml }} />
       </div>
 
-      <div className="md-present-progress" aria-hidden="true">
-        <div className="md-present-progress-fill" style={{ width: `${progress}%` }} />
-      </div>
-
-      <footer className="md-present-hud">
+      <footer
+        className={`md-present-hud${hudVisible ? ' is-visible' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+        onMouseEnter={() => {
+          hudHoveredRef.current = true;
+          revealHud();
+        }}
+        onMouseLeave={() => {
+          hudHoveredRef.current = false;
+          revealHud();
+        }}
+      >
+        <div className="md-present-progress" aria-hidden="true">
+          <div className="md-present-progress-fill" style={{ width: `${progress}%` }} />
+        </div>
         <span className="md-present-title" title={title}>
           {title}
         </span>
@@ -131,12 +202,13 @@ function MarkdownPresentation({
           <button type="button" className="btn" onClick={toggleFullscreen} title="Toàn màn hình (F)">
             {isFullscreen ? '⤢ Thu nhỏ' : '⛶ Toàn màn hình'}
           </button>
-          <button type="button" className="btn" onClick={onClose} title="Thoát trình chiếu (Esc)">
+          <button type="button" className="btn" onClick={handleClose} title="Thoát trình chiếu (Esc)">
             ✕ Thoát
           </button>
         </div>
       </footer>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -207,7 +279,10 @@ function MarkdownPanes() {
               <span className="ws-pane-meta">Tách slide bằng ---</span>
             </div>
             <WorkspacePreviewActions
-              onPresent={() => setPresenting(true)}
+              onPresent={() => {
+                void document.documentElement.requestFullscreen?.().catch(() => undefined);
+                setPresenting(true);
+              }}
               presentTitle={`Trình chiếu theo từng --- (${slides.length} slide)`}
             />
           </div>

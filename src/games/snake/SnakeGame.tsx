@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { GameComponentProps } from '@/games/types';
 import { GameHud } from '@/components/GameHud';
 import { createGameStorage } from '@/lib/storage';
@@ -1370,7 +1370,7 @@ function useCountdown() {
 
   useEffect(() => cancel, [cancel]);
 
-  return { label, labelRef, start, cancel };
+  return useMemo(() => ({ label, labelRef, start, cancel }), [label, start, cancel]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1622,16 +1622,16 @@ function ClassicPills({
 }
 
 function DPad({ onDirection }: { onDirection: (dir: Direction) => void }) {
-  const press = (dir: Direction) => (e: React.MouseEvent | React.TouchEvent) => {
+  const press = (dir: Direction) => (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     onDirection(dir);
   };
   return (
     <div className="snake-dpad" aria-label="Touch directional controls">
-      <button type="button" className="snake-dpad-btn snake-dpad-up" aria-label="Move up" onMouseDown={press('UP')} onTouchStart={press('UP')}>▲</button>
-      <button type="button" className="snake-dpad-btn snake-dpad-left" aria-label="Move left" onMouseDown={press('LEFT')} onTouchStart={press('LEFT')}>◀</button>
-      <button type="button" className="snake-dpad-btn snake-dpad-down" aria-label="Move down" onMouseDown={press('DOWN')} onTouchStart={press('DOWN')}>▼</button>
-      <button type="button" className="snake-dpad-btn snake-dpad-right" aria-label="Move right" onMouseDown={press('RIGHT')} onTouchStart={press('RIGHT')}>▶</button>
+      <button type="button" className="snake-dpad-btn snake-dpad-up" aria-label="Move up" onPointerDown={press('UP')}>▲</button>
+      <button type="button" className="snake-dpad-btn snake-dpad-left" aria-label="Move left" onPointerDown={press('LEFT')}>◀</button>
+      <button type="button" className="snake-dpad-btn snake-dpad-down" aria-label="Move down" onPointerDown={press('DOWN')}>▼</button>
+      <button type="button" className="snake-dpad-btn snake-dpad-right" aria-label="Move right" onPointerDown={press('RIGHT')}>▶</button>
     </div>
   );
 }
@@ -1717,6 +1717,8 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
   const aiFormatRef = useRef(aiFormat);
   const randRef = useRef<() => number>(mulberry32(Math.floor(Math.random() * 2_000_000_000) + 1));
   const lastTickRef = useRef(0);
+  const pausedAtRef = useRef<number | null>(null);
+  const beatBestThisRunRef = useRef(false);
   const roundWinsRef = useRef<[number, number]>([0, 0]);
 
   const countdown = useCountdown();
@@ -1750,6 +1752,8 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
       stateRef.current = state;
       prevRef.current = state.snakes.map((snake) => snake.map((p) => ({ ...p })));
       lastTickRef.current = performance.now();
+      pausedAtRef.current = null;
+      beatBestThisRunRef.current = false;
       setScoresUi([0, 0]);
       setIsNewRecord(false);
       setRoundResult(null);
@@ -1814,8 +1818,26 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
     [resetEngine, syncPhase],
   );
 
+  const pauseGame = useCallback(() => {
+    if (phaseRef.current !== 'playing') return;
+    pausedAtRef.current = Date.now();
+    syncPhase('paused');
+  }, [syncPhase]);
+
+  const resumeGame = useCallback(() => {
+    if (phaseRef.current !== 'paused') return;
+    const state = stateRef.current;
+    if (state?.golden && pausedAtRef.current !== null) {
+      state.golden.spawnedAt += Date.now() - pausedAtRef.current;
+    }
+    pausedAtRef.current = null;
+    syncPhase('playing');
+    lastTickRef.current = performance.now();
+  }, [syncPhase]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableFocused()) return;
       const dir = KEY_DIRECTION[e.code];
       if (dir) {
@@ -1825,11 +1847,10 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
       }
       if (e.code === 'Space' || e.code === 'KeyP') {
         e.preventDefault();
-        if (phaseRef.current === 'playing') syncPhase('paused');
-        else if (phaseRef.current === 'paused') {
-          syncPhase('playing');
-          lastTickRef.current = performance.now();
-        } else if (phaseRef.current === 'ready') {
+        if (e.repeat) return;
+        if (phaseRef.current === 'playing') pauseGame();
+        else if (phaseRef.current === 'paused') resumeGame();
+        else if (phaseRef.current === 'ready') {
           if (variantRef.current === 'vs-ai') resetEngine(configRef.current, 'vs-ai', true);
           else {
             syncPhase('playing');
@@ -1839,6 +1860,7 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
         return;
       }
       if (e.code === 'Enter') {
+        if (e.repeat) return;
         if (phaseRef.current === 'ready') {
           e.preventDefault();
           if (variantRef.current === 'vs-ai') resetEngine(configRef.current, 'vs-ai', true);
@@ -1848,8 +1870,7 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
           }
         } else if (phaseRef.current === 'paused') {
           e.preventDefault();
-          syncPhase('playing');
-          lastTickRef.current = performance.now();
+          resumeGame();
         } else if (phaseRef.current === 'over') {
           e.preventDefault();
           startOrNextRound();
@@ -1858,7 +1879,7 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enqueue, resetEngine, startOrNextRound, syncPhase]);
+  }, [enqueue, pauseGame, resetEngine, resumeGame, startOrNextRound, syncPhase]);
 
   useSwipe(boardWrapRef, enqueue);
 
@@ -1895,12 +1916,19 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
       if (variantRef.current === 'classic') {
         const finalScore = state.scores[0];
         storage.saveHighScore(finalScore);
-        const perConfig = storage.get<number>(bestStorageKey(configRef.current), 0);
-        if (finalScore > perConfig) {
+        if (beatBestThisRunRef.current && finalScore > 0) {
           storage.set(bestStorageKey(configRef.current), finalScore);
           setBest(finalScore);
-          setIsNewRecord(finalScore > 0);
+          setIsNewRecord(true);
           playSfx('win');
+        } else {
+          const perConfig = storage.get<number>(bestStorageKey(configRef.current), 0);
+          if (finalScore > perConfig) {
+            storage.set(bestStorageKey(configRef.current), finalScore);
+            setBest(finalScore);
+            setIsNewRecord(finalScore > 0);
+            playSfx('win');
+          }
         }
       }
     };
@@ -1926,6 +1954,7 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
         if (variantRef.current === 'classic') {
           const perConfig = storage.get<number>(bestStorageKey(cfg), 0);
           if (state.scores[0] > perConfig) {
+            beatBestThisRunRef.current = true;
             storage.set(bestStorageKey(cfg), state.scores[0]);
             setBest(state.scores[0]);
           }
@@ -1933,14 +1962,15 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
       }
 
       // Death handling.
+      const maxPlayableCells = state.size * state.size - state.obstacles.size;
       const aliveCount = state.alive.filter(Boolean).length;
       if (variantRef.current === 'classic') {
-        if (outcome.dead[0] || state.snakes[0].length >= state.size * state.size) {
+        if (outcome.dead[0] || state.snakes[0].length >= maxPlayableCells) {
           playSfx('boom');
           finishRound(
             state,
             null,
-            state.snakes[0].length >= state.size * state.size
+            state.snakes[0].length >= maxPlayableCells
               ? 'Board cleared!'
               : `Crashed into ${outcome.deadReasons[0] || 'a wall'}.`,
           );
@@ -1953,7 +1983,7 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
         } else {
           finishRound(state, 0, `AI snake crashed (${outcome.deadReasons[1]}).`);
         }
-      } else if (state.snakes[0].length >= state.size * state.size) {
+      } else if (state.snakes[0].length >= maxPlayableCells) {
         finishRound(state, 0, 'Board cleared!');
       }
       void bestKey;
@@ -1992,7 +2022,7 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
             cfg,
             SNAKE_COLORS,
             countdown.labelRef.current,
-            Date.now(),
+            phaseRef.current === 'paused' && pausedAtRef.current !== null ? pausedAtRef.current : Date.now(),
           );
         }
       }
@@ -2008,11 +2038,9 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
   }, [setBest]);
 
   const togglePause = () => {
-    if (phase === 'playing') syncPhase('paused');
-    else if (phase === 'paused') {
-      syncPhase('playing');
-      lastTickRef.current = performance.now();
-    } else if (phase === 'ready') {
+    if (phase === 'playing') pauseGame();
+    else if (phase === 'paused') resumeGame();
+    else if (phase === 'ready') {
       if (variant === 'vs-ai') resetEngine(config, 'vs-ai', true);
       else {
         syncPhase('playing');
@@ -2158,13 +2186,22 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
       </aside>
 
       <div className="snake-play">
-        {variant === 'vs-ai' && (
+        {variant === 'vs-ai' ? (
           <ArenaHud
             leftLabel="You"
             leftScore={scoresUi[0]}
             rightLabel={`AI (${aiLabel})`}
             rightScore={scoresUi[1]}
             centerText={`${aiFormat.toUpperCase()} · ${roundWins[0]} – ${roundWins[1]}`}
+          />
+        ) : (
+          <GameHud
+            score={scoresUi[0]}
+            best={best}
+            stats={[
+              { label: 'Length', value: String(snakeLen) },
+              { label: 'Speed', value: `Lv.${speedLevel}` },
+            ]}
           />
         )}
         <div className="snake-board-wrap" ref={boardWrapRef}>
@@ -2189,7 +2226,9 @@ function SoloGame({ mode, variant, onModeChange, onVariantChange }: SoloProps) {
               </h2>
               <p className="snake-overlay-sub">
                 {roundResult}
-                {variant === 'vs-ai' ? ` · ${roundWins[0]} – ${roundWins[1]}` : ''}
+                {variant === 'vs-ai'
+                  ? ` · ${roundWins[0]} – ${roundWins[1]}`
+                  : ` · Score ${scoresUi[0]} (Best ${best})`}
               </p>
               <button type="button" className="btn btn-primary" onClick={startOrNextRound}>
                 {variant === 'vs-ai' ? (matchOver ? 'New Match' : 'Next Round') : 'Play Again'}
@@ -2250,6 +2289,8 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   const guestSeqRef = useRef(0);
   const handledGuestSeqRef = useRef(0);
   const hostTickRef = useRef(0);
+  const lastOpponentSabotageRef = useRef(0);
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
 
   const countdown = useCountdown();
 
@@ -2303,6 +2344,17 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       if (prevRound !== undefined && parsed.lobby.round !== prevRound) {
         lastSharedSeqRef.current = 0;
         lastOpponentSeqRef.current = 0;
+        lastOpponentSabotageRef.current = 0;
+        setNotice(null);
+      }
+      if (parsed.lobby.phase === 'done') {
+        phaseRef.current = 'over';
+        finishedLocalRef.current = true;
+      } else if (parsed.lobby.phase === 'lobby') {
+        phaseRef.current = 'ready';
+        finishedLocalRef.current = false;
+        lastOpponentSabotageRef.current = 0;
+        setNotice(null);
       }
       lobbyRef.current = parsed.lobby;
       setLobby(parsed.lobby);
@@ -2419,8 +2471,10 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       hostTickRef.current = 0;
       lastSharedSeqRef.current = 0;
       lastOpponentSeqRef.current = 0;
+      lastOpponentSabotageRef.current = 0;
       lastMirrorCheckpointRef.current = 0;
       lastSharedCheckpointRef.current = 0;
+      setNotice(null);
 
       const existingOnline = latestOnlineRef.current;
       const myRole = roleRef.current;
@@ -2445,7 +2499,7 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
           state.foods = savedMine.food !== undefined ? [decodePoint(savedMine.food, state.size)] : [];
           if (state.foods.length === 0) spawnInitialFoods(state, randRef.current);
           if (savedMine.goldenFood != null) {
-            state.golden = { point: decodePoint(savedMine.goldenFood, state.size), spawnedAt: performance.now() };
+            state.golden = { point: decodePoint(savedMine.goldenFood, state.size), spawnedAt: Date.now() };
           }
           seqRef.current = savedMine.seq;
           sabotageSentRef.current = savedMine.sabotageSentCount;
@@ -2484,7 +2538,7 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
           if (savedShared.goldenFood != null) {
             state.golden = {
               point: decodePoint(savedShared.goldenFood, state.size),
-              spawnedAt: savedShared.goldenSpawnedAt ?? performance.now(),
+              spawnedAt: savedShared.goldenSpawnedAt ?? Date.now(),
             };
           }
           hostTickRef.current = savedShared.seq;
@@ -2524,9 +2578,9 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
     [countdown],
   );
 
-  // Auto-start when both ready.
+  // Auto-start when both ready (host-authoritative to avoid conflicting seeds).
   useEffect(() => {
-    if (!matchId || !matchRow || !lobby) return;
+    if (!matchId || !matchRow || !lobby || role !== 'host') return;
     if (lobby.phase !== 'lobby' || !matchRow.guestUsername) return;
     if (!lobby.ready.host || !lobby.ready.guest) return;
     void mergeMatchState(matchId, (state) => {
@@ -2537,7 +2591,15 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
         lobby: { ...lb, phase: 'running', startedAt: Date.now(), seed: Math.floor(Math.random() * 2_000_000_000) + 1 },
       };
     });
-  }, [claimFirstPlayer, lobby, matchId, matchRow]);
+  }, [claimFirstPlayer, lobby, matchId, matchRow, role]);
+
+  // Keep Mirror Race countdown timer ticking smoothly even if opponent stops sending snapshots.
+  useEffect(() => {
+    if (!running) return;
+    setClockNowMs(Date.now());
+    const timer = window.setInterval(() => setClockNowMs(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [running]);
 
   // Start/reset local run when a running lobby appears with a new seed.
   useEffect(() => {
@@ -2623,7 +2685,7 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       reason: LobbyState['result'] extends infer R ? (R extends { reason: infer X } ? X : never) : never,
     ) => {
       const id = matchIdRef.current;
-      if (!id || finishedLocalRef.current) return;
+      if (!id || finishedLocalRef.current || lobbyRef.current?.phase !== 'running') return;
       finishedLocalRef.current = true;
       let hostScore = 0;
       let guestScore = 0;
@@ -2649,12 +2711,14 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
 
   const finishMirrorLocal = useCallback(
     (winner: Role | 'draw', reason: 'score' | 'crash' | 'target') => {
-      if (!roleRef.current) return;
+      if (!roleRef.current || finishedLocalRef.current || lobbyRef.current?.phase !== 'running') return;
       phaseRef.current = 'over';
-      playSfx(winner === roleRef.current ? 'win' : winner === 'draw' ? 'bong' : 'gameover');
+      if (rulesRef.current.variant === 'mirror-race' && engineRef.current) {
+        publishMirror(engineRef.current, true);
+      }
       void publishResult(winner, reason);
     },
-    [publishResult],
+    [publishMirror, publishResult],
   );
 
   const enqueueLocal = useCallback((dir: Direction) => {
@@ -2683,6 +2747,7 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableFocused()) return;
       const dir = KEY_DIRECTION[e.code];
       if (!dir) return;
@@ -2734,14 +2799,35 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       if (state.golden && nowMs - state.golden.spawnedAt > GOLDEN_LIFETIME_MS) state.golden = null;
       state.glitches = state.glitches.filter((glitch) => nowMs - (glitch.solidAt - GLITCH_TELEGRAPH_MS) <= GLITCH_LIFETIME_MS);
 
+      const willTimeout = cfg.winCondition === 'time-90' && lobbyRef.current?.startedAt ? nowMs - lobbyRef.current.startedAt >= 90_000 : false;
+      const willLastStandingTimeout = cfg.winCondition === 'last-standing' && lobbyRef.current?.startedAt ? nowMs - lobbyRef.current.startedAt >= 120_000 : false;
+
+      if (willTimeout || willLastStandingTimeout) {
+        const myScore = state.scores[0];
+        const oppScore = opponentSnapRef.current?.score ?? 0;
+        const myRole = roleRef.current as Role;
+        const winner: Role | 'draw' = myScore > oppScore ? myRole : myScore < oppScore ? otherRole(myRole) : 'draw';
+        finishMirrorLocal(winner, 'score');
+        return;
+      }
+
+      if (respawnAtRef.current !== null) {
+        if (nowMs < respawnAtRef.current) {
+          prevRef.current = [state.snakes[0].map((p) => ({ ...p }))];
+          return;
+        }
+        respawnAtRef.current = null;
+        state.alive[0] = true;
+        setLocalAlive(true);
+        setNotice(null);
+      }
+
       const queued = state.queues[0].shift();
       if (queued && queued !== OPPOSITE[state.directions[0]]) state.directions[0] = queued;
       const vector = DIR_VECTORS[state.directions[0]];
       const snake = state.snakes[0];
       const rawNext = { x: snake[0].x + vector.x, y: snake[0].y + vector.y };
       const next = wrapPoint(rawNext, state.size, state.walls);
-      const willTimeout = cfg.winCondition === 'time-90' && lobbyRef.current?.startedAt ? nowMs - lobbyRef.current.startedAt >= 90_000 : false;
-      const willLastStandingTimeout = cfg.winCondition === 'last-standing' && lobbyRef.current?.startedAt ? nowMs - lobbyRef.current.startedAt >= 120_000 : false;
 
       let crashed = false;
       if (!next || state.obstacles.has(keyOf(next.x, next.y))) crashed = true;
@@ -2770,7 +2856,6 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
           state.snakes[0] = createInitialSnake(state.size, 0, 1, cfg.maze);
           state.directions[0] = 'RIGHT';
           state.queues[0] = [];
-          state.alive[0] = true;
           spawnInitialFoods(state, rand);
           playSfx('boom');
           setNotice('Crashed! −5 pts, respawning…');
@@ -2783,13 +2868,6 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       }
 
       state.snakes[0] = [{ ...next }, ...(willEat || willEatGolden ? snake : snake.slice(0, -1))];
-
-      if (respawnAtRef.current && nowMs < respawnAtRef.current) return;
-      if (respawnAtRef.current && nowMs >= respawnAtRef.current) {
-        respawnAtRef.current = null;
-        setLocalAlive(true);
-        setNotice(null);
-      }
 
       let sabotageNow = false;
       if (willEatGolden && state.golden) {
@@ -2981,7 +3059,6 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
               prevSharedRef.current = displayState.snakes.map((snake) => snake.map((p) => ({ ...p })));
               if (snap.phase === 'over' && snap.winner && phaseRef.current !== 'over') {
                 phaseRef.current = 'over';
-                playSfx(snap.winner === roleRef.current ? 'win' : 'gameover');
               }
             }
           }
@@ -3037,7 +3114,6 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
   }, [publishMirror, finishMirrorLocal]);
 
   // Incoming sabotage: opponent snapshot count rises -> spawn telegraphed glitches locally.
-  const lastOpponentSabotageRef = useRef(0);
   useEffect(() => {
     if (!opponentSnap || rules.variant !== 'mirror-race' || !rules.sabotage) return;
     if (opponentSnap.sabotageSentCount > lastOpponentSabotageRef.current) {
@@ -3065,7 +3141,7 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
       : matchRow.hostUsername
     : null;
   const opponentUserId = matchRow && role ? (role === 'host' ? matchRow.guestUserId : matchRow.hostUserId) : null;
-  const elapsedMs = lobby?.startedAt ? Math.max(0, Date.now() - lobby.startedAt) : 0;
+  const elapsedMs = lobby?.startedAt ? Math.max(0, clockNowMs - lobby.startedAt) : 0;
   const timeLeftMs =
     rules.variant === 'mirror-race' && rules.winCondition === 'time-90'
       ? Math.max(0, 90_000 - elapsedMs)
@@ -3089,12 +3165,11 @@ function OnlineGame({ claimFirstPlayer, mode, onModeChange }: OnlineProps) {
     }
   }, [done, lobby?.result?.winner, localScore, role]);
 
-  const elapsedMsNow = lobby?.startedAt ? Math.max(0, Date.now() - lobby.startedAt) : 0;
   const timerText =
     rules.variant === 'mirror-race' && rules.winCondition === 'time-90'
-      ? `${Math.max(0, Math.ceil((90_000 - elapsedMsNow) / 1000))}s`
+      ? `${Math.max(0, Math.ceil((90_000 - elapsedMs) / 1000))}s`
       : rules.variant === 'mirror-race' && rules.winCondition === 'last-standing'
-        ? `${Math.max(0, Math.ceil((120_000 - elapsedMsNow) / 1000))}s`
+        ? `${Math.max(0, Math.ceil((120_000 - elapsedMs) / 1000))}s`
         : '—';
 
   const rivalLiveScore =

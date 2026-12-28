@@ -367,9 +367,15 @@
     display: none;
   }
 
+  .battleship-board-wrap {
+    height: auto;
+    width: min(100%, var(--battleship-max-h));
+  }
+
   .battleship-board-pane,
   .battleship-board-pane-own {
     width: 100%;
+    height: auto;
     flex: 0 0 auto;
   }
 
