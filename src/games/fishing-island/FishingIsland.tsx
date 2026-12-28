@@ -112,6 +112,25 @@ interface BagItem {
   weightKg: number;
 }
 
+/**
+ * Exclude at most one bag copy per showcased creature id so duplicates can
+ * still be sold at the stall.
+ */
+function partitionSellableBag(bag: BagItem[], showcase: string[]): { sellable: BagItem[]; reservedIndices: Set<number> } {
+  const remaining = new Set(showcase);
+  const sellable: BagItem[] = [];
+  const reservedIndices = new Set<number>();
+  bag.forEach((item, index) => {
+    if (remaining.has(item.creatureId)) {
+      remaining.delete(item.creatureId);
+      reservedIndices.add(index);
+    } else {
+      sellable.push(item);
+    }
+  });
+  return { sellable, reservedIndices };
+}
+
 interface SaveShape {
   coins: number;
   inventory: Inventory;
@@ -305,11 +324,13 @@ export default function FishingIsland(_props: GameComponentProps) {
   const [islandCount, setIslandCount] = useState(1);
   const [chatText, setChatText] = useState('');
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
-  const [bubbleTick, setBubbleTick] = useState(0);
+  const bubblesRef = useRef<Bubble[]>([]);
+  const bubbleElsRef = useRef(new Map<string, HTMLDivElement>());
+  const chatInputRef = useRef<HTMLInputElement>(null);
+  const econBusyRef = useRef(false);
   const [remoteShowcases, setRemoteShowcases] = useState<
     Record<string, { name: string; ids: string[] }>
   >({});
-  const remoteShowcaseKeyRef = useRef('');
   const [joinCode, setJoinCode] = useState('');
   const playerStateRef = useRef({ x: 0, z: 20, rotY: 0, walking: false, faceY: 0 });
   const remoteRef = useRef(new Map<string, RemotePlayer>());
@@ -327,6 +348,10 @@ export default function FishingIsland(_props: GameComponentProps) {
     saveRef.current = save;
     storage.set(SAVE_KEY, save);
   }, [save]);
+
+  useEffect(() => {
+    bubblesRef.current = bubbles;
+  }, [bubbles]);
 
   const [phase, setPhase] = useState<FishingPhase>('idle');
   const [panel, setPanel] = useState<Panel>('none');
@@ -431,6 +456,7 @@ export default function FishingIsland(_props: GameComponentProps) {
     const camLook = new THREE.Vector3(0, 2.4, 20);
     const camGoal = new THREE.Vector3();
     const tipPos = new THREE.Vector3();
+    const bubbleVec = new THREE.Vector3();
     const clock = new THREE.Clock();
     let lastProbe = 0;
     let raf = 0;
@@ -461,6 +487,11 @@ export default function FishingIsland(_props: GameComponentProps) {
       if (e.code === 'KeyB' && !e.repeat) {
         setPanel((p) => (p === 'bag' ? 'none' : 'bag'));
       }
+      if (e.code === 'Enter' && !e.repeat) {
+        e.preventDefault();
+        if (document.pointerLockElement) document.exitPointerLock();
+        chatInputRef.current?.focus();
+      }
       if (e.code === 'Escape') setPanel('none');
     };
     const onKeyUp = (e: KeyboardEvent) => keysRef.current.delete(e.code);
@@ -482,7 +513,16 @@ export default function FishingIsland(_props: GameComponentProps) {
     mount.addEventListener('contextmenu', onContextMenu);
 
     const probe = () => {
-      const z = zoneAt(playerPos.x, playerPos.z);
+      let z = zoneAt(playerPos.x, playerPos.z);
+      if (z === 'beach') {
+        const range = castRange(saveRef.current.inventory.rodTier);
+        const heading = camYawRef.current;
+        const ahead = zoneAt(
+          playerPos.x + Math.sin(heading) * range,
+          playerPos.z + Math.cos(heading) * range,
+        );
+        if (ahead !== 'beach') z = ahead;
+      }
       setZone((prev) => (prev === z ? prev : z));
       const shop = Math.hypot(playerPos.x - SHOP_POS.x, playerPos.z - SHOP_POS.z) < INTERACT_RADIUS;
       const sell = Math.hypot(playerPos.x - SELL_POS.x, playerPos.z - SELL_POS.z) < INTERACT_RADIUS;
@@ -559,12 +599,18 @@ export default function FishingIsland(_props: GameComponentProps) {
       cameraRef.current = camera;
 
       // Phase 2: slide remote anglers toward their last reported spot.
-      const nowMs = performance.now();
+      const nowEpoch = Date.now();
       for (const [uid, remote] of remoteRef.current) {
-        if (nowMs - remote.lastSeen > 30000) {
+        if (nowEpoch - remote.lastSeen > 30000) {
           scene.remove(remote.rig.group);
           remote.rig.dispose();
           remoteRef.current.delete(uid);
+          setRemoteShowcases((prev) => {
+            if (!(uid in prev)) return prev;
+            const next = { ...prev };
+            delete next[uid];
+            return next;
+          });
           continue;
         }
         const pos = remote.rig.group.position;
@@ -653,6 +699,44 @@ export default function FishingIsland(_props: GameComponentProps) {
       camera.lookAt(camLook);
 
       renderer.render(scene, camera);
+
+      // Keep 3D chat bubbles glued smoothly to character heads each frame.
+      const currentBubbles = bubblesRef.current;
+      if (currentBubbles.length > 0) {
+        const w = mount.clientWidth;
+        const h = mount.clientHeight;
+        for (const b of currentBubbles) {
+          const el = bubbleElsRef.current.get(b.id);
+          if (!el) continue;
+          const isMe = b.userId === sessionRef.current;
+          const remote = isMe ? undefined : remoteRef.current.get(b.userId);
+          const anchor = isMe ? rigRef.current?.headAnchor : remote?.rig.headAnchor;
+          if (!anchor || b.expiresAt <= nowEpoch) {
+            el.dataset.off = '1';
+            continue;
+          }
+          const dist = isMe
+            ? 0
+            : remote
+              ? Math.hypot(remote.rig.group.position.x - playerPos.x, remote.rig.group.position.z - playerPos.z)
+              : 9999;
+          anchor.getWorldPosition(bubbleVec);
+          bubbleVec.project(camera);
+          const off =
+            bubbleVec.z > 1 ||
+            dist > BUBBLE_RANGE_M ||
+            bubbleVec.x < -1.1 ||
+            bubbleVec.x > 1.1 ||
+            bubbleVec.y < -1.1 ||
+            bubbleVec.y > 1.1;
+          el.dataset.off = off ? '1' : '0';
+          if (!off) {
+            const sx = (bubbleVec.x * 0.5 + 0.5) * w;
+            const sy = (-bubbleVec.y * 0.5 + 0.5) * h;
+            el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -130%)`;
+          }
+        }
+      }
     };
     raf = window.requestAnimationFrame(loop);
 
@@ -862,10 +946,19 @@ export default function FishingIsland(_props: GameComponentProps) {
     setSave((prev) => {
       const dex = prev.dex.includes(creature.id) ? prev.dex : [...prev.dex, creature.id];
       if (prev.bag.length >= BAG_LIMIT) {
-        return { ...prev, coins: prev.coins + value, dex };
+        return onlineRef.current ? { ...prev, dex } : { ...prev, coins: prev.coins + value, dex };
       }
       return { ...prev, bag: [...prev.bag, { creatureId: creature.id, weightKg }], dex };
     });
+    if (bagFull && onlineRef.current) {
+      void sellCatches([{ creatureId: creature.id, weightKg }])
+        .then((profile) => {
+          setSave((prev) => applyServerProfile(prev, profile));
+        })
+        .catch(() => {
+          setSave((prev) => ({ ...prev, coins: prev.coins + value }));
+        });
+    }
     showNotice(
       bagFull
         ? `Bag full — sold the ${creature.name.en} for ${value} coins.`
@@ -895,7 +988,10 @@ export default function FishingIsland(_props: GameComponentProps) {
       const cast = castRef.current;
       const creature = cast?.fightCreature;
       if (!cast || !creature) return;
-      const reeling = keysRef.current.has('Space') || keysRef.current.has('MouseLeft');
+      const reeling =
+        keysRef.current.has('Space') ||
+        keysRef.current.has('MouseLeft') ||
+        keysRef.current.has('TouchReel');
       const { state, outcome } = stepFight(
         fightRef.current,
         creature,
@@ -994,7 +1090,6 @@ export default function FishingIsland(_props: GameComponentProps) {
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      keysRef.current.add('MouseLeft');
       if (e.button === 2) {
         // Right button: start a camera drag.
         dragRef.current = { x: e.clientX, y: e.clientY, touch: e.pointerType === 'touch' };
@@ -1004,9 +1099,13 @@ export default function FishingIsland(_props: GameComponentProps) {
         touchMovedRef.current = false;
         if (e.pointerType === 'touch') {
           dragRef.current = { x: e.clientX, y: e.clientY, touch: true };
-        } else {
-          requestLock();
+          if (phaseRef.current === 'fight') {
+            keysRef.current.add('TouchReel');
+          }
+          return;
         }
+        keysRef.current.add('MouseLeft');
+        requestLock();
         if (phaseRef.current === 'idle') castLine();
         else if (phaseRef.current === 'bite') hookNow();
       }
@@ -1025,6 +1124,7 @@ export default function FishingIsland(_props: GameComponentProps) {
   const onPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       keysRef.current.delete('MouseLeft');
+      keysRef.current.delete('TouchReel');
       if (dragRef.current?.touch && !touchMovedRef.current && e.pointerType === 'touch') {
         if (phaseRef.current === 'idle') castLine();
         else if (phaseRef.current === 'bite') hookNow();
@@ -1034,7 +1134,10 @@ export default function FishingIsland(_props: GameComponentProps) {
     [castLine, hookNow],
   );
   useEffect(() => {
-    const up = () => keysRef.current.delete('MouseLeft');
+    const up = () => {
+      keysRef.current.delete('MouseLeft');
+      keysRef.current.delete('TouchReel');
+    };
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
     return () => {
@@ -1045,13 +1148,14 @@ export default function FishingIsland(_props: GameComponentProps) {
 
   // ── Economy (local save) ───────────────────────────────────────────────
   const sellAll = useCallback(() => {
+    if (econBusyRef.current) return;
     if (!nearRef.current.sell) {
       showNotice('Walk to the teal fish stall first — selling happens at the stall.');
       playSfx('error');
       return;
     }
     const cur = saveRef.current;
-    const sellable = cur.bag.filter((item) => !cur.showcase.includes(item.creatureId));
+    const { sellable, reservedIndices } = partitionSellableBag(cur.bag, cur.showcase);
     if (sellable.length === 0) {
       showNotice('Nothing to sell — showcased relics stay on the shelf.');
       return;
@@ -1063,9 +1167,10 @@ export default function FishingIsland(_props: GameComponentProps) {
     }
     const clearBag = (prev: SaveShape): SaveShape => ({
       ...prev,
-      bag: prev.bag.filter((item) => !sellable.includes(item)),
+      bag: cur.bag.filter((_, idx) => reservedIndices.has(idx)),
     });
     if (onlineRef.current) {
+      econBusyRef.current = true;
       void sellCatches(sellable.map((i) => ({ creatureId: i.creatureId, weightKg: i.weightKg })))
         .then((profile) => {
           setSave((prev) => clearBag(applyServerProfile(prev, profile)));
@@ -1073,9 +1178,11 @@ export default function FishingIsland(_props: GameComponentProps) {
           showNotice(`Sold ${profile.sold ?? sellable.length} catch${sellable.length === 1 ? '' : 'es'} for ${profile.earned ?? total} coins!`);
         })
         .catch(() => {
-          setSave((prev) => ({ ...clearBag(prev), coins: prev.coins + total }));
-          playSfx('confirmation');
-          showNotice(`Sold ${sellable.length} catch${sellable.length === 1 ? '' : 'es'} for ${total} coins!`);
+          playSfx('error');
+          showNotice('Could not reach the market server — your bag is safe, try again.');
+        })
+        .finally(() => {
+          econBusyRef.current = false;
         });
       return;
     }
@@ -1086,6 +1193,7 @@ export default function FishingIsland(_props: GameComponentProps) {
 
   const buyUpgrade = useCallback(
     (kind: EquipmentKind) => {
+      if (econBusyRef.current) return;
       if (!nearRef.current.shop) {
         showNotice('Walk to the orange tackle shop stall first — buying happens at the stall.');
         playSfx('error');
@@ -1101,13 +1209,20 @@ export default function FishingIsland(_props: GameComponentProps) {
         return;
       }
       if (onlineRef.current) {
+        econBusyRef.current = true;
         void buyFishingItem(kind)
           .then((profile) => {
             setSave((prev) => applyServerProfile(prev, profile));
             playSfx('confirmation');
             showNotice(`Upgraded to ${next.name.en}!`);
           })
-          .catch(() => undefined);
+          .catch(() => {
+            playSfx('error');
+            showNotice('Could not complete upgrade right now — please try again.');
+          })
+          .finally(() => {
+            econBusyRef.current = false;
+          });
         return;
       }
       setSave((prev) => ({
@@ -1123,6 +1238,7 @@ export default function FishingIsland(_props: GameComponentProps) {
 
   const buyBait = useCallback(
     (baitId: string) => {
+      if (econBusyRef.current) return;
       if (!nearRef.current.shop) {
         showNotice('Walk to the orange tackle shop stall first — buying happens at the stall.');
         playSfx('error');
@@ -1141,13 +1257,20 @@ export default function FishingIsland(_props: GameComponentProps) {
         return;
       }
       if (onlineRef.current) {
+        econBusyRef.current = true;
         void buyFishingItem('bait', bait.id)
           .then((profile) => {
             setSave((prev) => applyServerProfile(prev, profile));
             playSfx('confirmation');
             showNotice(`${bait.name.en} ready — ${bait.castsPerPack} casts.`);
           })
-          .catch(() => undefined);
+          .catch(() => {
+            playSfx('error');
+            showNotice('Could not buy bait right now — please try again.');
+          })
+          .finally(() => {
+            econBusyRef.current = false;
+          });
         return;
       }
       setSave((prev) => ({
@@ -1156,7 +1279,10 @@ export default function FishingIsland(_props: GameComponentProps) {
         inventory: {
           ...prev.inventory,
           baitId: bait.id,
-          baitStock: prev.inventory.baitStock + bait.castsPerPack,
+          baitStock:
+            prev.inventory.baitId === bait.id
+              ? prev.inventory.baitStock + bait.castsPerPack
+              : bait.castsPerPack,
         },
       }));
       playSfx('confirmation');
@@ -1199,13 +1325,13 @@ export default function FishingIsland(_props: GameComponentProps) {
 
   const pushBubble = useCallback((b: Bubble) => {
     setBubbles((prev) => [...prev.filter((x) => x.id !== b.id), b].slice(-6));
-    const old = bubbleTimers.current.get(b.userId);
+    const old = bubbleTimers.current.get(b.id);
     if (old) window.clearTimeout(old);
     const t = window.setTimeout(() => {
-      bubbleTimers.current.delete(b.userId);
+      bubbleTimers.current.delete(b.id);
       setBubbles((prev) => prev.filter((x) => x.id !== b.id));
     }, CHAT_BUBBLE_MS);
-    bubbleTimers.current.set(b.userId, t);
+    bubbleTimers.current.set(b.id, t);
   }, []);
 
   // ── Phase 2 netcode: subscribe to the island topic ─────────────────────
@@ -1245,17 +1371,31 @@ export default function FishingIsland(_props: GameComponentProps) {
           remote.rig.setName(p.name);
         }
       }
-      if (Array.isArray(p.showcase) && p.showcase.length > 0) {
+      if (Array.isArray(p.showcase)) {
+        const nextIds = p.showcase.slice(0, 6);
+        const nextName = p.name ?? 'angler';
         setRemoteShowcases((prev) => {
-          const key = `${p.userId}:${p.showcase.join(',')}:${p.name}`;
-          if (remoteShowcaseKeyRef.current === key) return prev;
-          remoteShowcaseKeyRef.current = key;
-          return { ...prev, [p.userId]: { name: p.name ?? 'angler', ids: p.showcase.slice(0, 6) } };
+          const existing = prev[p.userId];
+          if (nextIds.length === 0) {
+            if (!existing) return prev;
+            const copy = { ...prev };
+            delete copy[p.userId];
+            return copy;
+          }
+          if (
+            existing &&
+            existing.name === nextName &&
+            existing.ids.length === nextIds.length &&
+            existing.ids.every((id, i) => id === nextIds[i])
+          ) {
+            return prev;
+          }
+          return { ...prev, [p.userId]: { name: nextName, ids: nextIds } };
         });
       }
     });
     const unChat = subscribeRealtimeTopic<ChatPayload>(topic, 'chat', (p) => {
-      if (!p || typeof p.text !== 'string' || !p.text.trim() || p.id === sessionRef.current) return;
+      if (!p || typeof p.text !== 'string' || !p.text.trim() || p.userId === sessionRef.current) return;
       pushBubble({
         id: p.id,
         userId: p.userId,
@@ -1264,15 +1404,24 @@ export default function FishingIsland(_props: GameComponentProps) {
         expiresAt: Date.now() + CHAT_BUBBLE_MS,
       });
     });
-    const unFight = subscribeRealtimeTopic<{ fishId?: string; accepted?: boolean }>(topic, 'fight-result', (p) => {
+    const unFight = subscribeRealtimeTopic<{
+      fishId?: string;
+      winner?: string;
+      claimer?: string;
+      accepted?: boolean;
+    }>(topic, 'fight-result', (p) => {
       const claim = fightClaimRef.current;
-      if (claim && p && typeof p.fishId === 'string' && claim.spotId === p.fishId && typeof p.accepted === 'boolean') {
+      if (!claim || !p || typeof p.fishId !== 'string' || claim.spotId !== p.fishId) return;
+      // Ignore another angler's failed claim broadcast so it never strips the winner's catch.
+      if (p.accepted === false && claim.accepted === true) return;
+      if (p.claimer && p.winner && p.claimer !== p.winner) return;
+      if (typeof p.accepted === 'boolean' && claim.accepted === null) {
         claim.accepted = p.accepted;
         setContested(!p.accepted);
       }
     });
-    const unClosed = subscribeRealtimeTopic<{ message?: string }>(topic, 'island-closed', (p) => {
-      showNotice(`Island closed: ${p?.message ?? 'returned to the common island.'}`);
+    const unClosed = subscribeRealtimeTopic<{ reason?: string; message?: string }>(topic, 'island-closed', (p) => {
+      showNotice(`Island closed: ${p?.reason ?? p?.message ?? 'returned to the common island.'}`);
       setIslandId(COMMON_ISLAND_ID);
       setIslandRole('guest');
       islandRefId.current = COMMON_ISLAND_ID;
@@ -1287,6 +1436,13 @@ export default function FishingIsland(_props: GameComponentProps) {
       unChat();
       unFight();
       unClosed();
+      const scene = sceneRef.current;
+      for (const remote of remoteRef.current.values()) {
+        scene?.remove(remote.rig.group);
+        remote.rig.dispose();
+      }
+      remoteRef.current.clear();
+      setRemoteShowcases({});
     };
   }, [islandId, pushBubble, showNotice]);
 
@@ -1337,12 +1493,10 @@ export default function FishingIsland(_props: GameComponentProps) {
         void leaveIsland(myIsland).catch(() => undefined);
       }
     };
-  }, [islandId]);
+  }, [islandId, islandRole, online]);
 
   useEffect(() => {
-    const t = window.setInterval(() => setBubbleTick((v) => v + 1), 1000);
     return () => {
-      window.clearInterval(t);
       for (const timer of bubbleTimers.current.values()) window.clearTimeout(timer);
       bubbleTimers.current.clear();
     };
@@ -1368,9 +1522,6 @@ export default function FishingIsland(_props: GameComponentProps) {
       showNotice('Island code must be 3-80 letters, numbers, _ or -.');
       playSfx('error');
       return;
-    }
-    if (onlineRef.current && islandRefId.current !== code && islandRefId.current !== COMMON_ISLAND_ID) {
-      void leaveIsland(islandRefId.current).catch(() => undefined);
     }
     islandRefId.current = code;
     islandRoleRef.current = asHost ? 'host' : 'guest';
@@ -1401,12 +1552,19 @@ export default function FishingIsland(_props: GameComponentProps) {
   // Nearest remote angler's shelf takes over the single market shelf.
   useEffect(() => {
     const entries = Object.entries(remoteShowcases);
-    if (entries.length === 0) return;
+    if (entries.length === 0) {
+      const localShelf = saveRef.current.showcase.flatMap((id): ShowcaseEntry[] => {
+        const c = creatureById(id);
+        return c ? [{ id: c.id, color: c.color, kind: c.kind }] : [];
+      });
+      islandRef.current?.setShowcase(localShelf, null);
+      return;
+    }
     const me = playerStateRef.current;
     let best: { name: string; ids: string[] } | null = null;
     let bestD = Infinity;
-    for (const [, info] of entries) {
-      const remote = [...remoteRef.current.values()].find((r) => r.name === info.name);
+    for (const [uid, info] of entries) {
+      const remote = remoteRef.current.get(uid);
       const d = remote ? Math.hypot(remote.rig.group.position.x - me.x, remote.rig.group.position.z - me.z) : 9999;
       if (d < bestD) { bestD = d; best = info; }
     }
@@ -1498,36 +1656,24 @@ export default function FishingIsland(_props: GameComponentProps) {
               </div>
             )}
 
-            {bubbles.filter((b) => b.expiresAt > Date.now() + bubbleTick * 0).length > 0 && cameraRef.current && mountRef.current && (() => {
-              const cam = cameraRef.current;
-              const mount = mountRef.current;
-              const me = playerStateRef.current;
-              const w = mount.clientWidth;
-              const h = mount.clientHeight;
-              const v = new THREE.Vector3();
-              return (
-                <div className="fishing-island-bubbles">
-                  {bubbles.filter((b) => b.expiresAt > Date.now()).map((b) => {
-                    const isMe = b.userId === sessionRef.current;
-                    const anchor = isMe ? rigRef.current?.headAnchor : remoteRef.current.get(b.userId)?.rig.headAnchor;
-                    if (!anchor) return null;
-                    const remote = remoteRef.current.get(b.userId);
-                    const dist = isMe ? 0 : remote ? Math.hypot(remote.rig.group.position.x - me.x, remote.rig.group.position.z - me.z) : 9999;
-                    anchor.getWorldPosition(v);
-                    const pr = v.clone().project(cam);
-                    const off = pr.z > 1 || dist > BUBBLE_RANGE_M || pr.x < -1.1 || pr.x > 1.1 || pr.y < -1.1 || pr.y > 1.1;
-                    const sx = (pr.x * 0.5 + 0.5) * w;
-                    const sy = (-pr.y * 0.5 + 0.5) * h;
-                    return (
-                      <div key={b.id} className="fishing-island-bubble" data-off={off ? '1' : '0'} style={{ transform: `translate(${sx.toFixed(0)}px, ${sy.toFixed(0)}px) translate(-50%, -130%)` }}>
-                        <strong>{b.name}</strong>
-                        {b.text}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })()}
+            {bubbles.length > 0 && (
+              <div className="fishing-island-bubbles">
+                {bubbles.map((b) => (
+                  <div
+                    key={b.id}
+                    ref={(el) => {
+                      if (el) bubbleElsRef.current.set(b.id, el);
+                      else bubbleElsRef.current.delete(b.id);
+                    }}
+                    className="fishing-island-bubble"
+                    data-off="1"
+                  >
+                    <strong>{b.name}</strong>
+                    {b.text}
+                  </div>
+                ))}
+              </div>
+            )}
             {contested && (
               <div className="fishing-island-stall-hint" role="alert">
                 Claimed by another angler!
@@ -1596,6 +1742,7 @@ export default function FishingIsland(_props: GameComponentProps) {
               }}
             >
               <input
+                ref={chatInputRef}
                 value={chatText}
                 onChange={(e) => setChatText(e.target.value)}
                 placeholder="Chat on this island…"
@@ -1650,6 +1797,7 @@ export default function FishingIsland(_props: GameComponentProps) {
               bag={save.bag}
               coins={save.coins}
               showcase={save.showcase}
+              canSell={nearSell}
               onSellAll={sellAll}
               onToggleShowcase={toggleShowcase}
             />
@@ -1659,6 +1807,7 @@ export default function FishingIsland(_props: GameComponentProps) {
               bag={save.bag}
               coins={save.coins}
               showcase={save.showcase}
+              canSell={nearSell}
               onSellAll={sellAll}
               onToggleShowcase={toggleShowcase}
             />
@@ -1845,23 +1994,25 @@ function SellPanel({
   bag,
   coins,
   showcase,
+  canSell,
   onSellAll,
   onToggleShowcase,
 }: {
   bag: BagItem[];
   coins: number;
   showcase: string[];
+  canSell: boolean;
   onSellAll: () => void;
   onToggleShowcase: (creatureId: string) => void;
 }) {
-  const total = bag.reduce((sum, item) => {
-    if (showcase.includes(item.creatureId)) return sum;
+  const { sellable, reservedIndices } = partitionSellableBag(bag, showcase);
+  const total = sellable.reduce((sum, item) => {
     const c = creatureById(item.creatureId);
     return c ? sum + catchValue(c.value, item.weightKg, c.weight[0], c.weight[1]) : sum;
   }, 0);
   return (
     <div className="fishing-island-side-card">
-      <h3>🐟 Fish Stall · {coins} coins</h3>
+      <h3>🐟 {canSell ? 'Fish Stall' : 'Bag'} · {coins} coins</h3>
       {bag.length === 0 ? (
         <p className="fishing-island-muted">Your bag is empty. Go catch something!</p>
       ) : (
@@ -1872,7 +2023,8 @@ function SellPanel({
               if (!c) return null;
               const value = catchValue(c.value, item.weightKg, c.weight[0], c.weight[1]);
               const isRelic = c.kind === 'relic';
-              const shown = showcase.includes(c.id);
+              const shown = reservedIndices.has(i);
+              const showcasedId = showcase.includes(c.id);
               return (
                 <li key={`${c.id}-${i}`}>
                   <span
@@ -1890,18 +2042,30 @@ function SellPanel({
                     <button
                       type="button"
                       className="btn btn-ghost fishing-island-mini"
+                      disabled={!canSell}
                       onClick={() => onToggleShowcase(c.id)}
-                      title={shown ? 'Remove from showcase' : 'Put on showcase'}
+                      title={
+                        !canSell
+                          ? 'Walk to the teal fish stall to manage showcase'
+                          : showcasedId
+                            ? 'Remove from showcase'
+                            : 'Put on showcase'
+                      }
                     >
-                      {shown ? '🖼️ Shown' : '🖼️ Show'}
+                      {showcasedId ? '🖼️ Shown' : '🖼️ Show'}
                     </button>
                   )}
                 </li>
               );
             })}
           </ul>
-          <button type="button" className="btn btn-primary fishing-island-sell-all" onClick={onSellAll}>
-            Sell all · +{total} 🪙
+          <button
+            type="button"
+            className="btn btn-primary fishing-island-sell-all"
+            disabled={!canSell || sellable.length === 0}
+            onClick={onSellAll}
+          >
+            {canSell ? `Sell all · +${total} 🪙` : `Walk to fish stall to sell (+${total} 🪙)`}
           </button>
           {showcase.length > 0 && (
             <p className="fishing-island-muted">

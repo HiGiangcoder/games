@@ -21,4 +21,4 @@ controls:
   - keys: "Enter"
     action: "Chat"
   - keys: "B"
-    action: "Sell all at the stall"
+    action: "Toggle bag"

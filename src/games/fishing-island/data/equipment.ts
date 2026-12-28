@@ -139,10 +139,18 @@ export function effectiveRarityWeights(
     return { common: 100, rare: 0, epic: 0, legendary: 0 };
   }
   const base = RARITY_BASE[zone];
-  const rare = base.rare + RARITY_BONUS_PER_TIER.rare.rod * inv.rodTier + RARITY_BONUS_PER_TIER.rare.line * inv.lineTier + RARITY_BONUS_PER_TIER.rare.hook * inv.hookTier;
-  const epic = base.epic + RARITY_BONUS_PER_TIER.epic.rod * inv.rodTier + RARITY_BONUS_PER_TIER.epic.line * inv.lineTier + RARITY_BONUS_PER_TIER.epic.hook * inv.hookTier;
-  const legendary = base.legendary + RARITY_BONUS_PER_TIER.legendary.rod * inv.rodTier + RARITY_BONUS_PER_TIER.legendary.line * inv.lineTier + RARITY_BONUS_PER_TIER.legendary.hook * inv.hookTier;
-  const common = Math.max(0, 100 - rare - epic - legendary);
+  let rare = base.rare + RARITY_BONUS_PER_TIER.rare.rod * inv.rodTier + RARITY_BONUS_PER_TIER.rare.line * inv.lineTier + RARITY_BONUS_PER_TIER.rare.hook * inv.hookTier;
+  let epic = base.epic + RARITY_BONUS_PER_TIER.epic.rod * inv.rodTier + RARITY_BONUS_PER_TIER.epic.line * inv.lineTier + RARITY_BONUS_PER_TIER.epic.hook * inv.hookTier;
+  let legendary = base.legendary + RARITY_BONUS_PER_TIER.legendary.rod * inv.rodTier + RARITY_BONUS_PER_TIER.legendary.line * inv.lineTier + RARITY_BONUS_PER_TIER.legendary.hook * inv.hookTier;
+  const nonCommonSum = rare + epic + legendary;
+  if (nonCommonSum > 100) {
+    const scale = 100 / nonCommonSum;
+    rare *= scale;
+    epic *= scale;
+    legendary *= scale;
+    return { common: 0, rare, epic, legendary };
+  }
+  const common = Math.max(0, 100 - nonCommonSum);
   return { common, rare, epic, legendary };
 }
 

@@ -31,7 +31,16 @@ export function zoneAt(x: number, z: number): ZoneId {
   return 'beach';
 }
 
+export function isOnPier(x: number, z: number): boolean {
+  const minX = LAKE_CENTER.x - 3.1;
+  const maxX = LAKE_CENTER.x - 0.9;
+  const minZ = LAKE_CENTER.z + 1.45;
+  const maxZ = LAKE_CENTER.z + 15.6;
+  return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+}
+
 export function isWaterAt(x: number, z: number): boolean {
+  if (isOnPier(x, z)) return false;
   const dLake = Math.hypot(x - LAKE_CENTER.x, z - LAKE_CENTER.z);
   if (dLake <= LAKE_RADIUS) return true;
   const r = Math.hypot(x, z);
@@ -416,6 +425,9 @@ export function buildIsland(scene: THREE.Scene): IslandRefs {
       showcaseOwner.material.map?.dispose();
       showcaseOwner.material.dispose();
       group.traverse((obj) => {
+        if ((obj as THREE.Light).isLight) {
+          (obj as THREE.Light).dispose?.();
+        }
         const mesh = obj as THREE.Mesh;
         if (mesh.geometry) mesh.geometry.dispose();
         const m = (mesh as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;

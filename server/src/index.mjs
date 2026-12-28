@@ -1420,8 +1420,8 @@ async function handleChat(req, res, pathname, method, url) {
         if (!pack) throw httpError(400, 'Unknown bait pack.');
         apply(pack.price, (r) => {
           db.prepare(
-            `UPDATE fishing_profiles SET bait_id = ?, bait_stock = bait_stock + ? WHERE user_id = ?`,
-          ).run(baitId, pack.casts, myId);
+            `UPDATE fishing_profiles SET bait_id = ?, bait_stock = CASE WHEN bait_id = ? THEN bait_stock + ? ELSE ? END WHERE user_id = ?`,
+          ).run(baitId, baitId, pack.casts, pack.casts, myId);
           void r;
         });
         return true;
@@ -1451,7 +1451,9 @@ async function handleChat(req, res, pathname, method, url) {
       const clean = {};
       for (const key of ['skin', 'hair', 'hairColor', 'shirt', 'pants', 'hat']) {
         const v = Number(app[key]);
-        if (Number.isFinite(v) && v >= 0 && v < 100) clean[key] = Math.round(v);
+        const isColor = key === 'skin' || key === 'hairColor' || key === 'shirt' || key === 'pants';
+        const maxVal = isColor ? 0xffffff : 99;
+        if (Number.isFinite(v) && v >= 0 && v <= maxVal) clean[key] = Math.round(v);
       }
       db.prepare(
         `UPDATE fishing_profiles SET appearance_json = ?, updated_at = ? WHERE user_id = ?`,
@@ -4762,12 +4764,17 @@ async function handleRealtimePublish(req, res, pathname, method) {
     const now = Date.now();
     const existing = activeFights.get(key);
     if (existing && now - existing.at < FIGHT_CLAIM_TTL_MS) {
-      hub.publish(topic, 'fight-result', { fishId, winner: existing.owner, accepted: existing.owner === claimer });
+      hub.publish(topic, 'fight-result', {
+        fishId,
+        winner: existing.owner,
+        claimer,
+        accepted: existing.owner === claimer,
+      });
       sendJson(res, 202, { ok: true, accepted: existing.owner === claimer });
       return true;
     }
     activeFights.set(key, { owner: claimer, at: now });
-    hub.publish(topic, 'fight-result', { fishId, winner: claimer, accepted: true });
+    hub.publish(topic, 'fight-result', { fishId, winner: claimer, claimer, accepted: true });
     sendJson(res, 202, { ok: true, accepted: true });
     return true;
   }
