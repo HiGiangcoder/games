@@ -6,35 +6,54 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { createGameStorage } from '@/lib/storage';
 import { BackendRequestError } from '@/lib/backend';
 import {
+  buildCloudFolderPath,
+  cloudRootMountPath,
   createCloudFile,
   createCloudFolder,
+  defaultCloudRootKey,
   deleteCloudFile,
   deleteCloudFolder,
+  emptyCloudTrash,
   getCloudFile,
   getCloudRoots,
+  getCloudShare,
+  getCloudTrash,
   getCloudTree,
+  isDefaultCloudRoot,
+  parseCloudPathInput,
+  restoreCloudTrashItem,
   revokeCloudShare,
   saveCloudFile,
+  saveSharedContent,
   shareCloudFile,
   shareCloudFolder,
   uploadCloudFile,
   cloudRawUrl,
   compileCloudFile,
+  compileSharedFile,
   exportMarkdownPdf,
+  fetchCachedCloudPdfObjectUrl,
+  fetchCachedSharePdfObjectUrl,
   fetchCloudPdfObjectUrl,
+  fetchSharedTextContent,
+  fetchSharePdfObjectUrl,
   type LatexEngine,
   type LatexCompileResult,
   type CloudFileDoc,
   type CloudFileMeta,
   type CloudFolderMeta,
   type CloudRoot,
+  type CloudTrashPayload,
 } from '@/lib/cloudFiles';
 import './WorkspaceShell.css';
 
@@ -74,6 +93,8 @@ interface WorkspaceContextValue {
   currentShare: { permission: 'view' | 'edit'; url: string } | null;
   handleCreateShare: () => Promise<void>;
   handleRevokeShare: () => Promise<void>;
+  isSharedMode: boolean;
+  sharedPermission: 'view' | 'edit' | null;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -115,14 +136,19 @@ export function WorkspacePreviewActions({
     currentFile,
     exportingPdf,
     handleExportPdf,
+    isSharedMode,
+    sharedPermission,
   } = useWorkspaceCtx();
 
+  const saveDisabled = busy || (isSharedMode && sharedPermission !== 'edit');
+  const compileDisabled = compiling || busy || (isSharedMode && sharedPermission !== 'edit');
+
   return (
-    <div className="ws-preview-actions" ref={undefined}>
+    <div className="ws-preview-actions">
       <span className={`ws-dirty ws-dirty-inline ${isDirty ? 'is-dirty' : ''}`} aria-live="polite">
         {isDirty ? '● Chưa lưu' : '✓ Đã lưu'}
       </span>
-      <button type="button" className="btn ws-action-btn" disabled={busy} onClick={() => void handleSave()} title="Lưu (Ctrl/Cmd+S)">
+      <button type="button" className="btn ws-action-btn" disabled={saveDisabled} onClick={() => void handleSave()} title="Lưu (Ctrl/Cmd+S)">
         {busy ? 'Đang lưu…' : 'Lưu'}
       </button>
       {onPresent && (
@@ -136,7 +162,7 @@ export function WorkspacePreviewActions({
           🎞 Present
         </button>
       )}
-      {kind === 'markdown' && (
+      {kind === 'markdown' && !isSharedMode && (
         <button
           type="button"
           className="btn ws-action-btn"
@@ -162,7 +188,7 @@ export function WorkspacePreviewActions({
           <button
             type="button"
             className="btn btn-primary ws-action-btn ws-compile-btn"
-            disabled={compiling || busy}
+            disabled={compileDisabled}
             onClick={() => void handleCompile()}
             title="Biên dịch (Ctrl/Cmd+Enter)"
           >
@@ -170,20 +196,20 @@ export function WorkspacePreviewActions({
           </button>
         </>
       )}
-      <div className="ws-share-wrap">
-        <button
-          type="button"
-          className="btn ws-action-btn"
-          aria-expanded={shareOpen}
-          onClick={() => setShareOpen(!shareOpen)}
-          title="Chia sẻ"
-        >
-          📤 Share
-        </button>
-        {shareOpen && (
-          <div className="ws-share-popover" role="dialog" aria-label="Chia sẻ">
-            <p className="ws-share-title">Chia sẻ</p>
-            {kind === 'markdown' && (
+      {!isSharedMode && (
+        <div className="ws-share-wrap">
+          <button
+            type="button"
+            className="btn ws-action-btn"
+            aria-expanded={shareOpen}
+            onClick={() => setShareOpen(!shareOpen)}
+            title="Chia sẻ"
+          >
+            📤 Share
+          </button>
+          {shareOpen && (
+            <div className="ws-share-popover" role="dialog" aria-label="Chia sẻ">
+              <p className="ws-share-title">Chia sẻ</p>
               <div className="ws-share-scope">
                 <label>
                   <input
@@ -205,63 +231,68 @@ export function WorkspacePreviewActions({
                   📁 Cả project
                 </label>
               </div>
-            )}
-            <label className="ws-share-perm">
-              <input
-                type="radio"
-                name="share-perm"
-                checked={sharePermission === 'view'}
-                onChange={() => setSharePermission('view')}
-              />{' '}
-              👁 Chỉ xem (không cần đăng nhập)
-            </label>
-            <label className="ws-share-perm">
-              <input
-                type="radio"
-                name="share-perm"
-                checked={sharePermission === 'edit'}
-                onChange={() => setSharePermission('edit')}
-              />{' '}
-              ✏️ Chia sẻ để sửa (cần đăng nhập)
-            </label>
-            {currentShare ? (
-              <>
+              <label className="ws-share-perm">
                 <input
-                  className="ws-share-url"
-                  readOnly
-                  value={`${window.location.origin}${currentShare.url}`}
-                  onFocus={(e) => e.target.select()}
-                  aria-label="Share link"
-                />
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() =>
-                    void navigator.clipboard
-                      ?.writeText(`${window.location.origin}${currentShare.url}`)
-                      .then(() => undefined)
-                      .catch(() => undefined)
-                  }
-                >
-                  Copy link
-                </button>
-                {sharePermission !== currentShare.permission && (
-                  <button type="button" className="btn btn-primary" onClick={() => void handleCreateShare()}>
-                    Áp dụng quyền
+                  type="radio"
+                  name="share-perm"
+                  checked={sharePermission === 'view'}
+                  onChange={() => setSharePermission('view')}
+                />{' '}
+                👁 Chỉ xem (không cần đăng nhập)
+              </label>
+              <label className="ws-share-perm">
+                <input
+                  type="radio"
+                  name="share-perm"
+                  checked={sharePermission === 'edit'}
+                  onChange={() => setSharePermission('edit')}
+                />{' '}
+                ✏️ Chia sẻ để sửa (cần đăng nhập)
+              </label>
+              {sharePermission === 'edit' && currentFolder && shareTargetScope === 'folder' && (
+                <p className="ws-share-auto-note">
+                  Tự động chọn project: <strong>{currentFolder.name}</strong>
+                </p>
+              )}
+              {currentShare ? (
+                <>
+                  <input
+                    className="ws-share-url"
+                    readOnly
+                    value={`${window.location.origin}${currentShare.url}`}
+                    onFocus={(e) => e.target.select()}
+                    aria-label="Share link"
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      void navigator.clipboard
+                        ?.writeText(`${window.location.origin}${currentShare.url}`)
+                        .then(() => undefined)
+                        .catch(() => undefined)
+                    }
+                  >
+                    Copy link
                   </button>
-                )}
-                <button type="button" className="btn ws-share-off" onClick={() => void handleRevokeShare()}>
-                  Tắt chia sẻ
+                  {sharePermission !== currentShare.permission && (
+                    <button type="button" className="btn btn-primary" onClick={() => void handleCreateShare()}>
+                      Áp dụng quyền
+                    </button>
+                  )}
+                  <button type="button" className="btn ws-share-off" onClick={() => void handleRevokeShare()}>
+                    Tắt chia sẻ
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="btn" onClick={() => void handleCreateShare()} disabled={!currentFile && !currentFolder}>
+                  Tạo &amp; share (tự copy link)
                 </button>
-              </>
-            ) : (
-              <button type="button" className="btn" onClick={() => void handleCreateShare()} disabled={!currentFile && !currentFolder}>
-                Tạo &amp; share (tự copy link)
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -346,6 +377,41 @@ const KIND_META: Record<
   },
 };
 
+const SIDEBAR_WIDTH_DEFAULT = 260;
+const SIDEBAR_WIDTH_MIN = 180;
+const SIDEBAR_WIDTH_MAX = 520;
+
+function clampSidebarWidth(value: number): number {
+  if (!Number.isFinite(value)) return SIDEBAR_WIDTH_DEFAULT;
+  return Math.round(Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, value)));
+}
+
+function fileIcon(file: CloudFileMeta): string {
+  if (file.kind === 'tex') return '📄';
+  if (file.kind === 'md') return '📝';
+  if (file.kind === 'image') return '🖼️';
+  if (file.name.toLowerCase().endsWith('.pdf')) return '📕';
+  return '📦';
+}
+
+function fileSortGroup(file: CloudFileMeta, kindVisible: (f: CloudFileMeta) => boolean): number {
+  if (kindVisible(file)) return 0;
+  if (file.name.toLowerCase().endsWith('.pdf')) return 1;
+  if (file.kind === 'image') return 2;
+  return 3;
+}
+
+type ResourceMenuState =
+  | { kind: 'file'; file: CloudFileMeta; x: number; y: number }
+  | { kind: 'folder'; folder: CloudFolderMeta | null; rootKey: string; x: number; y: number };
+
+interface SharedSessionState {
+  token: string;
+  permission: 'view' | 'edit';
+  rootFolderId: string | null;
+  title: string;
+}
+
 interface WorkspaceShellProps {
   kind: WorkspaceKind;
   /**
@@ -355,20 +421,9 @@ interface WorkspaceShellProps {
    */
   routeFolderId?: string | null;
   routeFileId?: string | null;
+  routeShareToken?: string | null;
+  routeRootKey?: string | null;
   children: ReactNode;
-}
-
-function buildFolderPath(folderById: Map<string, CloudFolderMeta>, id: string | null): string {
-  if (!id) return '/';
-  const parts: string[] = [];
-  const seen = new Set<string>();
-  let cursor = folderById.get(id);
-  while (cursor && !seen.has(cursor.id)) {
-    seen.add(cursor.id);
-    parts.unshift(cursor.name);
-    cursor = cursor.parentId ? folderById.get(cursor.parentId) : undefined;
-  }
-  return `/${parts.join('/')}`;
 }
 
 function folderDescendants(nodes: CloudFolderMeta[], rootId: string): Set<string> {
@@ -386,7 +441,14 @@ function folderDescendants(nodes: CloudFolderMeta[], rootId: string): Set<string
   return out;
 }
 
-export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId = null, children }: WorkspaceShellProps) {
+export default function WorkspaceShell({
+  kind,
+  routeFolderId = null,
+  routeFileId = null,
+  routeShareToken = null,
+  routeRootKey = null,
+  children,
+}: WorkspaceShellProps) {
   const navigate = useNavigate();
   const meta = KIND_META[kind];
 
@@ -395,6 +457,11 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   const [files, setFiles] = useState<CloudFileMeta[]>([]);
   const [quotaGb, setQuotaGb] = useState(0);
   const [usedGb, setUsedGb] = useState(0);
+  const [trashCount, setTrashCount] = useState(0);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashData, setTrashData] = useState<CloudTrashPayload | null>(null);
+  const [trashBusy, setTrashBusy] = useState(false);
+  const [sharedSession, setSharedSession] = useState<SharedSessionState | null>(null);
 
   // kind-specific file types: latex -> .tex files; markdown -> .md files (folders = projects)
   const kindVisible = useCallback(
@@ -439,28 +506,153 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   const [notice, setNotice] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareTargetScope, setShareTargetScope] = useState<'file' | 'folder'>('file');
-  const [sharePermission, setSharePermission] = useState<'view' | 'edit'>('view');
+  const [sharePermission, setSharePermissionState] = useState<'view' | 'edit'>('view');
   const [folderLinkInput, setFolderLinkInput] = useState('');
+  const [pathBarOpen, setPathBarOpen] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [expandedRoots, setExpandedRoots] = useState<Set<string>>(() => new Set(['home']));
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [fileMenu, setFileMenu] = useState<{ file: CloudFileMeta; x: number; y: number } | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    clampSidebarWidth(workspaceStorage.get<number>('sidebar:width', SIDEBAR_WIDTH_DEFAULT)),
+  );
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [resourceMenu, setResourceMenu] = useState<ResourceMenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const renameCancelRef = useRef(false);
   const [saveAsModal, setSaveAsModal] = useState<{
-    mode: 'save' | 'new-file' | 'compile' | 'export-pdf';
+    mode: 'save' | 'new-file' | 'new-folder' | 'compile' | 'export-pdf';
     name: string;
+    targetRootKey: string;
+    targetFolderId: string | null;
     error: string | null;
   } | null>(null);
   const saveAsInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadTargetRef = useRef<{ rootKey: string; folderId: string | null } | null>(null);
+  const pdfLoadSeqRef = useRef(0);
   const savedSnapshotRef = useRef<{ name: string; source: string }>({
     name: defaultFileName,
     source: defaultScaffold,
   });
   const lastOpenedRouteKeyRef = useRef<string | null>(null);
+  const sharedRootLoadedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (resizingSidebar) return;
+    workspaceStorage.set('sidebar:width', sidebarWidth);
+  }, [sidebarWidth, resizingSidebar]);
+
+  const updateSidebarWidthFromClientX = useCallback((clientX: number) => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setSidebarWidth(clampSidebarWidth(clientX - rect.left));
+  }, []);
+
+  const handleSidebarResizeStart = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setResizingSidebar(true);
+      updateSidebarWidthFromClientX(event.clientX);
+    },
+    [updateSidebarWidthFromClientX],
+  );
+
+  const handleSidebarResizeMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!resizingSidebar) return;
+      updateSidebarWidthFromClientX(event.clientX);
+    },
+    [resizingSidebar, updateSidebarWidthFromClientX],
+  );
+
+  const handleSidebarResizeEnd = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!resizingSidebar) return;
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      setResizingSidebar(false);
+    },
+    [resizingSidebar],
+  );
+
+  const handleSidebarResizeKey = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 32 : 12;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setSidebarWidth((w) => clampSidebarWidth(w - step));
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setSidebarWidth((w) => clampSidebarWidth(w + step));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
+    }
+  }, []);
 
   const loadTree = useCallback(async () => {
+    if (routeShareToken) {
+      const payload = await getCloudShare(routeShareToken);
+      if ('folder' in payload && payload.folder) {
+        const rootFolderId = payload.folder.meta.id;
+        const mappedFolders: CloudFolderMeta[] = payload.folder.folders.map((f) => ({
+          id: f.id,
+          rootKey: 'shared',
+          parentId: f.id === rootFolderId ? null : f.parentId,
+          name: f.name,
+          template: f.template ?? null,
+          createdAt: f.id === rootFolderId ? payload.folder.meta.createdAt : '',
+          share: null,
+        }));
+        const mappedFiles: CloudFileMeta[] = payload.folder.files.map((f) => ({
+          ...f,
+          rootKey: 'shared',
+        }));
+        setRoots([{ key: 'shared', label: payload.folder.meta.name }]);
+        setActiveRootKey('shared');
+        setNodes(mappedFolders);
+        setFiles(mappedFiles);
+        setQuotaGb(0);
+        setUsedGb(0);
+        setSharedSession({
+          token: routeShareToken,
+          permission: payload.permission,
+          rootFolderId,
+          title: payload.folder.meta.name,
+        });
+        if (sharedRootLoadedRef.current !== routeShareToken) {
+          sharedRootLoadedRef.current = routeShareToken;
+          setExpanded((prev) => {
+            const next = new Set(prev);
+            for (const f of mappedFolders) next.add(f.id);
+            return next;
+          });
+        }
+      } else if ('file' in payload && payload.file) {
+        setRoots([{ key: 'shared', label: payload.file.name }]);
+        setActiveRootKey('shared');
+        setNodes([]);
+        setFiles([{ ...payload.file, rootKey: 'shared' }]);
+        setQuotaGb(0);
+        setUsedGb(0);
+        setSharedSession({
+          token: routeShareToken,
+          permission: payload.permission,
+          rootFolderId: null,
+          title: payload.file.name,
+        });
+      }
+      setTreeLoaded(true);
+      return;
+    }
+
+    sharedRootLoadedRef.current = null;
+    setSharedSession(null);
     const [tree, rootList] = await Promise.all([getCloudTree(), getCloudRoots()]);
     setRoots(rootList);
     if (tree) {
@@ -468,6 +660,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       setFiles(tree.files);
       setQuotaGb(tree.quotaGb);
       setUsedGb(tree.usedGb);
+      if (typeof tree.trashCount === 'number') setTrashCount(tree.trashCount);
       if (rootList.length > 0) {
         setActiveRootKey((prev) =>
           prev && rootList.some((r) => r.key === prev) ? prev : rootList[0].key,
@@ -475,23 +668,55 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       }
     }
     setTreeLoaded(true);
-  }, []);
+  }, [routeShareToken]);
 
   useEffect(() => {
-    void loadTree().catch((err) => setSaveError(errorMessage(err)));
+    setTreeLoaded(false);
+    lastOpenedRouteKeyRef.current = null;
+    void loadTree().catch((err) => {
+      setSaveError(errorMessage(err));
+      setTreeLoaded(true);
+    });
   }, [loadTree]);
+
+  const loadCachedPreview = useCallback(
+    async (doc: CloudFileDoc, engineOverride?: LatexEngine) => {
+      if (kind !== 'latex' || doc.kind !== 'tex') return;
+      const seq = ++pdfLoadSeqRef.current;
+      const engineToUse = engineOverride ?? latexEngine;
+      try {
+        const url = sharedSession
+          ? await fetchCachedSharePdfObjectUrl(
+              sharedSession.token,
+              doc.id,
+              engineToUse,
+              doc.updatedAt,
+            )
+          : await fetchCachedCloudPdfObjectUrl(doc.id, engineToUse, doc.updatedAt);
+        if (seq !== pdfLoadSeqRef.current) {
+          if (url) URL.revokeObjectURL(url);
+          return;
+        }
+        setCompilePdfUrl(url);
+      } catch {
+        if (seq === pdfLoadSeqRef.current) setCompilePdfUrl(null);
+      }
+    },
+    [kind, latexEngine, setCompilePdfUrl, sharedSession],
+  );
 
   // Initial open from route / persisted default (runs once per route change after
   // the tree first loads; never re-runs when compile/upload/create/delete changes
   // files.length, so unsaved edits and the active file are never clobbered).
   useEffect(() => {
     if (!treeLoaded) return;
-    const routeKey = `${kind}:${routeFolderId ?? ''}:${routeFileId ?? ''}`;
+    const routeKey = `${kind}:${routeShareToken ?? ''}:${routeFolderId ?? ''}:${routeFileId ?? ''}`;
     if (lastOpenedRouteKeyRef.current === routeKey) return;
     lastOpenedRouteKeyRef.current = routeKey;
 
     let cancelled = false;
     const resetToScaffold = (name: string, nextSource: string) => {
+      pdfLoadSeqRef.current += 1;
       setCurrentFile(null);
       setFileName(name);
       setSource(nextSource);
@@ -501,7 +726,16 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     };
 
     const openDoc = async (fileId: string) => {
-      const doc = await getCloudFile(fileId).catch(() => null);
+      let doc: CloudFileDoc | null = null;
+      if (routeShareToken) {
+        const metaMatch = files.find((f) => f.id === fileId);
+        if (metaMatch && (metaMatch.kind === 'tex' || metaMatch.kind === 'md')) {
+          const text = await fetchSharedTextContent(routeShareToken, fileId).catch(() => null);
+          if (text != null) doc = { ...metaMatch, content: text };
+        }
+      } else {
+        doc = await getCloudFile(fileId).catch(() => null);
+      }
       if (cancelled || !doc) return;
       setCurrentFile(doc);
       setFileName(doc.name);
@@ -509,7 +743,29 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       savedSnapshotRef.current = { name: doc.name, source: doc.content ?? '' };
       setCompilePdfUrl(null);
       setCompileResult(null);
+      if (kind === 'latex' && doc.kind === 'tex') {
+        void loadCachedPreview(doc);
+      }
     };
+
+    if (routeShareToken) {
+      if (routeFileId) {
+        void openDoc(routeFileId);
+      } else if (sharedSession?.rootFolderId) {
+        const preferred = kind === 'latex' ? 'main.tex' : 'main.md';
+        const targetKind = kind === 'latex' ? 'tex' : 'md';
+        const file =
+          files.find((f) => f.name.toLowerCase() === preferred) ??
+          files.find((f) => f.kind === targetKind);
+        if (file) void openDoc(file.id);
+        else resetToScaffold(preferred, defaultScaffold);
+      } else if (files[0] && (files[0].kind === 'tex' || files[0].kind === 'md')) {
+        void openDoc(files[0].id);
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
 
     if (kind === 'latex') {
       if (routeFileId) {
@@ -521,7 +777,10 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         if (file) void openDoc(file.id);
         else resetToScaffold('main.tex', TEX_SCAFFOLD);
       } else {
-        resetToScaffold('main.tex', TEX_SCAFFOLD);
+        const lastTex = workspaceStorage.get<string | null>('latex:lastFileId', null);
+        const lastTexFile = lastTex ? files.find((f) => f.id === lastTex && f.kind === 'tex') : null;
+        if (lastTexFile) void openDoc(lastTexFile.id);
+        else resetToScaffold('main.tex', TEX_SCAFFOLD);
       }
     } else {
       if (routeFileId) {
@@ -544,40 +803,88 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     };
     // Intentionally keyed on treeLoaded + route identity only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [treeLoaded, kind, routeFolderId, routeFileId]);
+  }, [treeLoaded, kind, routeFolderId, routeFileId, routeShareToken]);
 
   // Persist "default link" targets + folder root context.
   useEffect(() => {
+    if (routeShareToken) return;
     if (currentFile && kind === 'markdown' && !routeFolderId) {
       workspaceStorage.set('markdown:lastFileId', currentFile.id);
+    }
+    if (currentFile && kind === 'latex' && !routeFolderId) {
+      workspaceStorage.set('latex:lastFileId', currentFile.id);
     }
     if (kind === 'latex' && routeFolderId) {
       workspaceStorage.set('latex:lastFolderId', routeFolderId);
     }
-  }, [currentFile, kind, routeFolderId]);
+  }, [currentFile, kind, routeFolderId, routeShareToken]);
 
   const folderById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
   const currentFolder: CloudFolderMeta | null = useMemo(() => {
+    if (sharedSession?.rootFolderId) {
+      return folderById.get(sharedSession.rootFolderId) ?? null;
+    }
     const id = routeFolderId ?? currentFile?.folderId;
     if (!id) return null;
     return folderById.get(id) ?? null;
-  }, [folderById, routeFolderId, currentFile?.folderId]);
+  }, [folderById, routeFolderId, currentFile?.folderId, sharedSession?.rootFolderId]);
+
+  const setSharePermission = useCallback(
+    (perm: 'view' | 'edit') => {
+      setSharePermissionState(perm);
+      if (perm === 'edit' && currentFolder) {
+        setShareTargetScope('folder');
+      }
+    },
+    [currentFolder],
+  );
+
+  const defaultRootKey = useMemo(() => defaultCloudRootKey(roots), [roots]);
+
+  useEffect(() => {
+    if (sharedSession || roots.length === 0) return;
+    if (routeRootKey) {
+      const target =
+        routeRootKey.toLowerCase() === 'root'
+          ? defaultRootKey
+          : roots.find((r) => r.key.toLowerCase() === routeRootKey.toLowerCase())?.key ??
+            defaultRootKey;
+      setActiveRootKey(target);
+      setExpandedRoots((prev) => new Set(prev).add(target));
+    } else if (!routeFolderId && !routeFileId) {
+      setActiveRootKey(defaultRootKey);
+    }
+  }, [routeRootKey, routeFolderId, routeFileId, roots, defaultRootKey, sharedSession]);
 
   const effectiveRootKey =
-    currentFolder?.rootKey ?? currentFile?.rootKey ?? activeRootKey ?? roots[0]?.key ?? 'home';
-  const currentPath = useMemo(
-    () => buildFolderPath(folderById, currentFolder?.id ?? null),
-    [folderById, currentFolder?.id],
-  );
-  const currentProjectLink = useMemo(
-    () => (currentFolder ? `${meta.projectRoute}/${currentFolder.id}` : '/'),
-    [currentFolder, meta.projectRoute],
-  );
+    currentFolder?.rootKey ?? currentFile?.rootKey ?? activeRootKey ?? defaultRootKey;
 
-  // Automatically sync the project link box and expand ancestor folders when selecting a folder.
   useEffect(() => {
-    setFolderLinkInput(currentProjectLink);
+    if (sharedSession) return;
+    setExpandedRoots((prev) => {
+      if (prev.has(defaultRootKey) && prev.has(effectiveRootKey)) return prev;
+      const next = new Set(prev);
+      next.add(defaultRootKey);
+      next.add(effectiveRootKey);
+      return next;
+    });
+  }, [defaultRootKey, effectiveRootKey, sharedSession]);
+
+  const currentPath = useMemo(
+    () => buildCloudFolderPath(folderById, currentFolder?.id ?? null, effectiveRootKey, roots),
+    [folderById, currentFolder?.id, effectiveRootKey, roots],
+  );
+  const currentProjectLink = useMemo(() => {
+    if (currentFolder) return `${meta.projectRoute}/${currentFolder.id}`;
+    return isDefaultCloudRoot(effectiveRootKey, roots)
+      ? meta.fileRoute
+      : `${meta.fileRoute}?root=${encodeURIComponent(effectiveRootKey)}`;
+  }, [currentFolder, effectiveRootKey, meta.fileRoute, meta.projectRoute, roots]);
+
+  // Automatically sync the path input box and expand ancestor folders when selecting a folder.
+  useEffect(() => {
+    setFolderLinkInput(currentPath);
     if (!currentFolder) return;
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -590,7 +897,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       }
       return next;
     });
-  }, [currentProjectLink, currentFolder, folderById]);
+  }, [currentPath, currentFolder, folderById]);
 
   useEffect(() => {
     if (!saveAsModal) return;
@@ -611,44 +918,77 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   const isDirty =
     fileName !== savedSnapshotRef.current.name || source !== savedSnapshotRef.current.source;
 
-  const childrenByParent = useMemo(() => {
-    const map = new Map<string | null, CloudFolderMeta[]>();
+  const childrenByRootParent = useMemo(() => {
+    const map = new Map<string, CloudFolderMeta[]>();
     for (const n of nodes) {
-      if (n.rootKey !== effectiveRootKey) continue;
-      const key = n.parentId ?? null;
+      const key = `${n.rootKey}:${n.parentId ?? ''}`;
       const list = map.get(key);
       if (list) list.push(n);
       else map.set(key, [n]);
     }
     return map;
-  }, [nodes, effectiveRootKey]);
+  }, [nodes]);
+
+  const filesByRootFolder = useMemo(() => {
+    const map = new Map<string, CloudFileMeta[]>();
+    for (const f of files) {
+      const key = `${f.rootKey}:${f.folderId ?? ''}`;
+      const list = map.get(key);
+      if (list) list.push(f);
+      else map.set(key, [f]);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => {
+        const ga = fileSortGroup(a, kindVisible);
+        const gb = fileSortGroup(b, kindVisible);
+        if (ga !== gb) return ga - gb;
+        return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      });
+    }
+    return map;
+  }, [files, kindVisible]);
 
   const filesInCurrent = useMemo(
-    () => files.filter((f) => (currentFolder ? f.folderId === currentFolder.id : f.folderId == null && f.rootKey === effectiveRootKey)),
-    [files, currentFolder, effectiveRootKey],
+    () => filesByRootFolder.get(`${effectiveRootKey}:${currentFolder?.id ?? ''}`) ?? [],
+    [filesByRootFolder, effectiveRootKey, currentFolder?.id],
   );
 
   const navigateToFolder = useCallback(
-    (folder: CloudFolderMeta | null) => {
-      if (kind === 'latex') {
-        navigate(folder ? `/latex/${folder.id}` : '/latex');
-      } else if (folder) {
-        navigate(`/markdown/p/${folder.id}`);
+    (folder: CloudFolderMeta | null, targetRootKey?: string) => {
+      if (sharedSession) return;
+      if (folder) {
+        setActiveRootKey(folder.rootKey);
+        if (kind === 'latex') navigate(`/latex/${folder.id}`);
+        else navigate(`/markdown/p/${folder.id}`);
+        return;
+      }
+      const rk = targetRootKey ?? defaultRootKey;
+      setActiveRootKey(rk);
+      if (isDefaultCloudRoot(rk, roots)) {
+        navigate(meta.fileRoute);
       } else {
-        navigate('/markdown');
+        navigate(`${meta.fileRoute}?root=${encodeURIComponent(rk)}`);
       }
     },
-    [kind, navigate],
+    [defaultRootKey, kind, meta.fileRoute, navigate, roots, sharedSession],
   );
 
   const handleFolderLink = useCallback(async () => {
     const raw = folderLinkInput.trim();
     if (!raw) {
-      navigateToFolder(null);
+      navigateToFolder(null, defaultRootKey);
+      setPathBarOpen(false);
       return;
     }
     setSaveError(null);
     try {
+      const shareMatch = raw.match(/\/s\/([A-Za-z0-9_-]+)/);
+      if (shareMatch?.[1]) {
+        const route = kind === 'latex' ? '/latex' : '/markdown';
+        navigate(`${route}?share=${encodeURIComponent(shareMatch[1])}`);
+        setPathBarOpen(false);
+        return;
+      }
       const latexMatch = raw.match(/\/latex\/([A-Za-z0-9_-]+)/);
       const mdProjectMatch = raw.match(/\/markdown\/p\/([A-Za-z0-9_-]+)/);
       const mdFileMatch = raw.match(/\/markdown\/(?!p\/)([A-Za-z0-9_-]+)/);
@@ -657,33 +997,26 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       if (folderId) {
         if (kind === 'latex') navigate(`/latex/${folderId}`);
         else navigate(`/markdown/p/${folderId}`);
-        setFolderLinkInput('');
+        setPathBarOpen(false);
         return;
       }
       if (mdFileMatch?.[1]) {
         navigate(`/markdown/${mdFileMatch[1]}`);
-        setFolderLinkInput('');
+        setPathBarOpen(false);
+        return;
+      }
+      const rootParamMatch = raw.match(/[?&]root=([^&#]+)/i);
+      if (rootParamMatch?.[1] && /\/(latex|markdown)\b/i.test(raw)) {
+        const parsedRoot = decodeURIComponent(rootParamMatch[1]);
+        navigateToFolder(null, parsedRoot === 'root' ? defaultRootKey : parsedRoot);
+        setPathBarOpen(false);
         return;
       }
 
-      const cleaned = raw.replace(/^\/+/, '');
-      const parts = cleaned.split('/').filter(Boolean);
-      if (parts.length === 0) {
-        navigateToFolder(null);
-        setFolderLinkInput('');
-        return;
-      }
-      let rootKey = effectiveRootKey;
-      let pathParts = parts;
-      const rootHit = roots.find((r) => r.key === parts[0] || r.label.toLowerCase() === parts[0].toLowerCase());
-      if (rootHit) {
-        rootKey = rootHit.key;
-        pathParts = parts.slice(1);
-      }
+      const { rootKey, pathParts } = parseCloudPathInput(raw, roots, effectiveRootKey);
       if (pathParts.length === 0) {
-        setActiveRootKey(rootKey);
-        navigateToFolder(null);
-        setFolderLinkInput('');
+        navigateToFolder(null, rootKey);
+        setPathBarOpen(false);
         return;
       }
 
@@ -706,11 +1039,21 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       }
       await loadTree();
       if (current) navigateToFolder(current);
-      setFolderLinkInput('');
+      setPathBarOpen(false);
     } catch (err) {
       setSaveError(errorMessage(err));
     }
-  }, [folderLinkInput, navigateToFolder, kind, navigate, effectiveRootKey, roots, nodes, loadTree]);
+  }, [
+    folderLinkInput,
+    navigateToFolder,
+    defaultRootKey,
+    kind,
+    navigate,
+    effectiveRootKey,
+    roots,
+    nodes,
+    loadTree,
+  ]);
 
   const suggestNewFileName = useCallback(() => {
     const ext = kind === 'latex' ? '.tex' : '.md';
@@ -724,6 +1067,14 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
 
   const navigateToSavedDoc = useCallback(
     (doc: CloudFileDoc, replace = false) => {
+      if (sharedSession) {
+        const route = kind === 'latex' ? '/latex' : '/markdown';
+        navigate(
+          `${route}?share=${encodeURIComponent(sharedSession.token)}&file=${encodeURIComponent(doc.id)}`,
+          { replace },
+        );
+        return;
+      }
       if (kind === 'markdown') {
         if (doc.folderId) {
           navigate(`/markdown/p/${doc.folderId}?file=${encodeURIComponent(doc.id)}`, { replace });
@@ -732,9 +1083,11 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         }
       } else if (doc.folderId) {
         navigate(`/latex/${doc.folderId}?file=${encodeURIComponent(doc.id)}`, { replace });
+      } else {
+        navigate(`/latex?file=${encodeURIComponent(doc.id)}`, { replace });
       }
     },
-    [kind, navigate],
+    [kind, navigate, sharedSession],
   );
 
   const runSaveWithName = useCallback(
@@ -743,6 +1096,21 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       setSaveError(null);
       setSavedAt(null);
       try {
+        if (sharedSession) {
+          if (sharedSession.permission !== 'edit' || !currentFile) {
+            throw new Error('Link chia sẻ này chỉ cho phép xem.');
+          }
+          await saveSharedContent(sharedSession.token, currentFile.id, source);
+          const updated: CloudFileDoc = {
+            ...currentFile,
+            content: source,
+            updatedAt: new Date().toISOString(),
+          };
+          setCurrentFile(updated);
+          savedSnapshotRef.current = { name: updated.name, source };
+          setSavedAt(new Date().toLocaleTimeString());
+          return updated;
+        }
         let saved: CloudFileDoc;
         if (currentFile) {
           saved = await saveCloudFile(currentFile.id, {
@@ -775,6 +1143,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       }
     },
     [
+      sharedSession,
       currentFile,
       fileName,
       source,
@@ -787,27 +1156,68 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   );
 
   const handleSave = useCallback(async () => {
-    if (!currentFile) {
-      setSaveAsModal({ mode: 'save', name: suggestNewFileName(), error: null });
+    if (!currentFile && !sharedSession) {
+      setSaveAsModal({
+        mode: 'save',
+        name: suggestNewFileName(),
+        targetRootKey: effectiveRootKey,
+        targetFolderId: currentFolder?.id ?? null,
+        error: null,
+      });
       return;
     }
     await runSaveWithName();
-  }, [currentFile, runSaveWithName, suggestNewFileName]);
+  }, [currentFile, currentFolder?.id, effectiveRootKey, runSaveWithName, sharedSession, suggestNewFileName]);
 
-  const setLatexEngine = useCallback((engine: LatexEngine) => {
-    setLatexEngineState(engine);
-    workspaceStorage.set('latex:engine', engine);
-    setCompilePdfUrl(null);
-    setCompileResult(null);
-  }, [setCompilePdfUrl]);
+  const setLatexEngine = useCallback(
+    (engine: LatexEngine) => {
+      setLatexEngineState(engine);
+      workspaceStorage.set('latex:engine', engine);
+      setCompileResult(null);
+      if (currentFile?.kind === 'tex') {
+        void loadCachedPreview(currentFile, engine);
+      } else {
+        setCompilePdfUrl(null);
+      }
+    },
+    [currentFile, loadCachedPreview, setCompilePdfUrl],
+  );
 
   const handleCompile = useCallback(async () => {
     if (kind !== 'latex') return;
     setCompiling(true);
     setSaveError(null);
     setCompileResult(null);
+    pdfLoadSeqRef.current += 1;
     setCompilePdfUrl(null);
     try {
+      if (sharedSession) {
+        if (sharedSession.permission !== 'edit' || !currentFile) {
+          throw new Error('Link chia sẻ này chỉ cho phép xem.');
+        }
+        await saveSharedContent(sharedSession.token, currentFile.id, source);
+        const now = new Date().toISOString();
+        const savedDoc: CloudFileDoc = { ...currentFile, content: source, updatedAt: now };
+        setCurrentFile(savedDoc);
+        savedSnapshotRef.current = { name: savedDoc.name, source };
+        const result = await compileSharedFile(sharedSession.token, currentFile.id, latexEngine);
+        setCompileResult(result);
+        if (result.ok) {
+          if (result.pdfFile) {
+            setNotice(`Đã biên dịch và lưu ${result.pdfFile.name} cùng thư mục với ${savedDoc.name}.`);
+          }
+          const objectUrl = await fetchSharePdfObjectUrl(
+            sharedSession.token,
+            savedDoc.id,
+            latexEngine,
+          );
+          setCompilePdfUrl(objectUrl);
+          setSavedAt(new Date().toLocaleTimeString());
+        }
+        await loadTree();
+        return;
+      }
+
       // Compile what is on screen: always persist the visible source first
       // (create when new, update when existing), so the backend compiles
       // exactly what the user sees — including unsaved edits.
@@ -829,6 +1239,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       setCurrentFile(target);
       setFileName(target.name);
       savedSnapshotRef.current = { name: target.name, source: target.content ?? source };
+      navigateToSavedDoc(target, true);
       const result = await compileCloudFile(target.id, latexEngine);
       setCompileResult(result);
       if (result.ok) {
@@ -865,6 +1276,9 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     kind,
     latexEngine,
     loadTree,
+    navigateToSavedDoc,
+    setCompilePdfUrl,
+    sharedSession,
     source,
   ]);
 
@@ -903,61 +1317,185 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     async (file: CloudFileMeta) => {
       setSaveError(null);
       setCompileResult(null);
+      pdfLoadSeqRef.current += 1;
       setCompilePdfUrl(null);
       try {
-        const doc = await getCloudFile(file.id);
+        let doc: CloudFileDoc;
+        if (sharedSession) {
+          const text = await fetchSharedTextContent(sharedSession.token, file.id);
+          doc = { ...file, content: text };
+        } else {
+          doc = await getCloudFile(file.id);
+        }
         setCurrentFile(doc);
         setFileName(doc.name);
         setSource(doc.content ?? '');
         savedSnapshotRef.current = { name: doc.name, source: doc.content ?? '' };
         navigateToSavedDoc(doc, false);
+        if (kind === 'latex' && doc.kind === 'tex') {
+          void loadCachedPreview(doc);
+        }
       } catch (err) {
         setSaveError(errorMessage(err));
       }
     },
-    [navigateToSavedDoc, setCompilePdfUrl],
+    [kind, loadCachedPreview, navigateToSavedDoc, setCompilePdfUrl, sharedSession],
   );
 
-  const handleCreateFile = useCallback(async () => {
-    setSaveError(null);
-    setSaveAsModal({ mode: 'new-file', name: suggestNewFileName(), error: null });
-  }, [suggestNewFileName]);
+  const openNewFileModal = useCallback(
+    (targetFolderId?: string | null, targetRootKey?: string) => {
+      if (sharedSession) return;
+      const folderId = targetFolderId !== undefined ? targetFolderId : currentFolder?.id ?? null;
+      const rootKey =
+        targetRootKey ??
+        (folderId ? folderById.get(folderId)?.rootKey : undefined) ??
+        effectiveRootKey;
+      const existing = filesByRootFolder.get(`${rootKey}:${folderId ?? ''}`) ?? [];
+      const ext = kind === 'latex' ? '.tex' : '.md';
+      const base = kind === 'latex' ? 'main' : folderId ? 'main' : 'note';
+      setSaveError(null);
+      setSaveAsModal({
+        mode: 'new-file',
+        name: nextAvailableName(
+          base,
+          ext,
+          existing.map((f) => f.name),
+        ),
+        targetRootKey: rootKey,
+        targetFolderId: folderId,
+        error: null,
+      });
+    },
+    [currentFolder?.id, effectiveRootKey, filesByRootFolder, folderById, kind, sharedSession],
+  );
+
+  const openNewFolderModal = useCallback(
+    (targetFolderId?: string | null, targetRootKey?: string) => {
+      if (sharedSession) return;
+      const folderId = targetFolderId !== undefined ? targetFolderId : currentFolder?.id ?? null;
+      const rootKey =
+        targetRootKey ??
+        (folderId ? folderById.get(folderId)?.rootKey : undefined) ??
+        effectiveRootKey;
+      const siblings = childrenByRootParent.get(`${rootKey}:${folderId ?? ''}`) ?? [];
+      setSaveError(null);
+      setSaveAsModal({
+        mode: 'new-folder',
+        name: nextAvailableName(
+          'folder',
+          '',
+          siblings.map((f) => f.name),
+        ),
+        targetRootKey: rootKey,
+        targetFolderId: folderId,
+        error: null,
+      });
+    },
+    [childrenByRootParent, currentFolder?.id, effectiveRootKey, folderById, sharedSession],
+  );
 
   const handleConfirmSaveAs = useCallback(async () => {
     if (!saveAsModal) return;
     const raw = saveAsModal.name.trim();
     if (!raw) {
-      setSaveAsModal((prev) => (prev ? { ...prev, error: 'Hãy nhập tên file.' } : null));
-      return;
-    }
-    const ext = meta.ext;
-    const finalName = raw.toLowerCase().endsWith(ext) ? raw : `${raw}${ext}`;
-    const clash = filesInCurrent.some((f) => f.name.toLowerCase() === finalName.toLowerCase());
-    if (clash) {
       setSaveAsModal((prev) =>
         prev
-          ? { ...prev, error: `Đã có file "${finalName}" trong thư mục ${currentPath}.` }
+          ? {
+              ...prev,
+              error: prev.mode === 'new-folder' ? 'Hãy nhập tên thư mục.' : 'Hãy nhập tên file.',
+            }
           : null,
       );
       return;
     }
+
     const mode = saveAsModal.mode;
+    const targetFolderId = saveAsModal.targetFolderId;
+    const targetRootKey = saveAsModal.targetRootKey;
+
+    if (mode === 'new-folder') {
+      const siblings = childrenByRootParent.get(`${targetRootKey}:${targetFolderId ?? ''}`) ?? [];
+      const clash = siblings.some((f) => f.name.toLowerCase() === raw.toLowerCase());
+      if (clash) {
+        setSaveAsModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: `Đã có thư mục "${raw}" trong ${buildCloudFolderPath(folderById, targetFolderId, targetRootKey, roots)}.`,
+              }
+            : null,
+        );
+        return;
+      }
+      setSaveAsModal(null);
+      setBusy(true);
+      setSaveError(null);
+      try {
+        await createCloudFolder({
+          rootKey: targetRootKey,
+          parentId: targetFolderId,
+          name: raw,
+          template: null,
+        });
+        if (targetFolderId) {
+          setExpanded((prev) => {
+            const next = new Set(prev);
+            next.add(targetFolderId);
+            return next;
+          });
+        } else {
+          setExpandedRoots((prev) => new Set(prev).add(targetRootKey));
+        }
+        await loadTree();
+      } catch (err) {
+        setSaveError(errorMessage(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    const ext = meta.ext;
+    const finalName = raw.toLowerCase().endsWith(ext) ? raw : `${raw}${ext}`;
+    const destFiles = filesByRootFolder.get(`${targetRootKey}:${targetFolderId ?? ''}`) ?? [];
+    const clash = destFiles.some((f) => f.name.toLowerCase() === finalName.toLowerCase());
+    if (clash) {
+      setSaveAsModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              error: `Đã có file "${finalName}" trong ${buildCloudFolderPath(folderById, targetFolderId, targetRootKey, roots)}.`,
+            }
+          : null,
+      );
+      return;
+    }
     setSaveAsModal(null);
     if (mode === 'new-file') {
       setBusy(true);
       setSaveError(null);
       try {
         const doc = await createCloudFile({
-          rootKey: effectiveRootKey,
-          folderId: currentFolder?.id ?? null,
+          rootKey: targetRootKey,
+          folderId: targetFolderId,
           name: finalName,
           source: kind,
           content: meta.scaffold,
         });
+        if (targetFolderId) {
+          setExpanded((prev) => {
+            const next = new Set(prev);
+            next.add(targetFolderId);
+            return next;
+          });
+        } else {
+          setExpandedRoots((prev) => new Set(prev).add(targetRootKey));
+        }
         setCurrentFile(doc);
         setFileName(doc.name);
         setSource(doc.content ?? meta.scaffold);
         savedSnapshotRef.current = { name: doc.name, source: doc.content ?? meta.scaffold };
+        pdfLoadSeqRef.current += 1;
         setCompilePdfUrl(null);
         setCompileResult(null);
         navigateToSavedDoc(doc, false);
@@ -972,12 +1510,12 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     await runSaveWithName(finalName);
   }, [
     saveAsModal,
+    childrenByRootParent,
+    folderById,
+    roots,
     meta.ext,
     meta.scaffold,
-    filesInCurrent,
-    currentPath,
-    effectiveRootKey,
-    currentFolder,
+    filesByRootFolder,
     kind,
     loadTree,
     navigateToSavedDoc,
@@ -985,12 +1523,28 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
     setCompilePdfUrl,
   ]);
 
+  const loadTrash = useCallback(async () => {
+    const data = await getCloudTrash();
+    setTrashData(data);
+    setTrashCount(data.folders.length + data.files.length);
+  }, []);
+
+  useEffect(() => {
+    if (!trashOpen || sharedSession) return;
+    void loadTrash().catch((err) => setSaveError(errorMessage(err)));
+  }, [trashOpen, sharedSession, loadTrash]);
+
   const handleDeleteFolder = useCallback(
-    async (folder: CloudFolderMeta) => {
-      if (!window.confirm(`Xóa thư mục "${folder.name}" và toàn bộ bên trong?`)) return;
+    async (folder: CloudFolderMeta, permanent = false) => {
+      if (
+        permanent &&
+        !window.confirm(`Xóa VĨNH VIỄN thư mục "${folder.name}" và toàn bộ bên trong? Không thể khôi phục.`)
+      ) {
+        return;
+      }
       setSaveError(null);
       try {
-        await deleteCloudFolder(folder.id);
+        await deleteCloudFolder(folder.id, { permanent });
         if (currentFile && folderDescendants(nodes, folder.id).has(currentFile.folderId ?? '')) {
           const name = kind === 'latex' ? 'main.tex' : 'note.md';
           setCurrentFile(null);
@@ -1002,20 +1556,30 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
           setCompileResult(null);
         }
         await loadTree();
+        setNotice(
+          permanent
+            ? `Đã xóa vĩnh viễn "${folder.name}".`
+            : `Đã chuyển "${folder.name}" vào thùng rác.`,
+        );
         if (routeFolderId === folder.id) navigate(kind === 'latex' ? '/latex' : '/markdown');
       } catch (err) {
         setSaveError(errorMessage(err));
       }
     },
-    [currentFile, kind, meta.scaffold, navigate, nodes, routeFolderId, loadTree],
+    [currentFile, kind, meta.scaffold, navigate, nodes, routeFolderId, loadTree, setCompilePdfUrl],
   );
 
   const handleDeleteFile = useCallback(
-    async (file: CloudFileMeta) => {
-      if (!window.confirm(`Xóa file "${file.name}"?`)) return;
+    async (file: CloudFileMeta, permanent = false) => {
+      if (
+        permanent &&
+        !window.confirm(`Xóa VĨNH VIỄN file "${file.name}"? Không thể khôi phục.`)
+      ) {
+        return;
+      }
       setSaveError(null);
       try {
-        await deleteCloudFile(file.id);
+        await deleteCloudFile(file.id, { permanent });
         if (currentFile?.id === file.id) {
           const name = kind === 'latex' ? 'main.tex' : 'note.md';
           setCurrentFile(null);
@@ -1027,21 +1591,90 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
           setCompileResult(null);
         }
         await loadTree();
+        setNotice(
+          permanent
+            ? `Đã xóa vĩnh viễn "${file.name}".`
+            : `Đã chuyển "${file.name}" vào thùng rác.`,
+        );
       } catch (err) {
         setSaveError(errorMessage(err));
       }
     },
-    [currentFile, kind, meta.scaffold, loadTree],
+    [currentFile, kind, meta.scaffold, loadTree, setCompilePdfUrl],
   );
+
+  const handleRestoreTrash = useCallback(
+    async (type: 'file' | 'folder', id: string, name: string) => {
+      setTrashBusy(true);
+      setSaveError(null);
+      try {
+        const res = await restoreCloudTrashItem(type, id);
+        await Promise.all([loadTree(), loadTrash()]);
+        setNotice(
+          res.restoredToRoot
+            ? `Đã khôi phục "${name}" về /root.`
+            : `Đã khôi phục "${name}".`,
+        );
+      } catch (err) {
+        setSaveError(errorMessage(err));
+      } finally {
+        setTrashBusy(false);
+      }
+    },
+    [loadTrash, loadTree],
+  );
+
+  const handlePurgeTrashItem = useCallback(
+    async (type: 'file' | 'folder', id: string, name: string) => {
+      if (!window.confirm(`Xóa VĨNH VIỄN "${name}"? Không thể khôi phục.`)) return;
+      setTrashBusy(true);
+      setSaveError(null);
+      try {
+        if (type === 'folder') await deleteCloudFolder(id, { permanent: true });
+        else await deleteCloudFile(id, { permanent: true });
+        await Promise.all([loadTree(), loadTrash()]);
+        setNotice(`Đã xóa vĩnh viễn "${name}".`);
+      } catch (err) {
+        setSaveError(errorMessage(err));
+      } finally {
+        setTrashBusy(false);
+      }
+    },
+    [loadTrash, loadTree],
+  );
+
+  const handleEmptyTrash = useCallback(async () => {
+    if (!window.confirm('Dọn sạch toàn bộ thùng rác? Tất cả sẽ bị xóa vĩnh viễn.')) return;
+    setTrashBusy(true);
+    setSaveError(null);
+    try {
+      const res = await emptyCloudTrash();
+      await Promise.all([loadTree(), loadTrash()]);
+      setNotice(`Đã dọn sạch thùng rác (${res.deletedFolders} thư mục, ${res.deletedFiles} file).`);
+    } catch (err) {
+      setSaveError(errorMessage(err));
+    } finally {
+      setTrashBusy(false);
+    }
+  }, [loadTrash, loadTree]);
 
   const openFileMenu = useCallback((event: ReactMouseEvent, file: CloudFileMeta) => {
     event.preventDefault();
     event.stopPropagation();
-    setFileMenu({ file, x: event.clientX, y: event.clientY });
+    setResourceMenu({ kind: 'file', file, x: event.clientX, y: event.clientY });
   }, []);
 
+  const openFolderMenu = useCallback(
+    (event: ReactMouseEvent, folder: CloudFolderMeta | null, rootKey: string) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setResourceMenu({ kind: 'folder', folder, rootKey, x: event.clientX, y: event.clientY });
+    },
+    [],
+  );
+
   const startRename = useCallback((file: CloudFileMeta) => {
-    setFileMenu(null);
+    setResourceMenu(null);
     setSaveError(null);
     setRenamingId(file.id);
     setRenameValue(file.name);
@@ -1060,7 +1693,8 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         cancelRename();
         return;
       }
-      const clash = filesInCurrent.some(
+      const siblings = filesByRootFolder.get(`${file.rootKey}:${file.folderId ?? ''}`) ?? [];
+      const clash = siblings.some(
         (f) => f.id !== file.id && f.name.toLowerCase() === next.toLowerCase(),
       );
       if (clash) {
@@ -1081,18 +1715,19 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         setSaveError(errorMessage(err));
       }
     },
-    [cancelRename, currentFile, filesInCurrent, loadTree, renameValue],
+    [cancelRename, currentFile, filesByRootFolder, loadTree, renameValue],
   );
 
   const handleDuplicateFile = useCallback(
     async (file: CloudFileMeta) => {
-      setFileMenu(null);
+      setResourceMenu(null);
       if (file.kind !== 'tex' && file.kind !== 'md') return;
       setSaveError(null);
       try {
         const doc = await getCloudFile(file.id);
         const { base, ext } = splitFileName(file.name);
-        const name = nextAvailableName(`${base} copy`, ext, filesInCurrent.map((f) => f.name));
+        const siblings = filesByRootFolder.get(`${file.rootKey}:${file.folderId ?? ''}`) ?? [];
+        const name = nextAvailableName(`${base} copy`, ext, siblings.map((f) => f.name));
         await createCloudFile({
           rootKey: file.rootKey,
           folderId: file.folderId,
@@ -1106,19 +1741,19 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         setSaveError(errorMessage(err));
       }
     },
-    [filesInCurrent, loadTree],
+    [filesByRootFolder, loadTree],
   );
 
   useEffect(() => {
-    if (!fileMenu) return;
+    if (!resourceMenu) return;
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest('.ws-file-menu')) return;
-      setFileMenu(null);
+      setResourceMenu(null);
     };
-    const onViewportChange = () => setFileMenu(null);
+    const onViewportChange = () => setResourceMenu(null);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setFileMenu(null);
+      if (event.key === 'Escape') setResourceMenu(null);
     };
     document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('scroll', onViewportChange, { passive: true, capture: true });
@@ -1130,19 +1765,30 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('keydown', onKey);
     };
-  }, [fileMenu]);
+  }, [resourceMenu]);
 
   const handleUpload = useCallback(
-    async (list: FileList | null) => {
-      if (!list || list.length === 0) return;
+    async (list: FileList | null, target?: { rootKey: string; folderId: string | null } | null) => {
+      if (!list || list.length === 0 || sharedSession) return;
+      const rootKey = target?.rootKey ?? effectiveRootKey;
+      const folderId = target !== undefined && target !== null ? target.folderId : currentFolder?.id ?? null;
       setSaveError(null);
       setBusy(true);
       try {
         for (const file of Array.from(list)) {
           await uploadCloudFile(file, {
-            rootKey: effectiveRootKey,
-            folderId: currentFolder?.id ?? null,
+            rootKey,
+            folderId,
           });
+        }
+        if (folderId) {
+          setExpanded((prev) => {
+            const next = new Set(prev);
+            next.add(folderId);
+            return next;
+          });
+        } else {
+          setExpandedRoots((prev) => new Set(prev).add(rootKey));
         }
         setNotice(`Đã tải lên ${list.length} file.`);
         await loadTree();
@@ -1152,7 +1798,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
         setBusy(false);
       }
     },
-    [currentFolder, effectiveRootKey, loadTree],
+    [currentFolder, effectiveRootKey, loadTree, sharedSession],
   );
 
   const liveCurrentFileShare = useMemo(() => {
@@ -1170,7 +1816,7 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
   }, [liveCurrentFileShare, currentFolder, shareTargetScope]);
 
   useEffect(() => {
-    if (currentShare) setSharePermission(currentShare.permission);
+    if (currentShare) setSharePermissionState(currentShare.permission);
   }, [currentShare?.permission]);
 
   const handleCreateShare = useCallback(async () => {
@@ -1291,6 +1937,8 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       handleRevokeShare,
       exportingPdf,
       handleExportPdf,
+      isSharedMode: Boolean(sharedSession),
+      sharedPermission: sharedSession?.permission ?? null,
     }),
     [
       kind,
@@ -1315,59 +1963,197 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
       shareOpen,
       shareTargetScope,
       sharePermission,
+      setSharePermission,
       currentShare,
       handleCreateShare,
       handleRevokeShare,
       exportingPdf,
       handleExportPdf,
+      sharedSession,
     ],
   );
 
-  const renderTreeBranch = (parentId: string | null, depth: number): ReactNode => {
-    const children = childrenByParent.get(parentId) ?? [];
-    if (children.length === 0) return null;
+  const toggleFolderExpanded = useCallback((folderId: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  }, []);
+
+  const copyAssetHint = useCallback(
+    (file: CloudFileMeta) => {
+      const textToCopy =
+        kind === 'latex'
+          ? file.kind === 'image'
+            ? `\\includegraphics[width=0.8\\linewidth]{${file.name}}`
+            : file.kind === 'tex'
+              ? `\\input{${file.name}}`
+              : file.name
+          : `${window.location.origin}${cloudRawUrl(file.id, sharedSession?.token)}`;
+      const okMsg =
+        kind === 'latex'
+          ? `Đã copy lệnh nhúng cho ${file.name}.`
+          : `Đã copy URL của ${file.name}.`;
+      void navigator.clipboard
+        ?.writeText(textToCopy)
+        .then(() => setNotice(okMsg))
+        .catch(() => undefined);
+    },
+    [kind, sharedSession?.token],
+  );
+
+  const toggleRootExpanded = useCallback((rootKey: string) => {
+    setExpandedRoots((prev) => {
+      const next = new Set(prev);
+      if (next.has(rootKey)) next.delete(rootKey);
+      else next.add(rootKey);
+      return next;
+    });
+  }, []);
+
+  const renderResourceBranch = (rootKey: string, parentId: string | null, depth: number): ReactNode => {
+    const key = `${rootKey}:${parentId ?? ''}`;
+    const childFolders = childrenByRootParent.get(key) ?? [];
+    const childFiles = filesByRootFolder.get(key) ?? [];
+    if (childFolders.length === 0 && childFiles.length === 0) return null;
+    const indentPx = depth * 14;
     return (
-      <ul className="ws-tree-branch" style={{ paddingLeft: depth === 0 ? 0 : 14 }}>
-        {children.map((folder) => (
-          <li key={folder.id}>
-            <div className={`ws-tree-node ${currentFolder?.id === folder.id ? 'is-current' : ''}`}>
-              <button
-                type="button"
-                className="ws-tree-caret"
-                aria-label={expanded.has(folder.id) ? 'Collapse' : 'Expand'}
-                onClick={() =>
-                  setExpanded((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(folder.id)) next.delete(folder.id);
-                    else next.add(folder.id);
-                    return next;
-                  })
-                }
+      <ul className="ws-tree-branch">
+        {childFolders.map((folder) => {
+          const isOpen = expanded.has(folder.id);
+          const isProj = currentFolder?.id === folder.id;
+          return (
+            <li key={folder.id}>
+              <div
+                className={`ws-tree-node ${isProj ? 'is-project' : ''}`}
+                style={{ paddingLeft: `${6 + indentPx}px` }}
+                onContextMenu={(event) => openFolderMenu(event, folder, folder.rootKey)}
               >
-                {expanded.has(folder.id) ? '▾' : '▸'}
-              </button>
-              <button
-                type="button"
-                className="ws-tree-name"
-                onClick={() => navigateToFolder(folder)}
+                <button
+                  type="button"
+                  className="ws-tree-caret"
+                  aria-label={isOpen ? 'Thu gọn' : 'Mở rộng'}
+                  onClick={() => toggleFolderExpanded(folder.id)}
+                >
+                  {isOpen ? '▾' : '▸'}
+                </button>
+                <button
+                  type="button"
+                  className="ws-tree-name"
+                  onClick={() => toggleFolderExpanded(folder.id)}
+                  onDoubleClick={() => {
+                    if (!sharedSession) {
+                      navigateToFolder(folder);
+                      setExpanded((prev) => new Set(prev).add(folder.id));
+                    }
+                  }}
+                  title={
+                    sharedSession
+                      ? folder.name
+                      : `${buildCloudFolderPath(folderById, folder.id, folder.rootKey, roots)} · Nhấp đúp hoặc chuột phải để chọn làm Project`
+                  }
+                >
+                  <span aria-hidden="true">
+                    {isProj ? '📌' : isOpen ? '📂' : folder.template === 'md-project' ? '🧩' : '📁'}
+                  </span>
+                  <span className="ws-tree-label">{folder.name}</span>
+                </button>
+                {isProj && <span className="ws-project-badge">Project</span>}
+                {!sharedSession && (
+                  <button
+                    type="button"
+                    className="ws-tree-more"
+                    title="Tuỳ chọn thư mục"
+                    aria-label={`Tuỳ chọn cho ${folder.name}`}
+                    onClick={(event) => openFolderMenu(event, folder, folder.rootKey)}
+                  >
+                    ⋯
+                  </button>
+                )}
+              </div>
+              {isOpen && renderResourceBranch(folder.rootKey, folder.id, depth + 1)}
+            </li>
+          );
+        })}
+        {childFiles.map((file) => {
+          const isCurrent = currentFile?.id === file.id;
+          const isEditable = kindVisible(file);
+          return (
+            <li key={file.id}>
+              <div
+                className={`ws-tree-node ws-tree-file-node ${isCurrent ? 'is-current' : ''}`}
+                style={{ paddingLeft: `${24 + indentPx}px` }}
+                onContextMenu={(event) => openFileMenu(event, file)}
               >
-                {folder.template === 'md-project' ? '🧩' : '📁'} {folder.name}
-              </button>
-              <button
-                type="button"
-                className="ws-tree-del"
-                title="Delete folder"
-                onClick={() => void handleDeleteFolder(folder)}
-              >
-                ✕
-              </button>
-            </div>
-            {expanded.has(folder.id) && renderTreeBranch(folder.id, depth + 1)}
-          </li>
-        ))}
+                {renamingId === file.id ? (
+                  <input
+                    className="ws-file-rename"
+                    value={renameValue}
+                    autoFocus
+                    aria-label={`Đổi tên ${file.name}`}
+                    onChange={(e) => setRenameValue(e.target.value)}
+                    onBlur={() => {
+                      if (renameCancelRef.current) {
+                        cancelRename();
+                        return;
+                      }
+                      void commitRename(file);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        renameCancelRef.current = true;
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                ) : isEditable ? (
+                  <button
+                    type="button"
+                    className="ws-tree-name"
+                    onClick={() => void openFile(file)}
+                    title={file.name}
+                  >
+                    <span aria-hidden="true">{fileIcon(file)}</span>
+                    <span className="ws-tree-label">{file.name}</span>
+                  </button>
+                ) : (
+                  <a
+                    className="ws-tree-name"
+                    href={cloudRawUrl(file.id, sharedSession?.token)}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={file.name}
+                  >
+                    <span aria-hidden="true">{fileIcon(file)}</span>
+                    <span className="ws-tree-label">{file.name}</span>
+                  </a>
+                )}
+                {renamingId !== file.id && (
+                  <button
+                    type="button"
+                    className="ws-tree-more"
+                    title="Tuỳ chọn file"
+                    aria-label={`Tuỳ chọn cho ${file.name}`}
+                    onClick={(event) => openFileMenu(event, file)}
+                  >
+                    ⋯
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
       </ul>
     );
   };
+
+  const quotaPct = quotaGb > 0 ? Math.min(100, (usedGb / quotaGb) * 100) : 0;
 
   return (
     <WorkspaceContext.Provider value={ctxValue}>
@@ -1386,48 +2172,87 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
           </div>
         )}
 
-        <div className="ws-body">
+        <div
+          ref={bodyRef}
+          className={`ws-body ${resizingSidebar ? 'is-resizing-sidebar' : ''}`}
+          style={{ '--ws-sidebar-width': `${sidebarWidth}px` } as CSSProperties}
+        >
           {sidebarOpen && (
-            <aside className="ws-sidebar" aria-label="Sidebar">
-              <div className="ws-sidebar-heading">Tệp &amp; thư mục</div>
-              <>
-                <div className="ws-doc-status">
-                  <span
-                    className="ws-doc-status-name"
-                    title={currentFile?.name || fileName || 'Chưa mở tài liệu'}
-                  >
-                    {currentFile?.name || fileName || 'Chưa mở tài liệu'}
-                  </span>
-                  <span className={`ws-dirty ${isDirty ? 'is-dirty' : ''}`} aria-live="polite">
-                    {isDirty ? '● Chưa lưu' : savedAt ? `✓ Đã lưu ${savedAt}` : '✓ Sẵn sàng'}
-                  </span>
-                </div>
-
-                <div className="ws-folder-link">
-                  <div className="ws-folder-link-top">
-                    <label className="ws-sidebar-label" htmlFor="ws-folder-link-input">Link project / thư mục</label>
-                    <span className="ws-folder-path-pill" title={currentPath}>{currentPath}</span>
-                  </div>
-                  <div className="ws-folder-link-row">
-                    <input
-                      id="ws-folder-link-input"
-                      className="ws-new-folder-input"
-                      type="text"
-                      value={folderLinkInput}
-                      onChange={(e) => setFolderLinkInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleFolderLink();
-                        }
-                      }}
-                      placeholder={currentPath === '/' ? '/project/con (hoặc dán link)' : currentPath}
-                      aria-label="Folder link or path"
-                    />
+            <aside className="ws-sidebar" aria-label="Tài nguyên">
+              <div className="ws-sidebar-head">
+                <span className="ws-sidebar-heading">
+                  {sharedSession ? 'Project được chia sẻ' : 'Tài nguyên'}
+                </span>
+                {!sharedSession && (
+                  <div className="ws-sidebar-tools">
                     <button
                       type="button"
-                      className="btn"
+                      className="ws-icon-btn"
+                      title={`Tạo file mới (${kind === 'latex' ? 'main.tex' : 'note.md'})`}
+                      aria-label="Tạo file mới"
+                      onClick={() => openNewFileModal(currentFolder?.id ?? null, effectiveRootKey)}
+                    >
+                      📄+
+                    </button>
+                    <button
+                      type="button"
+                      className="ws-icon-btn"
+                      title="Tạo thư mục mới"
+                      aria-label="Tạo thư mục mới"
+                      onClick={() => openNewFolderModal(currentFolder?.id ?? null, effectiveRootKey)}
+                    >
+                      📁+
+                    </button>
+                    <button
+                      type="button"
+                      className="ws-icon-btn"
+                      title="Tải tài nguyên lên"
+                      aria-label="Tải tài nguyên lên"
+                      onClick={() => {
+                        uploadTargetRef.current = {
+                          rootKey: effectiveRootKey,
+                          folderId: currentFolder?.id ?? null,
+                        };
+                        uploadInputRef.current?.click();
+                      }}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className={`ws-icon-btn ${pathBarOpen ? 'is-active' : ''}`}
+                      title="Mở nhanh theo link hoặc đường dẫn"
+                      aria-label="Mở nhanh theo link hoặc đường dẫn"
+                      aria-expanded={pathBarOpen}
+                      onClick={() => setPathBarOpen((v) => !v)}
+                    >
+                      🔗
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="ws-project-bar">
+                <span className="ws-project-bar-icon" aria-hidden="true">
+                  📌
+                </span>
+                <span
+                  className="ws-project-bar-path"
+                  title={sharedSession ? sharedSession.title : currentPath}
+                >
+                  {sharedSession ? sharedSession.title : currentPath}
+                </span>
+                {sharedSession ? (
+                  <span className={`ws-project-badge ${sharedSession.permission === 'edit' ? 'is-edit' : ''}`}>
+                    {sharedSession.permission === 'edit' ? 'Edit' : 'View'}
+                  </span>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="ws-mini-btn"
                       title="Copy link project"
+                      aria-label="Copy link project"
                       onClick={() =>
                         void navigator.clipboard
                           ?.writeText(`${window.location.origin}${currentProjectLink}`)
@@ -1437,250 +2262,417 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                     >
                       ⧉
                     </button>
-                    <button type="button" className="btn" onClick={() => void handleFolderLink()}>
-                      Mở
-                    </button>
-                  </div>
-                  <p className="ws-folder-link-hint">
-                    Chọn thư mục bên dưới để tự gán link project, hoặc nhập đường dẫn mới (chưa có sẽ tự tạo).
-                  </p>
-                </div>
-                <button type="button" className="btn" onClick={() => uploadInputRef.current?.click()}>
-                  ↑ Tải tài nguyên lên
-                </button>
-                <input
-                  ref={uploadInputRef}
-                  type="file"
-                  multiple
-                  hidden
-                  onChange={(e) => {
-                    void handleUpload(e.target.files);
-                    e.target.value = '';
-                  }}
-                />
-
-                <div className="ws-tree" aria-label="Folders">
-                  <div className={`ws-tree-node ws-tree-root ${!currentFolder ? 'is-current' : ''}`}>
-                    <span className="ws-tree-caret" aria-hidden="true">
-                      ▾
-                    </span>
-                    <button type="button" className="ws-tree-name" onClick={() => navigateToFolder(null)}>
-                      🗄 <strong>/ (root)</strong>
-                    </button>
-                  </div>
-                  {renderTreeBranch(null, 0)}
-                </div>
-
-                <div className="ws-files-head">
-                  <span>Tài nguyên trong thư mục này</span>
-                  <button
-                    type="button"
-                    className="ws-files-add"
-                    title={`Tạo file mới (${kind === 'latex' ? 'main.tex' : 'note.md'})`}
-                    aria-label="Tạo file mới"
-                    onClick={() => void handleCreateFile()}
-                  >
-                    ＋
-                  </button>
-                </div>
-                <ul className="ws-files">
-                  {filesInCurrent.filter(kindVisible).map((file) => (
-                    <li
-                      key={file.id}
-                      className={`ws-file-row ${currentFile?.id === file.id ? 'is-current' : ''}`}
-                      onContextMenu={(event) => openFileMenu(event, file)}
-                    >
-                      {renamingId === file.id ? (
-                        <input
-                          className="ws-file-rename"
-                          value={renameValue}
-                          autoFocus
-                          aria-label={`Đổi tên ${file.name}`}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onBlur={() => {
-                            if (renameCancelRef.current) {
-                              cancelRename();
-                              return;
-                            }
-                            void commitRename(file);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              e.currentTarget.blur();
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              renameCancelRef.current = true;
-                              e.currentTarget.blur();
-                            }
-                          }}
-                        />
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="ws-file-open"
-                            onClick={() => void openFile(file)}
-                          >
-                            {file.kind === 'image' ? '🖼️' : file.kind === 'tex' ? '📄' : '📝'} {file.name}
-                          </button>
-                          <button
-                            type="button"
-                            className="ws-file-del"
-                            title="Delete file"
-                            onClick={() => void handleDeleteFile(file)}
-                          >
-                            ✕
-                          </button>
-                        </>
-                      )}
-                    </li>
-                  ))}
-                  {filesInCurrent.filter((f) => !kindVisible(f)).map((file) => (
-                    <li
-                      key={file.id}
-                      className="ws-file-row"
-                      onContextMenu={(event) => openFileMenu(event, file)}
-                    >
-                      {renamingId === file.id ? (
-                        <input
-                          className="ws-file-rename"
-                          value={renameValue}
-                          autoFocus
-                          aria-label={`Đổi tên ${file.name}`}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onBlur={() => {
-                            if (renameCancelRef.current) {
-                              cancelRename();
-                              return;
-                            }
-                            void commitRename(file);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              e.currentTarget.blur();
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              renameCancelRef.current = true;
-                              e.currentTarget.blur();
-                            }
-                          }}
-                        />
-                      ) : (
-                        <a className="ws-file-open" href={cloudRawUrl(file.id)} target="_blank" rel="noreferrer">
-                          {file.kind === 'image' ? '🖼️' : '📦'} {file.name}
-                        </a>
-                      )}
+                    {(currentFolder !== null || !isDefaultCloudRoot(effectiveRootKey, roots)) && (
                       <button
                         type="button"
-                        className="ws-file-copy"
-                        title={
-                          kind === 'latex'
-                            ? file.kind === 'image'
-                              ? 'Copy \\includegraphics{...}'
-                              : file.kind === 'tex'
-                                ? 'Copy \\input{...}'
-                                : 'Copy tên file'
-                            : 'Copy URL (dùng ![](url) trong Markdown)'
-                        }
-                        onClick={() => {
-                          const textToCopy =
-                            kind === 'latex'
-                              ? file.kind === 'image'
-                                ? `\\includegraphics[width=0.8\\linewidth]{${file.name}}`
-                                : file.kind === 'tex'
-                                  ? `\\input{${file.name}}`
-                                  : file.name
-                              : `${window.location.origin}${cloudRawUrl(file.id)}`;
-                          const okMsg =
-                            kind === 'latex'
-                              ? `Đã copy lệnh nhúng cho ${file.name}.`
-                              : `Đã copy URL của ${file.name}.`;
-                          void navigator.clipboard
-                            ?.writeText(textToCopy)
-                            .then(() => setNotice(okMsg))
-                            .catch(() => undefined);
-                        }}
-                      >
-                        ⧉
-                      </button>
-                      <button
-                        type="button"
-                        className="ws-file-del"
-                        title="Delete file"
-                        onClick={() => void handleDeleteFile(file)}
+                        className="ws-mini-btn"
+                        title="Về gốc /root"
+                        aria-label="Về gốc /root"
+                        onClick={() => navigateToFolder(null, defaultRootKey)}
                       >
                         ✕
                       </button>
-                    </li>
-                  ))}
-                  {filesInCurrent.length === 0 && <li className="ws-files-empty">Chưa có file nào ở đây.</li>}
-                </ul>
+                    )}
+                  </>
+                )}
+              </div>
 
-                {fileMenu && (
-                  <div
-                    className="ws-file-menu"
-                    role="menu"
-                    aria-label={`Tuỳ chọn cho ${fileMenu.file.name}`}
-                    style={{
-                      left: Math.min(fileMenu.x, Math.max(8, window.innerWidth - 208)),
-                      top: Math.min(fileMenu.y, Math.max(8, window.innerHeight - 190)),
+              {!sharedSession && pathBarOpen && (
+                <div className="ws-path-popover">
+                  <input
+                    id="ws-folder-link-input"
+                    className="ws-new-folder-input"
+                    type="text"
+                    value={folderLinkInput}
+                    onChange={(e) => setFolderLinkInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleFolderLink();
+                      } else if (e.key === 'Escape') {
+                        setPathBarOpen(false);
+                      }
                     }}
+                    placeholder="/root/project hoặc /name/project (hoặc dán link)"
+                    aria-label="Folder link or path"
+                  />
+                  <button
+                    type="button"
+                    className="btn ws-action-btn"
+                    onClick={() => void handleFolderLink()}
                   >
-                    <div className="ws-file-menu-title" title={fileMenu.file.name}>
-                      {fileMenu.file.name}
-                    </div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => startRename(fileMenu.file)}
-                    >
-                      ✎ Đổi tên
-                    </button>
-                    {(fileMenu.file.kind === 'tex' || fileMenu.file.kind === 'md') && (
+                    Mở
+                  </button>
+                </div>
+              )}
+
+              <input
+                ref={uploadInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const target = uploadTargetRef.current;
+                  uploadTargetRef.current = null;
+                  void handleUpload(e.target.files, target);
+                  e.target.value = '';
+                }}
+              />
+
+              <div className="ws-tree" aria-label="Cây tài nguyên">
+                {!sharedSession ? (
+                  (roots.length > 0 ? roots : [{ key: effectiveRootKey, label: 'Mặc định' }]).map((root) => {
+                    const mount = cloudRootMountPath(root.key, roots);
+                    const isDefault = isDefaultCloudRoot(root.key, roots);
+                    const isOpen = expandedRoots.has(root.key);
+                    const isProj = !currentFolder && effectiveRootKey === root.key;
+                    const emptyKey = `${root.key}:`;
+                    const isEmpty =
+                      (childrenByRootParent.get(emptyKey)?.length ?? 0) === 0 &&
+                      (filesByRootFolder.get(emptyKey)?.length ?? 0) === 0;
+                    return (
+                      <div key={root.key}>
+                        <div
+                          className={`ws-tree-node ws-tree-root ${isProj ? 'is-project' : ''}`}
+                          onContextMenu={(event) => openFolderMenu(event, null, root.key)}
+                        >
+                          <button
+                            type="button"
+                            className="ws-tree-caret"
+                            aria-label={isOpen ? 'Thu gọn' : 'Mở rộng'}
+                            onClick={() => toggleRootExpanded(root.key)}
+                          >
+                            {isOpen ? '▾' : '▸'}
+                          </button>
+                          <button
+                            type="button"
+                            className="ws-tree-name"
+                            onClick={() => toggleRootExpanded(root.key)}
+                            onDoubleClick={() => navigateToFolder(null, root.key)}
+                            title={`${mount}${root.label && root.label.toLowerCase() !== root.key.toLowerCase() ? ` (${root.label})` : ''} · Nhấp đúp hoặc chuột phải để chọn làm Project`}
+                          >
+                            <span aria-hidden="true">{isDefault ? '🗄' : '💾'}</span>
+                            <span className="ws-tree-label">
+                              <strong>{mount}</strong>
+                            </span>
+                          </button>
+                          {isProj && <span className="ws-project-badge">Project</span>}
+                          <button
+                            type="button"
+                            className="ws-tree-more"
+                            title={`Tuỳ chọn cho ${mount}`}
+                            aria-label={`Tuỳ chọn cho ${mount}`}
+                            onClick={(event) => openFolderMenu(event, null, root.key)}
+                          >
+                            ⋯
+                          </button>
+                        </div>
+                        {isOpen && renderResourceBranch(root.key, null, 1)}
+                        {isOpen && isEmpty && (
+                          <p className="ws-files-empty" style={{ paddingLeft: 24 }}>
+                            Trống.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  <>
+                    {renderResourceBranch('shared', null, 0)}
+                    {(childrenByRootParent.get('shared:')?.length ?? 0) === 0 &&
+                      (filesByRootFolder.get('shared:')?.length ?? 0) === 0 && (
+                        <p className="ws-files-empty">Thư mục trống.</p>
+                      )}
+                  </>
+                )}
+              </div>
+
+              {resourceMenu && (
+                <div
+                  className="ws-file-menu"
+                  role="menu"
+                  aria-label={
+                    resourceMenu.kind === 'file'
+                      ? `Tuỳ chọn cho ${resourceMenu.file.name}`
+                      : `Tuỳ chọn cho ${resourceMenu.folder?.name ?? cloudRootMountPath(resourceMenu.rootKey, roots)}`
+                  }
+                  style={{
+                    left: Math.min(resourceMenu.x, Math.max(8, window.innerWidth - 224)),
+                    top: Math.min(resourceMenu.y, Math.max(8, window.innerHeight - 250)),
+                  }}
+                >
+                  <div
+                    className="ws-file-menu-title"
+                    title={
+                      resourceMenu.kind === 'file'
+                        ? resourceMenu.file.name
+                        : resourceMenu.folder?.name ?? cloudRootMountPath(resourceMenu.rootKey, roots)
+                    }
+                  >
+                    {resourceMenu.kind === 'file'
+                      ? resourceMenu.file.name
+                      : resourceMenu.folder?.name ?? cloudRootMountPath(resourceMenu.rootKey, roots)}
+                  </div>
+                  {resourceMenu.kind === 'folder' ? (
+                    <>
+                      {!sharedSession &&
+                        (() => {
+                          const isSameTarget = resourceMenu.folder
+                            ? currentFolder?.id === resourceMenu.folder.id
+                            : !currentFolder && effectiveRootKey === resourceMenu.rootKey;
+                          if (isSameTarget) {
+                            if (
+                              resourceMenu.folder ||
+                              !isDefaultCloudRoot(resourceMenu.rootKey, roots)
+                            ) {
+                              return (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setResourceMenu(null);
+                                    navigateToFolder(null, defaultRootKey);
+                                  }}
+                                >
+                                  ↩ Bỏ chọn Project (về /root)
+                                </button>
+                              );
+                            }
+                            return null;
+                          }
+                          return (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                const folder = resourceMenu.folder;
+                                const rk = resourceMenu.rootKey;
+                                setResourceMenu(null);
+                                navigateToFolder(folder, rk);
+                                if (folder) {
+                                  setExpanded((prev) => new Set(prev).add(folder.id));
+                                } else {
+                                  setExpandedRoots((prev) => new Set(prev).add(rk));
+                                }
+                              }}
+                            >
+                              📌 Chọn làm Project
+                            </button>
+                          );
+                        })()}
+                      {!sharedSession && (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const folderId = resourceMenu.folder?.id ?? null;
+                              const rk = resourceMenu.rootKey;
+                              setResourceMenu(null);
+                              openNewFileModal(folderId, rk);
+                            }}
+                          >
+                            📄 Tạo file mới
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const folderId = resourceMenu.folder?.id ?? null;
+                              const rk = resourceMenu.rootKey;
+                              setResourceMenu(null);
+                              openNewFolderModal(folderId, rk);
+                            }}
+                          >
+                            📁 Tạo thư mục con
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const folderId = resourceMenu.folder?.id ?? null;
+                              const rk = resourceMenu.rootKey;
+                              setResourceMenu(null);
+                              uploadTargetRef.current = { rootKey: rk, folderId };
+                              uploadInputRef.current?.click();
+                            }}
+                          >
+                            ↑ Tải tài nguyên lên
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const folder = resourceMenu.folder;
+                              const rk = resourceMenu.rootKey;
+                              setResourceMenu(null);
+                              const pathText = buildCloudFolderPath(
+                                folderById,
+                                folder?.id ?? null,
+                                rk,
+                                roots,
+                              );
+                              void navigator.clipboard
+                                ?.writeText(pathText)
+                                .then(() => setNotice(`Đã copy đường dẫn: ${pathText}`))
+                                .catch(() => undefined);
+                            }}
+                          >
+                            🔗 Copy đường dẫn
+                          </button>
+                        </>
+                      )}
+                      {!sharedSession && resourceMenu.folder && (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const target = resourceMenu.folder;
+                              setResourceMenu(null);
+                              if (target) void handleDeleteFolder(target, false);
+                            }}
+                          >
+                            🗑 Chuyển vào thùng rác
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="is-danger"
+                            onClick={() => {
+                              const target = resourceMenu.folder;
+                              setResourceMenu(null);
+                              if (target) void handleDeleteFolder(target, true);
+                            }}
+                          >
+                            ✕ Xóa vĩnh viễn
+                          </button>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {!sharedSession && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => startRename(resourceMenu.file)}
+                        >
+                          ✎ Đổi tên
+                        </button>
+                      )}
+                      {!sharedSession &&
+                        (resourceMenu.file.kind === 'tex' || resourceMenu.file.kind === 'md') && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void handleDuplicateFile(resourceMenu.file)}
+                          >
+                            ⧉ Nhân bản
+                          </button>
+                        )}
+                      {kind === 'latex' && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const target = resourceMenu.file;
+                            setResourceMenu(null);
+                            copyAssetHint(target);
+                          }}
+                        >
+                          ⧉ Copy lệnh nhúng
+                        </button>
+                      )}
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={() => void handleDuplicateFile(fileMenu.file)}
+                        onClick={() => {
+                          const target = resourceMenu.file;
+                          setResourceMenu(null);
+                          void navigator.clipboard
+                            ?.writeText(
+                              `${window.location.origin}${cloudRawUrl(target.id, sharedSession?.token)}`,
+                            )
+                            .then(() => setNotice(`Đã copy URL của ${target.name}.`))
+                            .catch(() => undefined);
+                        }}
                       >
-                        ⧉ Nhân bản
+                        🔗 Copy URL
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        const target = fileMenu.file;
-                        setFileMenu(null);
-                        void navigator.clipboard
-                          ?.writeText(`${window.location.origin}${cloudRawUrl(target.id)}`)
-                          .then(() => setNotice(`Đã copy URL của ${target.name}.`))
-                          .catch(() => undefined);
-                      }}
-                    >
-                      🔗 Copy URL
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="is-danger"
-                      onClick={() => {
-                        const target = fileMenu.file;
-                        setFileMenu(null);
-                        void handleDeleteFile(target);
-                      }}
-                    >
-                      🗑 Xóa
-                    </button>
-                  </div>
-                )}
+                      {!sharedSession && (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const target = resourceMenu.file;
+                              setResourceMenu(null);
+                              void handleDeleteFile(target, false);
+                            }}
+                          >
+                            🗑 Chuyển vào thùng rác
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="is-danger"
+                            onClick={() => {
+                              const target = resourceMenu.file;
+                              setResourceMenu(null);
+                              void handleDeleteFile(target, true);
+                            }}
+                          >
+                            ✕ Xóa vĩnh viễn
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
 
-                <p className="ws-quota-mini">
-                  {usedGb.toFixed(2)} GB / {quotaGb.toFixed(2)} GB
-                </p>
-              </>
+              {!sharedSession && (
+                <>
+                  <button
+                    type="button"
+                    className="ws-trash-btn"
+                    onClick={() => setTrashOpen(true)}
+                  >
+                    <span>🗑️ Thùng rác</span>
+                    {trashCount > 0 && <span className="ws-trash-pill">{trashCount}</span>}
+                  </button>
+                  <div className="ws-quota-mini" aria-label="Dung lượng sử dụng">
+                    <div className="ws-quota-bar" aria-hidden="true">
+                      <div className="ws-quota-fill" style={{ width: `${quotaPct}%` }} />
+                    </div>
+                    <span>
+                      {usedGb.toFixed(2)} / {quotaGb.toFixed(2)} GB
+                    </span>
+                  </div>
+                </>
+              )}
             </aside>
+          )}
+
+          {sidebarOpen && (
+            <div
+              className="ws-sidebar-resizer"
+              role="separator"
+              aria-label="Kéo để đổi độ rộng thanh tài nguyên"
+              aria-orientation="vertical"
+              aria-valuemin={SIDEBAR_WIDTH_MIN}
+              aria-valuemax={SIDEBAR_WIDTH_MAX}
+              aria-valuenow={sidebarWidth}
+              tabIndex={0}
+              title="Kéo để chỉnh độ rộng · nhấp đúp để đặt lại"
+              onPointerDown={handleSidebarResizeStart}
+              onPointerMove={handleSidebarResizeMove}
+              onPointerUp={handleSidebarResizeEnd}
+              onPointerCancel={handleSidebarResizeEnd}
+              onKeyDown={handleSidebarResizeKey}
+              onDoubleClick={() => setSidebarWidth(SIDEBAR_WIDTH_DEFAULT)}
+            />
           )}
 
           <button
@@ -1697,6 +2689,108 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
           <div className="ws-main">{children}</div>
         </div>
 
+        {trashOpen && !sharedSession && (
+          <div
+            className="ws-saveas-backdrop"
+            role="presentation"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setTrashOpen(false);
+            }}
+          >
+            <div className="ws-saveas-modal ws-trash-modal" role="dialog" aria-modal="true" aria-label="Thùng rác">
+              <div className="ws-trash-head">
+                <div>
+                  <h2 className="ws-saveas-title">🗑️ Thùng rác</h2>
+                  <p className="ws-saveas-dest">
+                    Tự động xóa vĩnh viễn sau {trashData?.retentionDays ?? 30} ngày.
+                  </p>
+                </div>
+                <div className="ws-saveas-actions" style={{ marginTop: 0 }}>
+                  <button
+                    type="button"
+                    className="btn ws-share-off"
+                    disabled={
+                      trashBusy ||
+                      ((trashData?.folders.length ?? 0) === 0 &&
+                        (trashData?.files.length ?? 0) === 0)
+                    }
+                    onClick={() => void handleEmptyTrash()}
+                  >
+                    Dọn sạch
+                  </button>
+                  <button type="button" className="btn" onClick={() => setTrashOpen(false)}>
+                    Đóng
+                  </button>
+                </div>
+              </div>
+              <div className="ws-trash-list">
+                {!trashData || (trashData.folders.length === 0 && trashData.files.length === 0) ? (
+                  <p className="ws-files-empty">Thùng rác đang trống.</p>
+                ) : (
+                  <>
+                    {trashData.folders.map((folder) => (
+                      <div key={folder.id} className="ws-trash-row">
+                        <div className="ws-trash-item">
+                          <strong>📁 {folder.name}</strong>
+                          <span>
+                            {folder.originalPath} · {folder.itemCount} file
+                          </span>
+                        </div>
+                        <div className="ws-trash-actions">
+                          <button
+                            type="button"
+                            className="btn ws-action-btn"
+                            disabled={trashBusy}
+                            onClick={() => void handleRestoreTrash('folder', folder.id, folder.name)}
+                          >
+                            ↩ Khôi phục
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ws-action-btn ws-share-off"
+                            disabled={trashBusy}
+                            onClick={() => void handlePurgeTrashItem('folder', folder.id, folder.name)}
+                          >
+                            Xóa hẳn
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {trashData.files.map((file) => (
+                      <div key={file.id} className="ws-trash-row">
+                        <div className="ws-trash-item">
+                          <strong>
+                            {file.kind === 'tex' ? '📄' : file.kind === 'md' ? '📝' : file.kind === 'image' ? '🖼️' : '📦'} {file.name}
+                          </strong>
+                          <span>{file.originalPath}</span>
+                        </div>
+                        <div className="ws-trash-actions">
+                          <button
+                            type="button"
+                            className="btn ws-action-btn"
+                            disabled={trashBusy}
+                            onClick={() => void handleRestoreTrash('file', file.id, file.name)}
+                          >
+                            ↩ Khôi phục
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ws-action-btn ws-share-off"
+                            disabled={trashBusy}
+                            onClick={() => void handlePurgeTrashItem('file', file.id, file.name)}
+                          >
+                            Xóa hẳn
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {saveAsModal && (
           <div
             className="ws-saveas-backdrop"
@@ -1705,15 +2799,34 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
               if (e.target === e.currentTarget) setSaveAsModal(null);
             }}
           >
-            <div className="ws-saveas-modal" role="dialog" aria-modal="true" aria-label="Đặt tên file">
+            <div
+              className="ws-saveas-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label={saveAsModal.mode === 'new-folder' ? 'Tạo thư mục mới' : 'Đặt tên file'}
+            >
               <h2 className="ws-saveas-title">
-                {saveAsModal.mode === 'new-file' ? 'Tạo file mới' : 'Lưu file mới'}
+                {saveAsModal.mode === 'new-folder'
+                  ? 'Tạo thư mục mới'
+                  : saveAsModal.mode === 'new-file'
+                    ? 'Tạo file mới'
+                    : 'Lưu file mới'}
               </h2>
               <p className="ws-saveas-dest">
-                Thư mục: <code>{currentPath}</code>
+                Thư mục:{' '}
+                <code>
+                  {buildCloudFolderPath(
+                    folderById,
+                    saveAsModal.targetFolderId,
+                    saveAsModal.targetRootKey,
+                    roots,
+                  )}
+                </code>
               </p>
               <label className="ws-saveas-field">
-                <span>Tên file ({meta.ext})</span>
+                <span>
+                  {saveAsModal.mode === 'new-folder' ? 'Tên thư mục' : `Tên file (${meta.ext})`}
+                </span>
                 <input
                   ref={saveAsInputRef}
                   type="text"
@@ -1731,7 +2844,13 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                       setSaveAsModal(null);
                     }
                   }}
-                  placeholder={kind === 'latex' ? 'main.tex' : 'note.md'}
+                  placeholder={
+                    saveAsModal.mode === 'new-folder'
+                      ? 'my-project'
+                      : kind === 'latex'
+                        ? 'main.tex'
+                        : 'note.md'
+                  }
                 />
               </label>
               {saveAsModal.error && (
@@ -1749,7 +2868,11 @@ export default function WorkspaceShell({ kind, routeFolderId = null, routeFileId
                   disabled={busy}
                   onClick={() => void handleConfirmSaveAs()}
                 >
-                  {saveAsModal.mode === 'new-file' ? 'Tạo file' : 'Lưu'}
+                  {saveAsModal.mode === 'new-folder'
+                    ? 'Tạo thư mục'
+                    : saveAsModal.mode === 'new-file'
+                      ? 'Tạo file'
+                      : 'Lưu'}
                 </button>
               </div>
             </div>

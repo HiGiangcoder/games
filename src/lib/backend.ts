@@ -291,10 +291,16 @@ export function subscribeRealtimeTopic<T>(
  * backend relays this payload to current subscribers of `topic`.
  * Falls back to same-origin BroadcastChannel only if the backend relay fails.
  */
-export async function publishRealtime(topic: string, eventName: string, payload: unknown): Promise<void> {
+export async function publishRealtime(
+  topic: string,
+  eventName: string,
+  payload: unknown,
+  options?: { timeoutMs?: number },
+): Promise<void> {
   try {
     await backendFetch('/realtime/publish', {
       method: 'POST',
+      timeoutMs: options?.timeoutMs,
       body: JSON.stringify({ topic, eventName, payload }),
     });
   } catch {

@@ -1205,7 +1205,13 @@ function ChatWindow({
   let voiceLabel = 'Voice ready';
   let voiceTone: 'idle' | 'live' | 'muted' | 'connecting' = 'idle';
 
-  if (voice.error && (voice.micOn || voice.remoteMicOn || voice.screenSharing || voice.remoteScreenSharer)) {
+  const isRelay = voice.transportMode === 'relay';
+
+  if (
+    voice.error &&
+    voice.status !== 'connected' &&
+    (voice.micOn || voice.remoteMicOn || voice.screenSharing || voice.remoteScreenSharer)
+  ) {
     voiceLabel = 'Voice connection issue';
     voiceTone = 'muted';
   } else if (voice.micOn && voice.remoteMicOn) {
@@ -1213,12 +1219,20 @@ function ChatWindow({
     voiceLabel =
       voice.status === 'connected'
         ? isGroup
-          ? `Group voice (${count} live)`
-          : 'Voice live (2-way)'
+          ? `Group voice (${count} live${isRelay ? ' · Relay' : ''})`
+          : isRelay
+            ? 'Voice live (Relay)'
+            : 'Voice live (2-way)'
         : 'Connecting voice…';
     voiceTone = voice.status === 'connected' ? 'live' : 'connecting';
   } else if (voice.micOn) {
-    voiceLabel = voice.localSpeaking ? 'Mic ON · Speaking' : 'Mic ON · Voice only';
+    voiceLabel = isRelay
+      ? voice.localSpeaking
+        ? 'Mic ON · Speaking (Relay)'
+        : 'Mic ON · Relay'
+      : voice.localSpeaking
+        ? 'Mic ON · Speaking'
+        : 'Mic ON · Voice only';
     voiceTone = 'live';
   } else if (voice.remoteMicOn) {
     const speakers =

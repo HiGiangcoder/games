@@ -2,11 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url,
-).toString();
+import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker';
 
 export interface PdfPresentationProps {
   pdfUrl: string;
@@ -68,7 +64,9 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
     setNumPages(0);
     setPageNum(1);
 
-    const loadingTask = pdfjsLib.getDocument({ url: pdfUrl });
+    const rawWorker = new PdfWorker();
+    const pdfWorker = pdfjsLib.PDFWorker.create({ port: rawWorker });
+    const loadingTask = pdfjsLib.getDocument({ url: pdfUrl, worker: pdfWorker });
     loadingTask.promise
       .then((doc) => {
         if (cancelled) {
@@ -88,7 +86,13 @@ export default function PdfPresentation({ pdfUrl, title, onClose }: PdfPresentat
 
     return () => {
       cancelled = true;
-      void loadingTask.destroy().catch(() => undefined);
+      void loadingTask
+        .destroy()
+        .catch(() => undefined)
+        .finally(() => {
+          pdfWorker.destroy();
+          rawWorker.terminate();
+        });
       if (loadedDoc) void loadedDoc.cleanup();
     };
   }, [pdfUrl]);

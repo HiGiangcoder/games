@@ -355,6 +355,8 @@ export function openDatabase(path) {
   ensureColumn(db, 'chat_attachments', 'enc_iv', 'TEXT');
   ensureColumn(db, 'chat_attachments', 'enc_tag', 'TEXT');
   ensureColumn(db, 'chat_attachments', 'retention_until', 'TEXT');
+  ensureColumn(db, 'cloud_folders', 'deleted_at', 'TEXT');
+  ensureColumn(db, 'cloud_files', 'deleted_at', 'TEXT');
 
   db.exec('CREATE INDEX IF NOT EXISTS chat_messages_att_idx ON chat_messages(attachment_id)');
 

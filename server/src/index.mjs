@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { appendFile, copyFile, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import {
@@ -2230,8 +2230,16 @@ function mapCloudFile(row, { includeContent = false, shareMap } = {}) {
   return mapped;
 }
 
-function cloudFolderDescendants(userId, folderId) {
-  const rows = db.prepare('SELECT id, parent_id FROM cloud_folders WHERE user_id = ?').all(userId);
+const CLOUD_TRASH_TTL_DAYS = 30;
+
+function cloudFolderDescendants(userId, folderId, { activeOnly = false } = {}) {
+  const rows = db
+    .prepare(
+      activeOnly
+        ? 'SELECT id, parent_id FROM cloud_folders WHERE user_id = ? AND deleted_at IS NULL'
+        : 'SELECT id, parent_id FROM cloud_folders WHERE user_id = ?',
+    )
+    .all(userId);
   const childrenByParent = new Map();
   for (const row of rows) {
     if (!row.parent_id) continue;
@@ -2258,15 +2266,180 @@ function cloudFolderDescendants(userId, folderId) {
   return out;
 }
 
+async function permanentlyDeleteCloudFile(userId, file) {
+  const rootRow = cloudRootByKey(file.root_key);
+  if (rootRow) {
+    if (file.storage_path) await unlink(cloudBinaryPath(rootRow, userId, file.id)).catch(() => undefined);
+    if (file.kind === 'tex') await cleanupLatexCache(rootRow, userId, file.id);
+  }
+  db.prepare('DELETE FROM cloud_shares WHERE file_id = ?').run(file.id);
+  db.prepare('DELETE FROM cloud_files WHERE id = ?').run(file.id);
+}
+
+async function permanentlyDeleteCloudFolder(userId, folderId) {
+  const doomed = cloudFolderDescendants(userId, folderId);
+  const fileRows = db
+    .prepare('SELECT * FROM cloud_files WHERE user_id = ?')
+    .all(userId)
+    .filter((f) => f.folder_id && doomed.has(f.folder_id));
+  for (const f of fileRows) {
+    const rootRow = cloudRootByKey(f.root_key);
+    if (rootRow) {
+      if (f.storage_path) await unlink(cloudBinaryPath(rootRow, userId, f.id)).catch(() => undefined);
+      if (f.kind === 'tex') await cleanupLatexCache(rootRow, userId, f.id);
+    }
+  }
+  db.exec('BEGIN');
+  try {
+    const delFiles = db.prepare('DELETE FROM cloud_files WHERE id = ?');
+    const delFileShares = db.prepare('DELETE FROM cloud_shares WHERE file_id = ?');
+    for (const f of fileRows) {
+      delFileShares.run(f.id);
+      delFiles.run(f.id);
+    }
+    const delFolderShares = db.prepare('DELETE FROM cloud_shares WHERE folder_id = ?');
+    const delFolder = db.prepare('DELETE FROM cloud_folders WHERE id = ?');
+    for (const fid of doomed) {
+      delFolderShares.run(fid);
+      delFolder.run(fid);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { deletedFiles: fileRows.length, deletedFolders: doomed.size };
+}
+
+function softDeleteCloudFile(fileId) {
+  const at = nowIso();
+  db.exec('BEGIN');
+  try {
+    db.prepare('UPDATE cloud_files SET deleted_at = ? WHERE id = ?').run(at, fileId);
+    db.prepare('UPDATE cloud_shares SET revoked_at = ? WHERE file_id = ? AND revoked_at IS NULL').run(at, fileId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function softDeleteCloudFolder(userId, folderId) {
+  const at = nowIso();
+  const doomed = cloudFolderDescendants(userId, folderId);
+  const fileIds = db
+    .prepare('SELECT id, folder_id FROM cloud_files WHERE user_id = ? AND deleted_at IS NULL')
+    .all(userId)
+    .filter((f) => f.folder_id && doomed.has(f.folder_id))
+    .map((f) => f.id);
+  db.exec('BEGIN');
+  try {
+    const trashFolder = db.prepare('UPDATE cloud_folders SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL');
+    const revokeFolderShare = db.prepare('UPDATE cloud_shares SET revoked_at = ? WHERE folder_id = ? AND revoked_at IS NULL');
+    for (const fid of doomed) {
+      trashFolder.run(at, fid);
+      revokeFolderShare.run(at, fid);
+    }
+    const trashFile = db.prepare('UPDATE cloud_files SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL');
+    const revokeFileShare = db.prepare('UPDATE cloud_shares SET revoked_at = ? WHERE file_id = ? AND revoked_at IS NULL');
+    for (const fileId of fileIds) {
+      trashFile.run(at, fileId);
+      revokeFileShare.run(at, fileId);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function countUserTrashItems(userId) {
+  const trashedFolderIds = new Set(
+    db
+      .prepare('SELECT id FROM cloud_folders WHERE user_id = ? AND deleted_at IS NOT NULL')
+      .all(userId)
+      .map((r) => r.id),
+  );
+  const topFolders = db
+    .prepare('SELECT id, parent_id FROM cloud_folders WHERE user_id = ? AND deleted_at IS NOT NULL')
+    .all(userId)
+    .filter((f) => !f.parent_id || !trashedFolderIds.has(f.parent_id)).length;
+  const topFiles = db
+    .prepare('SELECT id, folder_id FROM cloud_files WHERE user_id = ? AND deleted_at IS NOT NULL')
+    .all(userId)
+    .filter((f) => !f.folder_id || !trashedFolderIds.has(f.folder_id)).length;
+  return topFolders + topFiles;
+}
+
+function cloudOriginalPathFor(folderById, rootKey, folderId) {
+  const mount = rootKey === 'home' || rootKey === 'root' ? '/root' : `/${rootKey}`;
+  if (!folderId) return mount;
+  const parts = [];
+  const seen = new Set();
+  let cur = folderId;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const row = folderById.get(cur);
+    if (!row) break;
+    parts.unshift(row.name);
+    cur = row.parent_id ?? null;
+  }
+  return parts.length > 0 ? `${mount}/${parts.join('/')}` : mount;
+}
+
+function nextRestoredFileName(userId, rootKey, folderId, baseName) {
+  const existingNames = new Set(
+    db
+      .prepare(
+        `SELECT lower(name) AS lname FROM cloud_files
+         WHERE user_id = ? AND root_key = ? AND deleted_at IS NULL
+           AND ${folderId ? 'folder_id = ?' : 'folder_id IS NULL'}`,
+      )
+      .all(...(folderId ? [userId, rootKey, folderId] : [userId, rootKey]))
+      .map((r) => r.lname),
+  );
+  if (!existingNames.has(baseName.toLowerCase())) return baseName;
+  const dot = baseName.lastIndexOf('.');
+  const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
+  const ext = dot > 0 ? baseName.slice(dot) : '';
+  let candidate = `${stem} (restored)${ext}`;
+  let idx = 2;
+  while (existingNames.has(candidate.toLowerCase())) {
+    candidate = `${stem} (restored ${idx})${ext}`;
+    idx += 1;
+  }
+  return candidate;
+}
+
+async function pruneExpiredCloudTrash() {
+  const cutoff = new Date(Date.now() - CLOUD_TRASH_TTL_DAYS * 86400 * 1000).toISOString();
+  const expiredFolders = db
+    .prepare('SELECT id, user_id FROM cloud_folders WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
+    .all(cutoff);
+  for (const row of expiredFolders) {
+    const stillExists = db.prepare('SELECT id FROM cloud_folders WHERE id = ?').get(row.id);
+    if (stillExists) await permanentlyDeleteCloudFolder(row.user_id, row.id);
+  }
+  const expiredFiles = db
+    .prepare('SELECT * FROM cloud_files WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
+    .all(cutoff);
+  for (const file of expiredFiles) {
+    await permanentlyDeleteCloudFile(file.user_id, file);
+  }
+}
+
 function assertShareInScope(share, fileId) {
-  if (share.file_id) return share.file_id === fileId;
+  if (share.file_id) {
+    if (share.file_id !== fileId) return false;
+    const f = db.prepare('SELECT id FROM cloud_files WHERE id = ? AND deleted_at IS NULL').get(fileId);
+    return Boolean(f);
+  }
   if (!share.folder_id) return false;
-  const file = db.prepare('SELECT folder_id FROM cloud_files WHERE id = ?').get(fileId);
-  if (!file) return false;
-  if (!file.folder_id) return false;
-  const ownerId = db.prepare('SELECT user_id FROM cloud_folders WHERE id = ?').get(share.folder_id)?.user_id;
-  if (!ownerId) return false;
-  return cloudFolderDescendants(ownerId, share.folder_id).has(file.folder_id);
+  const file = db.prepare('SELECT folder_id FROM cloud_files WHERE id = ? AND deleted_at IS NULL').get(fileId);
+  if (!file || !file.folder_id) return false;
+  const folder = db.prepare('SELECT user_id FROM cloud_folders WHERE id = ? AND deleted_at IS NULL').get(share.folder_id);
+  if (!folder?.user_id) return false;
+  return cloudFolderDescendants(folder.user_id, share.folder_id, { activeOnly: true }).has(file.folder_id);
 }
 
 function cloudBinaryPath(rootRow, userId, fileId) {
@@ -2775,7 +2948,7 @@ function findSiblingByName(sourceFile, name) {
   return db
     .prepare(
       `SELECT * FROM cloud_files
-       WHERE user_id = ? AND root_key = ?
+       WHERE user_id = ? AND root_key = ? AND deleted_at IS NULL
          AND ${sourceFile.folder_id ? 'folder_id = ?' : 'folder_id IS NULL'}
          AND lower(name) = lower(?)`,
     )
@@ -3113,7 +3286,7 @@ async function runCloudMarkdownPdf(file) {
     const imageMap = new Map();
     if (file.folder_id) {
       const siblingRows = db
-        .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND folder_id = ? ORDER BY name ASC')
+        .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND folder_id = ? AND deleted_at IS NULL ORDER BY name ASC')
         .all(file.user_id, file.folder_id);
       for (const row of siblingRows) {
         if (row.id === file.id || row.kind !== 'image' || !row.storage_path) continue;
@@ -3268,7 +3441,7 @@ async function runCloudLatex(file, requestedEngine) {
     if (file.folder_id) {
       const folderRelMap = buildFolderRelPathMap(file.user_id, file.folder_id);
       const rows = db
-        .prepare('SELECT * FROM cloud_files WHERE user_id = ? ORDER BY name ASC')
+        .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND deleted_at IS NULL ORDER BY name ASC')
         .all(file.user_id)
         .filter((r) => r.folder_id && folderRelMap.has(r.folder_id));
       for (const row of rows) {
@@ -3280,7 +3453,7 @@ async function runCloudLatex(file, requestedEngine) {
     } else {
       const rows = db
         .prepare(
-          'SELECT * FROM cloud_files WHERE user_id = ? AND root_key = ? AND folder_id IS NULL ORDER BY name ASC',
+          'SELECT * FROM cloud_files WHERE user_id = ? AND root_key = ? AND folder_id IS NULL AND deleted_at IS NULL ORDER BY name ASC',
         )
         .all(file.user_id, file.root_key);
       for (const row of rows) {
@@ -3438,28 +3611,70 @@ async function runCloudLatex(file, requestedEngine) {
   }
 }
 
+/**
+ * Return the most recently modified compiled PDF buffer for a .tex file
+ * without triggering a new compile. Checks sibling `<base>.pdf` and both
+ * engine cache files so reopening a document shows its latest build even
+ * if the compiler auto-switched engines.
+ */
+async function loadLatestCachedPdf(file, preferredEngine = 'pdflatex') {
+  const rootRow = cloudRootByKey(file.root_key);
+  if (!rootRow) return null;
+  const otherEngine = preferredEngine === 'xelatex' ? 'pdflatex' : 'xelatex';
+  const candidatePaths = [];
+
+  const sibling = findSiblingByName(file, pdfNameFor(file.name));
+  if (sibling && sibling.content == null) {
+    candidatePaths.push(cloudBinaryPath(rootRow, file.user_id, sibling.id));
+  }
+  candidatePaths.push(cloudLatexCachePath(rootRow, file.user_id, file.id, preferredEngine));
+  candidatePaths.push(cloudLatexCachePath(rootRow, file.user_id, file.id, otherEngine));
+
+  let bestPath = null;
+  let bestMtime = -1;
+  for (const p of candidatePaths) {
+    if (!p || !existsSync(p)) continue;
+    try {
+      const info = await stat(p);
+      if (info.size > 0 && info.mtimeMs > bestMtime) {
+        bestMtime = info.mtimeMs;
+        bestPath = p;
+      }
+    } catch {
+      // Ignore unreadable candidates.
+    }
+  }
+  if (!bestPath) return null;
+  try {
+    return await readFile(bestPath);
+  } catch {
+    return null;
+  }
+}
+
 async function handleCloud(req, res, pathname, method, url) {
   // ---- public share view (no auth required) -------------------------------
-  const shareViewMatch = pathname.match(/^\/api\/cloud\/shares\/([^/]+)(\/pdf)?$/);
-  if (shareViewMatch && (method === 'GET' || method === 'PUT')) {
+  const shareViewMatch = pathname.match(/^\/api\/cloud\/shares\/([^/]+)(\/(pdf|compile))?$/);
+  if (shareViewMatch && (method === 'GET' || method === 'PUT' || method === 'POST')) {
     const token = decodeURIComponent(shareViewMatch[1]);
+    const shareSub = shareViewMatch[3] || null;
     if (!SHARE_TOKEN_RE.test(token)) throw httpError(400, 'Invalid share link.');
     const share = db
       .prepare('SELECT * FROM cloud_shares WHERE token = ? AND revoked_at IS NULL')
       .get(token);
     if (!share) throw httpError(404, 'This share link is no longer active.');
-    if (method === 'GET' && !pathname.endsWith('/pdf')) {
+    if (method === 'GET' && !shareSub) {
       const payload = { permission: share.permission, token };
       if (share.folder_id) {
-        const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(share.folder_id);
+        const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ? AND deleted_at IS NULL').get(share.folder_id);
         if (!folder) throw httpError(404, 'Shared folder not found.');
-        const ids = cloudFolderDescendants(folder.user_id, folder.id);
+        const ids = cloudFolderDescendants(folder.user_id, folder.id, { activeOnly: true });
         const files = db
-          .prepare('SELECT * FROM cloud_files WHERE user_id = ? ORDER BY name ASC')
+          .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND deleted_at IS NULL ORDER BY name ASC')
           .all(folder.user_id)
           .filter((f) => f.folder_id && ids.has(f.folder_id));
         const folders = db
-          .prepare('SELECT * FROM cloud_folders WHERE user_id = ? ORDER BY name ASC')
+          .prepare('SELECT * FROM cloud_folders WHERE user_id = ? AND deleted_at IS NULL ORDER BY name ASC')
           .all(folder.user_id)
           .filter((f) => ids.has(f.id));
         const { fileShares } = loadUserShareMaps(folder.user_id);
@@ -3479,7 +3694,7 @@ async function handleCloud(req, res, pathname, method, url) {
           files: files.map((f) => mapCloudFile(f, { shareMap: fileShares })),
         };
       } else if (share.file_id) {
-        const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(share.file_id);
+        const file = db.prepare('SELECT * FROM cloud_files WHERE id = ? AND deleted_at IS NULL').get(share.file_id);
         if (!file) throw httpError(404, 'Shared file not found.');
         payload.file = mapCloudFile(file, { includeContent: file.content != null });
       } else {
@@ -3488,7 +3703,7 @@ async function handleCloud(req, res, pathname, method, url) {
       sendJson(res, 200, payload);
       return true;
     }
-    if (method === 'GET' && pathname.endsWith('/pdf')) {
+    if (method === 'GET' && shareSub === 'pdf') {
       // Rendered PDF for a .tex file inside this share (view or edit link).
       const fileId = url.searchParams.get('id') || '';
       if (!CLOUD_ID_RE.test(fileId)) throw httpError(400, 'Invalid file id.');
@@ -3500,6 +3715,16 @@ async function handleCloud(req, res, pathname, method, url) {
         throw httpError(404, 'No rendered PDF for this file.');
       }
       const engine = url.searchParams.get('engine') === 'xelatex' ? 'xelatex' : 'pdflatex';
+      if (url.searchParams.get('cached') === '1') {
+        const cached = await loadLatestCachedPdf(file, engine);
+        if (!cached) {
+          res.writeHead(204, SECURITY_HEADERS);
+          res.end();
+          return true;
+        }
+        sendPdfBuffer(res, cached, pdfNameFor(file.name));
+        return true;
+      }
       const rootRow = cloudRootByKey(file.root_key);
       const cachePath = rootRow ? cloudLatexCachePath(rootRow, file.user_id, file.id, engine) : null;
       let pdf = null;
@@ -3543,6 +3768,72 @@ async function handleCloud(req, res, pathname, method, url) {
       sendPdfBuffer(res, pdf, pdfNameFor(file.name));
       return true;
     }
+    if (method === 'POST' && shareSub === 'compile') {
+      const editor = requireUser(req);
+      if (share.permission !== 'edit') {
+        throw httpError(403, 'This link is view-only.');
+      }
+      const body = await readJson(req);
+      const fileId = typeof body.fileId === 'string' ? body.fileId : '';
+      const engine = body.engine === 'xelatex' ? 'xelatex' : body.engine === 'pdflatex' ? 'pdflatex' : null;
+      if (!CLOUD_ID_RE.test(fileId)) throw httpError(400, 'Invalid file id.');
+      if (!engine || !CLOUD_LATEX_ENGINES.has(engine)) {
+        throw httpError(400, 'Engine must be pdflatex or xelatex.');
+      }
+      if (!assertShareInScope(share, fileId)) {
+        throw httpError(403, 'This file is not part of the shared folder.');
+      }
+      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(fileId);
+      if (!rawFile) throw httpError(404, 'File not found.');
+      const file = await ensureTextFileContent(rawFile);
+      if (file.kind !== 'tex' || file.content == null) {
+        throw httpError(400, 'Only .tex documents can be compiled.');
+      }
+      enforceRateLimit(
+        `cloud-share-latex-compile:${editor.id}`,
+        30,
+        5 * 60 * 1000,
+        'Too many compilations in a short time. Please wait a few minutes.',
+      );
+      const result = await runCloudLatex(file, engine);
+      if (!result.ok) {
+        sendJson(res, 200, {
+          ok: false,
+          engine,
+          actualEngine: result.actualEngine,
+          error: result.error,
+          errors: result.errors,
+          warnings: result.warnings,
+          log: result.log,
+        });
+        return true;
+      }
+      const rootRow = cloudRootByKey(file.root_key);
+      if (rootRow) {
+        const dir = join(rootRow.path, file.user_id);
+        mkdirSync(dir, { recursive: true });
+        await writeFile(cloudLatexCachePath(rootRow, file.user_id, fileId, engine), result.pdf, { mode: 0o600 }).catch(
+          () => undefined,
+        );
+      }
+      let pdfFile = null;
+      try {
+        pdfFile = await storePdfBesideSource(file, result.pdf);
+      } catch {
+        pdfFile = null;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        engine,
+        actualEngine: result.actualEngine,
+        warnings: result.warnings,
+        pdfFile,
+      });
+      return true;
+    }
+    if (method !== 'PUT' || shareSub) {
+      throw httpError(405, 'Method not allowed.');
+    }
     // PUT: editing through a share link requires being signed in.
     const editor = requireUser(req);
     if (share.permission !== 'edit') {
@@ -3584,7 +3875,7 @@ async function handleCloud(req, res, pathname, method, url) {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
     const id = decodeURIComponent(rawMatch[1]);
     if (!CLOUD_ID_RE.test(id)) throw httpError(400, 'Invalid file id.');
-    const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+    const file = db.prepare('SELECT * FROM cloud_files WHERE id = ? AND deleted_at IS NULL').get(id);
     if (!file) throw httpError(404, 'File not found.');
     const viewer = optionalUser(req);
     const isOwner = viewer && viewer.id === file.user_id;
@@ -3708,14 +3999,162 @@ async function handleCloud(req, res, pathname, method, url) {
     if (method !== 'GET') throw httpError(405, 'Method not allowed.');
     const { folderShares, fileShares } = loadUserShareMaps(user.id);
     const folders = db
-      .prepare('SELECT * FROM cloud_folders WHERE user_id = ? ORDER BY name ASC')
+      .prepare('SELECT * FROM cloud_folders WHERE user_id = ? AND deleted_at IS NULL ORDER BY name ASC')
       .all(user.id)
       .map((row) => mapCloudFolder(row, folderShares));
     const files = db
-      .prepare('SELECT * FROM cloud_files WHERE user_id = ? ORDER BY name ASC')
+      .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND deleted_at IS NULL ORDER BY name ASC')
       .all(user.id)
       .map((f) => mapCloudFile(f, { shareMap: fileShares }));
-    sendJson(res, 200, { folders, files, quotaGb: Number(user.storage_quota_gb) || 0, usedGb: cloudUsedGb(user.id) });
+    sendJson(res, 200, {
+      folders,
+      files,
+      quotaGb: Number(user.storage_quota_gb) || 0,
+      usedGb: cloudUsedGb(user.id),
+      trashCount: countUserTrashItems(user.id),
+    });
+    return true;
+  }
+
+  // ---- trash (soft-deleted folders & files, zero disk duplication) ---------
+  if (pathname === '/api/cloud/trash') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    const allFolders = db.prepare('SELECT * FROM cloud_folders WHERE user_id = ?').all(user.id);
+    const folderById = new Map(allFolders.map((f) => [f.id, f]));
+    const trashedFolderIds = new Set(allFolders.filter((f) => f.deleted_at != null).map((f) => f.id));
+    const allFiles = db.prepare('SELECT * FROM cloud_files WHERE user_id = ? AND deleted_at IS NOT NULL').all(user.id);
+
+    const topFolders = allFolders
+      .filter((f) => f.deleted_at != null && (!f.parent_id || !trashedFolderIds.has(f.parent_id)))
+      .map((f) => {
+        const desc = cloudFolderDescendants(user.id, f.id);
+        const itemCount = allFiles.filter((fi) => fi.folder_id && desc.has(fi.folder_id)).length;
+        return {
+          id: f.id,
+          rootKey: f.root_key,
+          parentId: f.parent_id ?? null,
+          name: f.name,
+          template: f.template ?? null,
+          deletedAt: normalizeTimestamp(f.deleted_at),
+          originalPath: cloudOriginalPathFor(folderById, f.root_key, f.parent_id ?? null),
+          itemCount,
+        };
+      })
+      .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+
+    const topFiles = allFiles
+      .filter((f) => !f.folder_id || !trashedFolderIds.has(f.folder_id))
+      .map((f) => ({
+        id: f.id,
+        folderId: f.folder_id ?? null,
+        rootKey: f.root_key,
+        name: f.name,
+        kind: f.kind,
+        source: f.source,
+        sizeBytes: Number(f.size_bytes) || (f.content != null ? cloudTextBytes(f.content) : 0),
+        deletedAt: normalizeTimestamp(f.deleted_at),
+        originalPath: cloudOriginalPathFor(folderById, f.root_key, f.folder_id ?? null),
+      }))
+      .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+
+    sendJson(res, 200, {
+      retentionDays: CLOUD_TRASH_TTL_DAYS,
+      folders: topFolders,
+      files: topFiles,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/cloud/trash/restore') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const body = await readJson(req);
+    const type = body.type === 'folder' ? 'folder' : body.type === 'file' ? 'file' : null;
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!type || !CLOUD_ID_RE.test(id)) throw httpError(400, 'Invalid restore payload.');
+
+    if (type === 'file') {
+      const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      if (!file || file.user_id !== user.id || file.deleted_at == null) {
+        throw httpError(404, 'File not found in trash.');
+      }
+      let targetFolderId = file.folder_id ?? null;
+      let restoredToRoot = false;
+      if (targetFolderId) {
+        const parent = db
+          .prepare('SELECT id FROM cloud_folders WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
+          .get(targetFolderId, user.id);
+        if (!parent) {
+          targetFolderId = null;
+          restoredToRoot = true;
+        }
+      }
+      const nextName = nextRestoredFileName(user.id, file.root_key, targetFolderId, file.name);
+      db.prepare(
+        'UPDATE cloud_files SET folder_id = ?, name = ?, deleted_at = NULL, updated_at = ? WHERE id = ?',
+      ).run(targetFolderId, nextName, nowIso(), file.id);
+      sendJson(res, 200, { ok: true, restoredToRoot, name: nextName });
+      return true;
+    }
+
+    const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(id);
+    if (!folder || folder.user_id !== user.id || folder.deleted_at == null) {
+      throw httpError(404, 'Folder not found in trash.');
+    }
+    let targetParentId = folder.parent_id ?? null;
+    let restoredToRoot = false;
+    if (targetParentId) {
+      const parent = db
+        .prepare('SELECT id FROM cloud_folders WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
+        .get(targetParentId, user.id);
+      if (!parent) {
+        targetParentId = null;
+        restoredToRoot = true;
+      }
+    }
+    const desc = cloudFolderDescendants(user.id, folder.id);
+    db.exec('BEGIN');
+    try {
+      db.prepare('UPDATE cloud_folders SET parent_id = ?, deleted_at = NULL WHERE id = ?').run(
+        targetParentId,
+        folder.id,
+      );
+      const restoreFolder = db.prepare('UPDATE cloud_folders SET deleted_at = NULL WHERE id = ?');
+      const restoreFilesInFolder = db.prepare(
+        'UPDATE cloud_files SET deleted_at = NULL WHERE user_id = ? AND folder_id = ?',
+      );
+      for (const fid of desc) {
+        if (fid !== folder.id) restoreFolder.run(fid);
+        restoreFilesInFolder.run(user.id, fid);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    sendJson(res, 200, { ok: true, restoredToRoot });
+    return true;
+  }
+
+  if (pathname === '/api/cloud/trash/empty') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const trashedFiles = db
+      .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND deleted_at IS NOT NULL')
+      .all(user.id);
+    const trashedFolders = db
+      .prepare('SELECT id FROM cloud_folders WHERE user_id = ? AND deleted_at IS NOT NULL')
+      .all(user.id);
+    for (const file of trashedFiles) {
+      await permanentlyDeleteCloudFile(user.id, file);
+    }
+    for (const folder of trashedFolders) {
+      db.prepare('DELETE FROM cloud_shares WHERE folder_id = ?').run(folder.id);
+      db.prepare('DELETE FROM cloud_folders WHERE id = ?').run(folder.id);
+    }
+    sendJson(res, 200, {
+      ok: true,
+      deletedFiles: trashedFiles.length,
+      deletedFolders: trashedFolders.length,
+    });
     return true;
   }
 
@@ -3729,7 +4168,7 @@ async function handleCloud(req, res, pathname, method, url) {
       if (typeof body.parentId !== 'string' || !CLOUD_ID_RE.test(body.parentId)) {
         throw httpError(400, 'Invalid parent folder.');
       }
-      const parent = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(body.parentId);
+      const parent = db.prepare('SELECT * FROM cloud_folders WHERE id = ? AND deleted_at IS NULL').get(body.parentId);
       if (!parent || parent.user_id !== user.id) throw httpError(404, 'Parent folder not found.');
       parentId = parent.id;
     }
@@ -3752,38 +4191,14 @@ async function handleCloud(req, res, pathname, method, url) {
     if (!CLOUD_ID_RE.test(id)) throw httpError(400, 'Invalid folder id.');
     const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(id);
     if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
-    const doomed = cloudFolderDescendants(user.id, id);
-    const fileRows = db
-      .prepare('SELECT * FROM cloud_files WHERE user_id = ?')
-      .all(user.id)
-      .filter((f) => f.folder_id && doomed.has(f.folder_id));
-    for (const f of fileRows) {
-      const rootRow = cloudRootByKey(f.root_key);
-      if (rootRow) {
-        if (f.storage_path) await unlink(cloudBinaryPath(rootRow, user.id, f.id)).catch(() => undefined);
-        if (f.kind === 'tex') await cleanupLatexCache(rootRow, user.id, f.id);
-      }
+    const permanent = url.searchParams.get('permanent') === '1' || folder.deleted_at != null;
+    if (permanent) {
+      await permanentlyDeleteCloudFolder(user.id, id);
+      sendJson(res, 200, { ok: true, permanent: true });
+      return true;
     }
-    db.exec('BEGIN');
-    try {
-      const delFiles = db.prepare('DELETE FROM cloud_files WHERE id = ?');
-      const delFileShares = db.prepare('DELETE FROM cloud_shares WHERE file_id = ?');
-      for (const f of fileRows) {
-        delFileShares.run(f.id);
-        delFiles.run(f.id);
-      }
-      const delFolderShares = db.prepare('DELETE FROM cloud_shares WHERE folder_id = ?');
-      const delFolder = db.prepare('DELETE FROM cloud_folders WHERE id = ?');
-      for (const fid of doomed) {
-        delFolderShares.run(fid);
-        delFolder.run(fid);
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
-    sendJson(res, 200, { ok: true });
+    softDeleteCloudFolder(user.id, id);
+    sendJson(res, 200, { ok: true, trashed: true });
     return true;
   }
 
@@ -3811,7 +4226,7 @@ async function handleCloud(req, res, pathname, method, url) {
     const root = requireCloudRoot(url.searchParams.get('rootKey') || '');
     if (folderIdParam) {
       if (!CLOUD_ID_RE.test(folderIdParam)) throw httpError(400, 'Invalid folder.');
-      const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(folderIdParam);
+      const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ? AND deleted_at IS NULL').get(folderIdParam);
       if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
     }
     const name = sanitizeCloudName(url.searchParams.get('name'), 'file');
@@ -3852,7 +4267,7 @@ async function handleCloud(req, res, pathname, method, url) {
       if (typeof body.folderId !== 'string' || !CLOUD_ID_RE.test(body.folderId)) {
         throw httpError(400, 'Invalid folder.');
       }
-      const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(body.folderId);
+      const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ? AND deleted_at IS NULL').get(body.folderId);
       if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
       folderId = folder.id;
     }
@@ -3885,7 +4300,7 @@ async function handleCloud(req, res, pathname, method, url) {
 
     if (sub === 'compile') {
       if (method !== 'POST') throw httpError(405, 'Method not allowed.');
-      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ? AND deleted_at IS NULL').get(id);
       if (!rawFile || rawFile.user_id !== user.id) throw httpError(404, 'File not found.');
       const file = await ensureTextFileContent(rawFile);
       if (file.kind !== 'tex' || file.content == null) {
@@ -3947,7 +4362,7 @@ async function handleCloud(req, res, pathname, method, url) {
 
     if (sub === 'export-pdf') {
       if (method !== 'POST') throw httpError(405, 'Method not allowed.');
-      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ? AND deleted_at IS NULL').get(id);
       if (!rawFile || rawFile.user_id !== user.id) throw httpError(404, 'File not found.');
       const file = await ensureTextFileContent(rawFile);
       if (file.kind !== 'md' || file.content == null) {
@@ -3976,13 +4391,23 @@ async function handleCloud(req, res, pathname, method, url) {
 
     if (sub === 'pdf') {
       if (method !== 'GET') throw httpError(405, 'Method not allowed.');
-      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+      const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ? AND deleted_at IS NULL').get(id);
       if (!rawFile || rawFile.user_id !== user.id) throw httpError(404, 'File not found.');
       const file = await ensureTextFileContent(rawFile);
       if (file.kind !== 'tex' || file.content == null) {
         throw httpError(400, 'Only .tex documents can be compiled.');
       }
       const engine = url.searchParams.get('engine') === 'xelatex' ? 'xelatex' : 'pdflatex';
+      if (url.searchParams.get('cached') === '1') {
+        const cached = await loadLatestCachedPdf(file, engine);
+        if (!cached) {
+          res.writeHead(204, SECURITY_HEADERS);
+          res.end();
+          return true;
+        }
+        sendPdfBuffer(res, cached, pdfNameFor(file.name));
+        return true;
+      }
       const rootRow = cloudRootByKey(file.root_key);
       const cachePath = rootRow ? cloudLatexCachePath(rootRow, file.user_id, id, engine) : null;
       let pdf = null;
@@ -4020,7 +4445,7 @@ async function handleCloud(req, res, pathname, method, url) {
 
     if (sub === 'share') {
       if (method === 'POST') {
-        const file = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
+        const file = db.prepare('SELECT * FROM cloud_files WHERE id = ? AND deleted_at IS NULL').get(id);
         if (!file || file.user_id !== user.id) throw httpError(404, 'File not found.');
         const body = await readJson(req);
         const permission = body.permission === 'edit' ? 'edit' : 'view';
@@ -4045,6 +4470,18 @@ async function handleCloud(req, res, pathname, method, url) {
 
     const rawFile = db.prepare('SELECT * FROM cloud_files WHERE id = ?').get(id);
     if (!rawFile || rawFile.user_id !== user.id) throw httpError(404, 'File not found.');
+    if (method === 'DELETE') {
+      const permanent = url.searchParams.get('permanent') === '1' || rawFile.deleted_at != null;
+      if (permanent) {
+        await permanentlyDeleteCloudFile(user.id, rawFile);
+        sendJson(res, 200, { ok: true, permanent: true });
+        return true;
+      }
+      softDeleteCloudFile(id);
+      sendJson(res, 200, { ok: true, trashed: true });
+      return true;
+    }
+    if (rawFile.deleted_at != null) throw httpError(404, 'File is in trash.');
     const file = await ensureTextFileContent(rawFile);
     if (method === 'GET') {
       sendJson(res, 200, { file: mapCloudFile(file, { includeContent: true }) });
@@ -4070,7 +4507,7 @@ async function handleCloud(req, res, pathname, method, url) {
         const clash = db
           .prepare(
             `SELECT id FROM cloud_files
-             WHERE user_id = ? AND id != ? AND root_key = ?
+             WHERE user_id = ? AND id != ? AND root_key = ? AND deleted_at IS NULL
                AND ${file.folder_id ? 'folder_id = ?' : 'folder_id IS NULL'}
                AND lower(name) = lower(?)`,
           )
@@ -4087,17 +4524,6 @@ async function handleCloud(req, res, pathname, method, url) {
       sendJson(res, 200, { file: mapCloudFile(fresh, { includeContent: true }) });
       return true;
     }
-    if (method === 'DELETE') {
-      const rootRow = cloudRootByKey(file.root_key);
-      if (rootRow) {
-        if (file.storage_path) await unlink(cloudBinaryPath(rootRow, user.id, id)).catch(() => undefined);
-        if (file.kind === 'tex') await cleanupLatexCache(rootRow, user.id, id);
-      }
-      db.prepare('DELETE FROM cloud_shares WHERE file_id = ?').run(id);
-      db.prepare('DELETE FROM cloud_files WHERE id = ?').run(id);
-      sendJson(res, 200, { ok: true });
-      return true;
-    }
     throw httpError(405, 'Method not allowed.');
   }
 
@@ -4107,7 +4533,7 @@ async function handleCloud(req, res, pathname, method, url) {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
     const id = decodeURIComponent(folderShareMatch[1]);
     if (!CLOUD_ID_RE.test(id)) throw httpError(400, 'Invalid folder id.');
-    const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ?').get(id);
+    const folder = db.prepare('SELECT * FROM cloud_folders WHERE id = ? AND deleted_at IS NULL').get(id);
     if (!folder || folder.user_id !== user.id) throw httpError(404, 'Folder not found.');
     const body = await readJson(req);
     const permission = body.permission === 'edit' ? 'edit' : 'view';
@@ -4210,6 +4636,101 @@ async function handleAdmin(req, res, pathname, method, url) {
       hiddenGameIds: listHiddenGameIds(),
     });
     return true;
+  }
+
+  if (pathname === '/api/admin/voice/turn-config') {
+    if (method === 'GET') {
+      requireAdmin(req);
+      sendJson(res, 200, getVoiceTurnStatus());
+      return true;
+    }
+    if (method === 'PUT') {
+      const admin = requireAdmin(req);
+      const body = await readJson(req);
+      if (body.clear === true) {
+        db.prepare('DELETE FROM ai_provider_config WHERE provider = ?').run('voice_turn');
+        logAccess({ user: admin, eventType: 'admin_clear_turn_config', req });
+        sendJson(res, 200, { ok: true, ...getVoiceTurnStatus() });
+        return true;
+      }
+
+      const mode = String(body.mode || '').trim();
+      let payload = null;
+      let summary = '';
+
+      if (mode === 'cloudflare') {
+        const cfTokenId = String(body.cfTokenId || '').trim();
+        const cfApiToken = String(body.cfApiToken || '').trim();
+        if (!cfTokenId && !cfApiToken) {
+          db.prepare('DELETE FROM ai_provider_config WHERE provider = ?').run('voice_turn');
+          logAccess({ user: admin, eventType: 'admin_clear_turn_config', req });
+          sendJson(res, 200, { ok: true, ...getVoiceTurnStatus() });
+          return true;
+        }
+        if (cfTokenId.length < 6 || cfTokenId.length > 160 || cfApiToken.length < 10 || cfApiToken.length > 512) {
+          throw httpError(400, 'Cloudflare TURN Token ID hoặc API Token không hợp lệ.');
+        }
+        const testServers = await fetchCloudflareTurnIceServers(cfTokenId, cfApiToken, 3600, true);
+        if (!testServers || testServers.length === 0) {
+          throw httpError(400, 'Không thể tạo credentials từ Cloudflare Calls TURN API. Hãy kiểm tra lại Token ID và API Token.');
+        }
+        payload = { mode: 'cloudflare', cfTokenId, cfApiToken };
+        summary = `Cloudflare (${cfTokenId.slice(0, 6)}…${cfTokenId.slice(-4)})`;
+      } else if (mode === 'static' || mode === 'secret') {
+        const rawUrls = String(body.turnUrls || '').trim();
+        const turnUrls = rawUrls
+          .split(',')
+          .map((u) => u.trim())
+          .filter(Boolean);
+        if (turnUrls.length === 0) {
+          db.prepare('DELETE FROM ai_provider_config WHERE provider = ?').run('voice_turn');
+          logAccess({ user: admin, eventType: 'admin_clear_turn_config', req });
+          sendJson(res, 200, { ok: true, ...getVoiceTurnStatus() });
+          return true;
+        }
+        if (!turnUrls.every((u) => /^turns?:\/\/?[^\s]+/i.test(u))) {
+          throw httpError(400, 'TURN URLs phải bắt đầu bằng turn: hoặc turns: (phân cách bằng dấu phẩy).');
+        }
+        if (mode === 'static') {
+          const username = String(body.username || '').trim();
+          const credential = String(body.credential || '').trim();
+          if (!username || !credential) {
+            throw httpError(400, 'Cần nhập đầy đủ Username và Credential cho TURN static.');
+          }
+          payload = { mode: 'static', turnUrls, username, credential };
+          summary = turnUrls[0];
+        } else {
+          const secret = String(body.secret || '').trim();
+          if (secret.length < 6 || secret.length > 512) {
+            throw httpError(400, 'Shared Secret của TURN không hợp lệ.');
+          }
+          payload = { mode: 'secret', turnUrls, secret };
+          summary = turnUrls[0];
+        }
+      } else {
+        throw httpError(400, 'Chế độ TURN không hợp lệ (cloudflare | static | secret).');
+      }
+
+      const tokenEnc = encryptReportSnapshot(JSON.stringify(payload), 'voice:turn:config');
+      db.prepare(
+        `INSERT INTO ai_provider_config (provider, account_id, token_enc, updated_by, updated_at)
+         VALUES ('voice_turn', ?, ?, ?, ?)
+         ON CONFLICT(provider) DO UPDATE SET
+           account_id = excluded.account_id,
+           token_enc = excluded.token_enc,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      ).run(summary.slice(0, 160), tokenEnc, admin.id, nowIso());
+      logAccess({
+        user: admin,
+        eventType: 'admin_save_turn_config',
+        req,
+        metadata: { mode, summary: summary.slice(0, 120) },
+      });
+      sendJson(res, 200, { ok: true, ...getVoiceTurnStatus() });
+      return true;
+    }
+    throw httpError(405, 'Method not allowed.');
   }
 
   if (pathname === '/api/admin/users') {
@@ -4324,6 +4845,950 @@ async function handleAdmin(req, res, pathname, method, url) {
     throw httpError(405, 'Method not allowed.');
   }
 
+  const BLOCKED_CLOUD_ROOT_PATHS = new Set([
+    '/',
+    '/proc',
+    '/sys',
+    '/dev',
+    '/etc',
+    '/usr',
+    '/bin',
+    '/sbin',
+    '/lib',
+    '/lib64',
+    '/boot',
+    '/run',
+  ]);
+
+  function findMountInfo(targetPath) {
+    try {
+      const raw = readFileSync('/proc/mounts', 'utf8');
+      let best = null;
+      for (const line of raw.split('\n')) {
+        if (!line.trim()) continue;
+        const parts = line.split(/\s+/);
+        if (parts.length < 3) continue;
+        const device = parts[0];
+        const mountPoint = parts[1].replace(/\\040/g, ' ').replace(/\\011/g, '\t').replace(/\\134/g, '\\');
+        const fsType = parts[2];
+        const matches =
+          mountPoint === '/' ||
+          targetPath === mountPoint ||
+          targetPath.startsWith(mountPoint.endsWith('/') ? mountPoint : `${mountPoint}/`);
+        if (!matches) continue;
+        if (!best || mountPoint.length > best.mountPoint.length) {
+          best = { device, mountPoint, fsType };
+        }
+      }
+      return best;
+    } catch {
+      return null;
+    }
+  }
+
+  async function verifyCloudRootPath(rawPath, options = {}) {
+    const cleanupCreatedDir = Boolean(options.cleanupCreatedDir);
+    const excludeRootId = options.excludeRootId ?? null;
+    const requestedPath = String(rawPath ?? '').trim();
+    const startedAt = Date.now();
+    const warnings = [];
+    const checks = {
+      validPath: false,
+      directoryReady: false,
+      writeOk: false,
+      readBackOk: false,
+      deleteOk: false,
+    };
+    const mount = {
+      mountPoint: null,
+      fsType: null,
+      device: null,
+      isContainerEphemeral: false,
+      sameMountAsDefault: false,
+    };
+    const space = {
+      totalGb: null,
+      freeGb: null,
+      availableGb: null,
+    };
+
+    const fail = (error, extra = {}) => ({
+      ok: false,
+      requestedPath,
+      resolvedPath: extra.resolvedPath ?? null,
+      existedBefore: Boolean(extra.existedBefore),
+      checks,
+      latencyMs: Date.now() - startedAt,
+      mount,
+      space,
+      warnings,
+      error,
+    });
+
+    if (!requestedPath || !requestedPath.startsWith('/') || requestedPath.includes('\0')) {
+      return fail('Đường dẫn phải là đường dẫn tuyệt đối bắt đầu bằng "/".');
+    }
+    if (requestedPath.split('/').includes('..')) {
+      return fail('Đường dẫn không được chứa thành phần "..".');
+    }
+    const normalized = resolve(requestedPath);
+    if (BLOCKED_CLOUD_ROOT_PATHS.has(normalized)) {
+      return fail(`Không được phép dùng thư mục hệ thống "${normalized}" làm ổ cứng Cloud.`);
+    }
+    for (const sysPrefix of ['/proc/', '/sys/', '/dev/', '/etc/', '/usr/', '/bin/', '/sbin/', '/boot/']) {
+      if (normalized.startsWith(sysPrefix)) {
+        return fail(`Không được phép dùng thư mục hệ thống "${normalized}" làm ổ cứng Cloud.`);
+      }
+    }
+    checks.validPath = true;
+
+    const existedBefore = existsSync(normalized);
+    const createdAncestors = [];
+    if (!existedBefore) {
+      let cursor = normalized;
+      while (cursor !== '/' && !existsSync(cursor)) {
+        createdAncestors.push(cursor);
+        const parent = dirname(cursor);
+        if (parent === cursor) break;
+        cursor = parent;
+      }
+    }
+
+    const rollbackCreatedDirs = async () => {
+      for (const dirPath of createdAncestors) {
+        try {
+          await rmdir(dirPath);
+        } catch {
+          // Stop removing once a directory is non-empty or cannot be removed.
+          break;
+        }
+      }
+    };
+
+    let resolvedPath = null;
+    try {
+      if (existedBefore) {
+        const info = await stat(normalized);
+        if (!info.isDirectory()) {
+          return fail(`"${normalized}" đang là một tệp, không phải thư mục.`);
+        }
+      } else {
+        await mkdir(normalized, { recursive: true });
+      }
+      resolvedPath = await realpath(normalized);
+      checks.directoryReady = true;
+    } catch (err) {
+      await rollbackCreatedDirs();
+      return fail(
+        `Không thể truy cập hoặc tạo thư mục "${normalized}": ${err instanceof Error ? err.message : String(err)}`,
+        { existedBefore },
+      );
+    }
+
+    // Detect duplicate canonical path already registered by another cloud root.
+    const existingRoots = db.prepare('SELECT id, key, label, path FROM cloud_roots').all();
+    for (const row of existingRoots) {
+      if (excludeRootId && row.id === excludeRootId) continue;
+      let otherResolved = row.path;
+      try {
+        otherResolved = await realpath(row.path);
+      } catch {
+        otherResolved = resolve(row.path);
+      }
+      if (otherResolved === resolvedPath) {
+        if (!existedBefore) await rollbackCreatedDirs();
+        return fail(
+          `Đường dẫn "${resolvedPath}" trùng với ổ đã tồn tại "${row.key}" (${row.label}).`,
+          { resolvedPath, existedBefore },
+        );
+      }
+    }
+
+    // Perform real write -> read-back -> size-check -> delete I/O probe inside a nested folder.
+    const nonce = randomBytes(8).toString('hex');
+    const probeDir = join(resolvedPath, `.orz-verify-${nonce}`);
+    const probeFile = join(probeDir, 'probe.txt');
+    const payload = `orz-cloud-verify:${nonce}:${Date.now()}`;
+    const expectedBytes = Buffer.byteLength(payload, 'utf8');
+
+    try {
+      await mkdir(probeDir, { recursive: false });
+      await writeFile(probeFile, payload, { encoding: 'utf8', mode: 0o600 });
+      checks.writeOk = true;
+
+      const readBack = await readFile(probeFile, 'utf8');
+      const probeStat = await stat(probeFile);
+      if (readBack !== payload || probeStat.size !== expectedBytes) {
+        return fail('Dữ liệu đọc lại không khớp với dữ liệu đã ghi thử.', {
+          resolvedPath,
+          existedBefore,
+        });
+      }
+      checks.readBackOk = true;
+
+      await unlink(probeFile);
+      await rmdir(probeDir);
+      checks.deleteOk = true;
+    } catch (err) {
+      await rm(probeDir, { recursive: true, force: true }).catch(() => undefined);
+      if (!existedBefore) await rollbackCreatedDirs();
+      return fail(
+        `Kiểm tra ghi/đọc/xóa thất bại tại "${resolvedPath}": ${err instanceof Error ? err.message : String(err)}`,
+        { resolvedPath, existedBefore },
+      );
+    }
+
+    const latencyMs = Date.now() - startedAt;
+
+    // Inspect mount point and filesystem type.
+    const mountInfo = findMountInfo(resolvedPath);
+    if (mountInfo) {
+      mount.mountPoint = mountInfo.mountPoint;
+      mount.fsType = mountInfo.fsType;
+      mount.device = mountInfo.device;
+    }
+    const inDocker = existsSync('/.dockerenv');
+    mount.isContainerEphemeral = Boolean(
+      inDocker && (mount.mountPoint === '/' || mount.fsType === 'overlay' || mount.fsType === 'tmpfs'),
+    );
+    if (mount.isContainerEphemeral) {
+      warnings.push(
+        `Đường dẫn "${resolvedPath}" đang nằm trên hệ thống tệp tạm của Docker container (${mount.fsType || 'overlay'} tại "${mount.mountPoint || '/'}"), KHÔNG phải ổ cứng host được mount. Dữ liệu sẽ mất khi rebuild/recreate container. Hãy mount đường dẫn này qua volumes trong docker-compose.yml trước.`,
+      );
+    }
+
+    const defaultRoot = db
+      .prepare("SELECT path FROM cloud_roots WHERE key = 'home' ORDER BY created_at ASC LIMIT 1")
+      .get();
+    if (defaultRoot?.path && mount.mountPoint) {
+      try {
+        const defaultResolved = await realpath(defaultRoot.path);
+        const defaultMount = findMountInfo(defaultResolved);
+        if (defaultMount?.mountPoint && defaultMount.mountPoint === mount.mountPoint) {
+          mount.sameMountAsDefault = true;
+          if (!mount.isContainerEphemeral) {
+            warnings.push(
+              `Lưu ý: ổ này dùng chung phân vùng (${mount.mountPoint}) với ổ gốc mặc định (/root).`,
+            );
+          }
+        }
+      } catch {
+        // Ignore if default root cannot be resolved.
+      }
+    }
+
+    // Inspect free space via statfs.
+    try {
+      const s = await statfs(resolvedPath);
+      const bsize = Number(s.bsize);
+      const round2 = (n) => Math.round((n / 1e9) * 100) / 100;
+      space.totalGb = round2(Number(s.blocks) * bsize);
+      space.freeGb = round2(Number(s.bfree) * bsize);
+      space.availableGb = round2(Number(s.bavail) * bsize);
+      if (space.availableGb < 1) {
+        warnings.push(`Dung lượng trống rất thấp: chỉ còn ${space.availableGb.toFixed(2)} GB.`);
+      }
+    } catch {
+      // Ignore if statfs is unsupported on this filesystem.
+    }
+
+    if (cleanupCreatedDir && !existedBefore) {
+      await rollbackCreatedDirs();
+    }
+
+    return {
+      ok: true,
+      requestedPath,
+      resolvedPath,
+      existedBefore,
+      checks,
+      latencyMs,
+      mount,
+      space,
+      warnings,
+      error: null,
+    };
+  }
+
+  const SKIP_FS_TYPES = new Set([
+    'proc', 'sysfs', 'tmpfs', 'devtmpfs', 'devpts', 'cgroup', 'cgroup2',
+    'mqueue', 'overlay', 'squashfs', 'nsfs', 'autofs', 'securityfs',
+    'pstore', 'bpf', 'tracefs', 'debugfs', 'hugetlbfs', 'rpc_pipefs',
+    'fusectl', 'configfs', 'efivarfs', 'ramfs', 'binfmt_misc',
+    'fuse.portal', 'fuse.gvfsd-fuse',
+  ]);
+  const SKIP_MOUNT_POINTS = new Set([
+    '/', '/boot', '/boot/efi', '/proc', '/sys', '/dev', '/run',
+    '/etc', '/usr', '/var', '/lib', '/lib64', '/snap',
+  ]);
+  const SYNC_MAX_FILES = 1000;
+  const SYNC_MAX_BINARY_BYTES = 500 * 1024 * 1024;
+
+  function sanitizeSuggestedKey(rawName, usedKeys) {
+    let base = String(rawName || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28);
+    if (!base || base === 'root') base = 'disk';
+    let candidate = base;
+    let idx = 2;
+    while (usedKeys.has(candidate) || candidate === 'root') {
+      candidate = `${base.slice(0, 24)}-${idx}`;
+      idx += 1;
+    }
+    return candidate;
+  }
+
+  async function discoverMountedCloudDisks() {
+    const inDocker = existsSync('/.dockerenv');
+    const existingRows = db.prepare('SELECT id, key, label, path FROM cloud_roots').all();
+    const resolvedRoots = [];
+    for (const row of existingRows) {
+      let rp = resolve(row.path);
+      try {
+        rp = await realpath(row.path);
+      } catch {
+        // Keep normalized fallback path
+      }
+      resolvedRoots.push({ ...row, resolvedPath: rp });
+    }
+    const usedKeys = new Set(existingRows.map((r) => String(r.key || '').toLowerCase()));
+    const defaultRoot = resolvedRoots.find((r) => r.key === 'home') ?? resolvedRoots[0] ?? null;
+
+    let raw = '';
+    try {
+      raw = readFileSync('/proc/mounts', 'utf8');
+    } catch {
+      return { inDocker, mounts: [] };
+    }
+
+    const seen = new Set();
+    const mounts = [];
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      const parts = line.split(/\s+/);
+      if (parts.length < 4) continue;
+      const device = parts[0];
+      const mountPoint = parts[1].replace(/\\040/g, ' ').replace(/\\011/g, '\t').replace(/\\134/g, '\\');
+      const fsType = parts[2];
+      const opts = parts[3] || '';
+
+      if (SKIP_FS_TYPES.has(fsType)) continue;
+      if (SKIP_MOUNT_POINTS.has(mountPoint)) continue;
+      if (
+        mountPoint.startsWith('/proc/') ||
+        mountPoint.startsWith('/sys/') ||
+        mountPoint.startsWith('/dev/') ||
+        mountPoint.startsWith('/etc/') ||
+        mountPoint.startsWith('/snap/') ||
+        (mountPoint.startsWith('/run/') && !mountPoint.startsWith('/run/media/'))
+      ) {
+        continue;
+      }
+      if (!inDocker) {
+        const interesting =
+          mountPoint.startsWith('/mnt/') ||
+          mountPoint.startsWith('/media/') ||
+          mountPoint.startsWith('/run/media/') ||
+          mountPoint.startsWith('/disks/') ||
+          mountPoint.startsWith('/storage/') ||
+          mountPoint === '/data' ||
+          mountPoint.startsWith('/data/');
+        if (!interesting) continue;
+      }
+
+      let resolvedMount = mountPoint;
+      try {
+        const info = await stat(mountPoint);
+        if (!info.isDirectory()) continue;
+        resolvedMount = await realpath(mountPoint);
+      } catch {
+        continue;
+      }
+      if (seen.has(resolvedMount)) continue;
+      seen.add(resolvedMount);
+
+      let totalGb = null;
+      let availableGb = null;
+      try {
+        const s = await statfs(resolvedMount);
+        const bsize = Number(s.bsize);
+        totalGb = Math.round(((Number(s.blocks) * bsize) / 1e9) * 100) / 100;
+        availableGb = Math.round(((Number(s.bavail) * bsize) / 1e9) * 100) / 100;
+      } catch {
+        // Ignore statfs failures
+      }
+
+      const exactMatch = resolvedRoots.find((r) => r.resolvedPath === resolvedMount) ?? null;
+      const containsDefaultRoot = Boolean(
+        defaultRoot &&
+          (defaultRoot.resolvedPath === resolvedMount ||
+            defaultRoot.resolvedPath.startsWith(
+              resolvedMount.endsWith('/') ? resolvedMount : `${resolvedMount}/`,
+            )),
+      );
+      const readOnly = opts.split(',').includes('ro');
+      const suggestedKey = exactMatch
+        ? exactMatch.key
+        : sanitizeSuggestedKey(basename(mountPoint), usedKeys);
+      const suggestedLabel = exactMatch
+        ? exactMatch.label
+        : `Ổ ${basename(mountPoint) || 'disk'}`;
+
+      mounts.push({
+        path: resolvedMount,
+        suggestedKey,
+        suggestedLabel,
+        fsType,
+        device,
+        readOnly,
+        totalGb,
+        availableGb,
+        alreadyAdded: Boolean(exactMatch),
+        existingKey: exactMatch?.key ?? null,
+        containsDefaultRoot,
+      });
+    }
+
+    mounts.sort((a, b) => Number(a.alreadyAdded) - Number(b.alreadyAdded) || a.path.localeCompare(b.path));
+    return { inDocker, mounts };
+  }
+
+  async function validateSyncDiskPath(rawPath, { mustExist = false, rejectRegisteredRoots = true } = {}) {
+    const clean = String(rawPath ?? '').trim();
+    if (!clean || !clean.startsWith('/') || clean.includes('\0')) {
+      throw httpError(400, 'Đường dẫn phải là đường dẫn tuyệt đối bắt đầu bằng "/".');
+    }
+    if (clean.split('/').includes('..')) {
+      throw httpError(400, 'Đường dẫn không được chứa thành phần "..".');
+    }
+    const normalized = resolve(clean);
+    if (BLOCKED_CLOUD_ROOT_PATHS.has(normalized)) {
+      throw httpError(400, `Không được phép thao tác với thư mục hệ thống "${normalized}".`);
+    }
+    for (const sysPrefix of ['/proc/', '/sys/', '/dev/', '/etc/', '/usr/', '/bin/', '/sbin/', '/boot/']) {
+      if (normalized.startsWith(sysPrefix)) {
+        throw httpError(400, `Không được phép thao tác với thư mục hệ thống "${normalized}".`);
+      }
+    }
+    let resolved = normalized;
+    if (existsSync(normalized)) {
+      resolved = await realpath(normalized);
+    } else if (mustExist) {
+      throw httpError(404, `Không tìm thấy đường dẫn "${normalized}".`);
+    }
+    if (rejectRegisteredRoots) {
+      const rootsList = db.prepare('SELECT key, path FROM cloud_roots').all();
+      for (const row of rootsList) {
+        let rootReal = resolve(row.path);
+        try {
+          rootReal = await realpath(row.path);
+        } catch {
+          // keep resolved fallback
+        }
+        const prefix = rootReal.endsWith('/') ? rootReal : `${rootReal}/`;
+        if (resolved === rootReal || resolved.startsWith(prefix)) {
+          throw httpError(
+            400,
+            `Không được import/export trực tiếp bên trong thư mục nội bộ của ổ "${row.key}" (${rootReal}). Hãy chọn một thư mục ngoài các ổ đã đăng ký.`,
+          );
+        }
+      }
+    }
+    return resolved;
+  }
+
+  function parseSyncCloudSegments(rawFolderPath, rootKey) {
+    const trimmed = String(rawFolderPath ?? '').trim().replace(/^\/+|\/+$/g, '');
+    if (!trimmed) return [];
+    const parts = trimmed
+      .split('/')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      const firstLower = parts[0].toLowerCase();
+      if (firstLower === 'root' && (rootKey === 'home' || rootKey === 'root')) {
+        parts.shift();
+      } else if (firstLower === String(rootKey).toLowerCase()) {
+        parts.shift();
+      }
+    }
+    return parts.map((p) => sanitizeCloudName(p, 'folder'));
+  }
+
+  function ensureCloudFolderChain(userId, rootKey, startFolderId, segments) {
+    let parentId = startFolderId ?? null;
+    let created = 0;
+    for (const rawSeg of segments) {
+      const name = sanitizeCloudName(rawSeg, 'folder');
+      const existing = db
+        .prepare(
+          `SELECT id FROM cloud_folders
+           WHERE user_id = ? AND root_key = ? AND deleted_at IS NULL
+             AND ${parentId ? 'parent_id = ?' : 'parent_id IS NULL'}
+             AND lower(name) = lower(?)`,
+        )
+        .get(...(parentId ? [userId, rootKey, parentId, name] : [userId, rootKey, name]));
+      if (existing) {
+        parentId = existing.id;
+        continue;
+      }
+      const id = uid('cfld');
+      db.prepare(
+        'INSERT INTO cloud_folders (id, user_id, root_key, parent_id, name, template) VALUES (?, ?, ?, ?, ?, NULL)',
+      ).run(id, userId, rootKey, parentId, name);
+      parentId = id;
+      created += 1;
+    }
+    return { folderId: parentId, created };
+  }
+
+  async function importDiskToUserCloud({
+    sourcePath,
+    targetUserId,
+    targetRootKey,
+    targetFolderPath = '',
+    mode = 'copy',
+    conflict = 'skip',
+    ignoreQuota = false,
+  }) {
+    const targetUser = findUserById(db, targetUserId);
+    if (!targetUser) throw httpError(404, 'Không tìm thấy user đích.');
+    const rootRow = requireCloudRoot(targetRootKey);
+    const resolvedSource = await validateSyncDiskPath(sourcePath, {
+      mustExist: true,
+      rejectRegisteredRoots: true,
+    });
+    const srcStat = await stat(resolvedSource);
+    const baseSegments = parseSyncCloudSegments(targetFolderPath, rootRow.key);
+    const baseChain = ensureCloudFolderChain(targetUser.id, rootRow.key, null, baseSegments);
+
+    let foldersCreated = baseChain.created;
+    let filesImported = 0;
+    let filesUpdated = 0;
+    let filesSkipped = 0;
+    let bytesTransferred = 0;
+    const errors = [];
+    const createdSubDirsToPrune = [];
+
+    const queue = [];
+    if (srcStat.isFile()) {
+      queue.push({ fullPath: resolvedSource, folderId: baseChain.folderId, fileName: basename(resolvedSource) });
+    } else if (srcStat.isDirectory()) {
+      const walk = async (dirPath, folderId) => {
+        const entries = await readdir(dirPath, { withFileTypes: true });
+        for (const ent of entries) {
+          if (queue.length >= SYNC_MAX_FILES) {
+            errors.push(`Đã chạm giới hạn tối đa ${SYNC_MAX_FILES} tệp mỗi lượt đồng bộ.`);
+            return;
+          }
+          if (ent.name.startsWith('.orz-verify-')) continue;
+          if (ent.isSymbolicLink()) continue;
+          const childFull = join(dirPath, ent.name);
+          if (ent.isDirectory()) {
+            const sub = ensureCloudFolderChain(targetUser.id, rootRow.key, folderId, [ent.name]);
+            foldersCreated += sub.created;
+            createdSubDirsToPrune.push(childFull);
+            await walk(childFull, sub.folderId);
+          } else if (ent.isFile()) {
+            queue.push({ fullPath: childFull, folderId, fileName: ent.name });
+          }
+        }
+      };
+      await walk(resolvedSource, baseChain.folderId);
+    } else {
+      throw httpError(400, 'Đường dẫn nguồn phải là tệp hoặc thư mục.');
+    }
+
+    const userDir = join(rootRow.path, targetUser.id);
+    mkdirSync(userDir, { recursive: true });
+
+    for (const item of queue) {
+      try {
+        const fStat = await stat(item.fullPath);
+        const name = sanitizeCloudName(item.fileName, 'file');
+        const kind = cloudFileKind(name);
+        const existing = db
+          .prepare(
+            `SELECT * FROM cloud_files
+             WHERE user_id = ? AND root_key = ? AND deleted_at IS NULL
+               AND ${item.folderId ? 'folder_id = ?' : 'folder_id IS NULL'}
+               AND lower(name) = lower(?)`,
+          )
+          .get(
+            ...(item.folderId
+              ? [targetUser.id, rootRow.key, item.folderId, name]
+              : [targetUser.id, rootRow.key, name]),
+          );
+        if (existing && conflict === 'skip') {
+          filesSkipped += 1;
+          continue;
+        }
+
+        const isText = (kind === 'tex' || kind === 'md') && fStat.size <= CLOUD_TEXT_MAX_BYTES;
+        if (!isText && fStat.size > SYNC_MAX_BINARY_BYTES) {
+          errors.push(`${item.fileName}: vượt giới hạn ${Math.round(SYNC_MAX_BINARY_BYTES / 1024 / 1024)} MB.`);
+          continue;
+        }
+
+        if (isText) {
+          const text = (await readFile(item.fullPath, 'utf8')).replace(/^\uFEFF/, '');
+          const textBytes = cloudTextBytes(text);
+          const prevBytes = existing
+            ? Number(existing.size_bytes) || (existing.content != null ? cloudTextBytes(existing.content) : 0)
+            : 0;
+          if (!ignoreQuota && textBytes > prevBytes) {
+            assertCloudQuota(targetUser.id, targetUser, textBytes - prevBytes);
+          }
+          if (existing) {
+            if (existing.storage_path) {
+              await unlink(cloudBinaryPath(rootRow, targetUser.id, existing.id)).catch(() => undefined);
+            }
+            db.prepare(
+              `UPDATE cloud_files
+               SET name = ?, kind = ?, source = ?, content = ?, storage_path = NULL, size_bytes = 0, updated_at = ?
+               WHERE id = ?`,
+            ).run(name, kind, kind === 'md' ? 'markdown' : 'latex', text, nowIso(), existing.id);
+            filesUpdated += 1;
+          } else {
+            const id = uid('cfile');
+            db.prepare(
+              `INSERT INTO cloud_files (id, user_id, folder_id, root_key, name, kind, source, content, storage_path, size_bytes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+            ).run(id, targetUser.id, item.folderId, rootRow.key, name, kind, kind === 'md' ? 'markdown' : 'latex', text);
+            filesImported += 1;
+          }
+          bytesTransferred += textBytes;
+        } else {
+          const prevBytes = existing
+            ? Number(existing.size_bytes) || (existing.content != null ? cloudTextBytes(existing.content) : 0)
+            : 0;
+          if (!ignoreQuota && fStat.size > prevBytes) {
+            assertCloudQuota(targetUser.id, targetUser, fStat.size - prevBytes);
+          }
+          const fileId = existing ? existing.id : uid('cfile');
+          const destBinaryPath = join(userDir, fileId);
+          await copyFile(item.fullPath, destBinaryPath);
+          const copiedStat = await stat(destBinaryPath);
+          if (copiedStat.size !== fStat.size) {
+            await unlink(destBinaryPath).catch(() => undefined);
+            errors.push(`${item.fileName}: kích thước sau copy không khớp.`);
+            continue;
+          }
+          if (existing) {
+            db.prepare(
+              `UPDATE cloud_files
+               SET name = ?, kind = ?, source = 'upload', content = NULL, storage_path = ?, size_bytes = ?, updated_at = ?
+               WHERE id = ?`,
+            ).run(name, kind, destBinaryPath, copiedStat.size, nowIso(), existing.id);
+            filesUpdated += 1;
+          } else {
+            db.prepare(
+              `INSERT INTO cloud_files (id, user_id, folder_id, root_key, name, kind, source, content, storage_path, size_bytes)
+               VALUES (?, ?, ?, ?, ?, ?, 'upload', NULL, ?, ?)`,
+            ).run(fileId, targetUser.id, item.folderId, rootRow.key, name, kind, destBinaryPath, copiedStat.size);
+            filesImported += 1;
+          }
+          bytesTransferred += copiedStat.size;
+        }
+
+        if (mode === 'move') {
+          await unlink(item.fullPath);
+        }
+      } catch (err) {
+        errors.push(`${item.fileName}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (mode === 'move' && srcStat.isDirectory() && errors.length === 0 && filesSkipped === 0) {
+      for (const dirPath of createdSubDirsToPrune.reverse()) {
+        await rmdir(dirPath).catch(() => undefined);
+      }
+    }
+
+    return {
+      ok: errors.length === 0,
+      mode,
+      sourcePath: resolvedSource,
+      targetUser: targetUser.username,
+      targetRootKey: rootRow.key,
+      foldersCreated,
+      filesImported,
+      filesUpdated,
+      filesSkipped,
+      bytesTransferred,
+      errors,
+    };
+  }
+
+  async function exportUserCloudToDisk({
+    sourceUserId,
+    sourceRootKey,
+    sourceFolderPath = '',
+    destPath,
+    mode = 'copy',
+    conflict = 'skip',
+    allowEphemeral = false,
+  }) {
+    const sourceUser = findUserById(db, sourceUserId);
+    if (!sourceUser) throw httpError(404, 'Không tìm thấy user nguồn.');
+    const rootRow = cloudRootByKey(sourceRootKey);
+    if (!rootRow) throw httpError(404, 'Không tìm thấy ổ cứng Cloud nguồn.');
+
+    await validateSyncDiskPath(destPath, { mustExist: false, rejectRegisteredRoots: true });
+    const verification = await verifyCloudRootPath(destPath, { cleanupCreatedDir: false });
+    if (!verification.ok) {
+      throw httpError(400, verification.error || 'Đích xuất dữ liệu không hợp lệ hoặc không ghi được.');
+    }
+    if (verification.mount.isContainerEphemeral && !allowEphemeral) {
+      throw httpError(
+        400,
+        verification.warnings[0] ||
+          'Đường dẫn đích đang nằm trên filesystem tạm của Docker container. Hãy mount volume host trước.',
+      );
+    }
+    const resolvedDest = verification.resolvedPath || resolve(destPath);
+
+    const allFolders = db
+      .prepare('SELECT * FROM cloud_folders WHERE user_id = ? AND root_key = ? AND deleted_at IS NULL')
+      .all(sourceUser.id, rootRow.key);
+    const folderById = new Map(allFolders.map((f) => [f.id, f]));
+
+    const segments = parseSyncCloudSegments(sourceFolderPath, rootRow.key);
+    let startFolderId = null;
+    for (const seg of segments) {
+      const hit = allFolders.find(
+        (f) =>
+          (f.parent_id ?? null) === startFolderId &&
+          String(f.name).toLowerCase() === seg.toLowerCase(),
+      );
+      if (!hit) {
+        throw httpError(404, `Không tìm thấy thư mục "${seg}" trong Cloud của @${sourceUser.username}.`);
+      }
+      startFolderId = hit.id;
+    }
+
+    const allowedFolderIds = new Set();
+    if (startFolderId) {
+      allowedFolderIds.add(startFolderId);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const f of allFolders) {
+          if (f.parent_id && allowedFolderIds.has(f.parent_id) && !allowedFolderIds.has(f.id)) {
+            allowedFolderIds.add(f.id);
+            grew = true;
+          }
+        }
+      }
+    }
+
+    const relFolderParts = (folderId) => {
+      const parts = [];
+      const seen = new Set();
+      let cur = folderId;
+      while (cur && cur !== startFolderId && !seen.has(cur)) {
+        seen.add(cur);
+        const row = folderById.get(cur);
+        if (!row) break;
+        parts.unshift(sanitizeCloudName(row.name, 'folder'));
+        cur = row.parent_id ?? null;
+      }
+      return parts;
+    };
+
+    const allFiles = db
+      .prepare('SELECT * FROM cloud_files WHERE user_id = ? AND root_key = ? AND deleted_at IS NULL')
+      .all(sourceUser.id, rootRow.key)
+      .filter((f) => (startFolderId ? f.folder_id && allowedFolderIds.has(f.folder_id) : true));
+
+    let foldersCreated = 0;
+    let filesExported = 0;
+    let filesSkipped = 0;
+    let bytesTransferred = 0;
+    const errors = [];
+
+    for (const file of allFiles) {
+      try {
+        const subParts = relFolderParts(file.folder_id);
+        const outDir = subParts.length > 0 ? join(resolvedDest, ...subParts) : resolvedDest;
+        if (!existsSync(outDir)) {
+          await mkdir(outDir, { recursive: true });
+          foldersCreated += 1;
+        }
+        const safeName = sanitizeCloudName(file.name, 'file');
+        const outPath = join(outDir, safeName);
+        if (existsSync(outPath) && conflict === 'skip') {
+          filesSkipped += 1;
+          continue;
+        }
+
+        let expectedSize = 0;
+        if (file.content != null) {
+          const buf = Buffer.from(file.content, 'utf8');
+          expectedSize = buf.length;
+          await writeFile(outPath, buf, { mode: 0o644 });
+        } else {
+          const srcBinary = cloudBinaryPath(rootRow, sourceUser.id, file.id);
+          if (!existsSync(srcBinary)) {
+            errors.push(`${file.name}: không tìm thấy tệp nhị phân trên ổ nguồn.`);
+            continue;
+          }
+          const sInfo = await stat(srcBinary);
+          expectedSize = sInfo.size;
+          await copyFile(srcBinary, outPath);
+        }
+
+        const outStat = await stat(outPath);
+        if (outStat.size !== expectedSize) {
+          errors.push(`${file.name}: kích thước xuất ra không khớp.`);
+          continue;
+        }
+        filesExported += 1;
+        bytesTransferred += outStat.size;
+
+        if (mode === 'move') {
+          if (file.storage_path) {
+            await unlink(cloudBinaryPath(rootRow, sourceUser.id, file.id)).catch(() => undefined);
+          }
+          if (file.kind === 'tex') {
+            await cleanupLatexCache(rootRow, sourceUser.id, file.id);
+          }
+          db.prepare('DELETE FROM cloud_shares WHERE file_id = ?').run(file.id);
+          db.prepare('DELETE FROM cloud_files WHERE id = ?').run(file.id);
+        }
+      } catch (err) {
+        errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (mode === 'move') {
+      const candidates = allFolders.filter((f) => (startFolderId ? allowedFolderIds.has(f.id) : true));
+      // Sort deepest first by parent chain length
+      const depthOf = (id) => relFolderParts(id).length;
+      candidates.sort((a, b) => depthOf(b.id) - depthOf(a.id));
+      for (const folder of candidates) {
+        const hasChildFolders = db
+          .prepare('SELECT 1 FROM cloud_folders WHERE parent_id = ? LIMIT 1')
+          .get(folder.id);
+        const hasFiles = db
+          .prepare('SELECT 1 FROM cloud_files WHERE folder_id = ? LIMIT 1')
+          .get(folder.id);
+        if (!hasChildFolders && !hasFiles) {
+          db.prepare('DELETE FROM cloud_shares WHERE folder_id = ?').run(folder.id);
+          db.prepare('DELETE FROM cloud_folders WHERE id = ?').run(folder.id);
+        }
+      }
+    }
+
+    return {
+      ok: errors.length === 0,
+      mode,
+      destPath: resolvedDest,
+      sourceUser: sourceUser.username,
+      sourceRootKey: rootRow.key,
+      foldersCreated,
+      filesExported,
+      filesSkipped,
+      bytesTransferred,
+      errors,
+    };
+  }
+
+  if (pathname === '/api/admin/cloud-roots/discovered') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    requireAdmin(req);
+    const result = await discoverMountedCloudDisks();
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === '/api/admin/cloud-sync/import') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const admin = requireAdmin(req);
+    const body = await readJson(req);
+    const result = await importDiskToUserCloud({
+      sourcePath: String(body.sourcePath || ''),
+      targetUserId: String(body.targetUserId || ''),
+      targetRootKey: String(body.targetRootKey || ''),
+      targetFolderPath: String(body.targetFolderPath || ''),
+      mode: body.mode === 'move' ? 'move' : 'copy',
+      conflict: body.conflict === 'overwrite' ? 'overwrite' : 'skip',
+      ignoreQuota: body.ignoreQuota === true,
+    });
+    logAccess({
+      user: admin,
+      eventType: 'admin_cloud_import',
+      req,
+      metadata: {
+        targetUserId: body.targetUserId,
+        targetRootKey: result.targetRootKey,
+        sourcePath: result.sourcePath,
+        mode: result.mode,
+        filesImported: result.filesImported,
+        filesUpdated: result.filesUpdated,
+        filesSkipped: result.filesSkipped,
+        bytesTransferred: result.bytesTransferred,
+      },
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === '/api/admin/cloud-sync/export') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    const admin = requireAdmin(req);
+    const body = await readJson(req);
+    const result = await exportUserCloudToDisk({
+      sourceUserId: String(body.sourceUserId || ''),
+      sourceRootKey: String(body.sourceRootKey || ''),
+      sourceFolderPath: String(body.sourceFolderPath || ''),
+      destPath: String(body.destPath || ''),
+      mode: body.mode === 'move' ? 'move' : 'copy',
+      conflict: body.conflict === 'overwrite' ? 'overwrite' : 'skip',
+      allowEphemeral: body.allowEphemeral === true,
+    });
+    logAccess({
+      user: admin,
+      eventType: 'admin_cloud_export',
+      req,
+      metadata: {
+        sourceUserId: body.sourceUserId,
+        sourceRootKey: result.sourceRootKey,
+        destPath: result.destPath,
+        mode: result.mode,
+        filesExported: result.filesExported,
+        filesSkipped: result.filesSkipped,
+        bytesTransferred: result.bytesTransferred,
+      },
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === '/api/admin/cloud-roots/verify') {
+    if (method !== 'POST') throw httpError(405, 'Method not allowed.');
+    requireAdmin(req);
+    const body = await readJson(req);
+    if (typeof body.rootId === 'string' && body.rootId.trim()) {
+      const existing = db.prepare('SELECT * FROM cloud_roots WHERE id = ?').get(body.rootId.trim());
+      if (!existing) throw httpError(404, 'Disk not found.');
+      const verification = await verifyCloudRootPath(existing.path, {
+        cleanupCreatedDir: false,
+        excludeRootId: existing.id,
+      });
+      sendJson(res, 200, { verification });
+      return true;
+    }
+    const pathToTest = typeof body.path === 'string' ? body.path.trim() : '';
+    const verification = await verifyCloudRootPath(pathToTest, {
+      cleanupCreatedDir: true,
+    });
+    sendJson(res, 200, { verification });
+    return true;
+  }
+
   const cloudRootsMatch = pathname.match(/^\/api\/admin\/cloud-roots(?:\/([^/]+))?$/);
   if (cloudRootsMatch) {
     const admin = requireAdmin(req);
@@ -4348,25 +5813,54 @@ async function handleAdmin(req, res, pathname, method, url) {
         const label = typeof body.label === 'string' ? body.label.trim().slice(0, 60) : '';
         const rootPath = typeof body.path === 'string' ? body.path.trim() : '';
         if (!/^[a-z0-9_-]{1,32}$/.test(key)) throw httpError(400, 'Key must be 1-32 lowercase letters, digits, _ or -.');
+        if (key === 'root') throw httpError(400, 'Key "root" được dành riêng cho ổ gốc mặc định (/root).');
         if (!label) throw httpError(400, 'Label is required.');
         if (!rootPath.startsWith('/')) throw httpError(400, 'Path must be absolute.');
         if (cloudRootByKey(key)) throw httpError(409, 'A disk with this key already exists.');
-        mkdirSync(rootPath, { recursive: true });
+        const verification = await verifyCloudRootPath(rootPath, { cleanupCreatedDir: false });
+        if (!verification.ok) {
+          sendJson(res, 400, {
+            error: verification.error || 'Không thể xác minh vị trí lưu trữ.',
+            verification,
+          });
+          return true;
+        }
+        if (verification.mount.isContainerEphemeral && body.allowEphemeral !== true) {
+          if (!verification.existedBefore && verification.resolvedPath) {
+            await rmdir(verification.resolvedPath).catch(() => undefined);
+          }
+          sendJson(res, 400, {
+            error:
+              verification.warnings[0] ||
+              'Đường dẫn chưa được mount từ ổ cứng máy chủ vào Docker container.',
+            code: 'EPHEMERAL_CONTAINER_FS',
+            verification,
+          });
+          return true;
+        }
+        const canonicalPath = verification.resolvedPath || rootPath;
         const id = uid('root');
         db.prepare('INSERT INTO cloud_roots (id, key, label, path, enabled) VALUES (?, ?, ?, ?, 1)').run(
           id,
           key,
           label,
-          rootPath,
+          canonicalPath,
         );
         logAccess({
           user: admin,
           eventType: 'admin_create_cloud_root',
           req,
-          metadata: { rootKey: key, rootPath },
+          metadata: {
+            rootKey: key,
+            rootPath: canonicalPath,
+            fsType: verification.mount.fsType,
+            mountPoint: verification.mount.mountPoint,
+            availableGb: verification.space.availableGb,
+            latencyMs: verification.latencyMs,
+          },
         });
         const fresh = db.prepare('SELECT * FROM cloud_roots WHERE id = ?').get(id);
-        sendJson(res, 201, { root: mapRoot(fresh) });
+        sendJson(res, 201, { root: mapRoot(fresh), verification });
         return true;
       }
       throw httpError(405, 'Method not allowed.');
@@ -4377,6 +5871,7 @@ async function handleAdmin(req, res, pathname, method, url) {
       const body = await readJson(req);
       const updates = [];
       const values = [];
+      let verification = null;
       if (typeof body.label === 'string' && body.label.trim()) {
         updates.push('label = ?');
         values.push(body.label.trim().slice(0, 60));
@@ -4388,9 +5883,32 @@ async function handleAdmin(req, res, pathname, method, url) {
       if (typeof body.path === 'string' && body.path.trim()) {
         const nextPath = body.path.trim();
         if (!nextPath.startsWith('/')) throw httpError(400, 'Path must be absolute.');
-        mkdirSync(nextPath, { recursive: true });
+        verification = await verifyCloudRootPath(nextPath, {
+          cleanupCreatedDir: false,
+          excludeRootId: rootId,
+        });
+        if (!verification.ok) {
+          sendJson(res, 400, {
+            error: verification.error || 'Không thể xác minh vị trí lưu trữ mới.',
+            verification,
+          });
+          return true;
+        }
+        if (verification.mount.isContainerEphemeral && body.allowEphemeral !== true) {
+          if (!verification.existedBefore && verification.resolvedPath) {
+            await rmdir(verification.resolvedPath).catch(() => undefined);
+          }
+          sendJson(res, 400, {
+            error:
+              verification.warnings[0] ||
+              'Đường dẫn chưa được mount từ ổ cứng máy chủ vào Docker container.',
+            code: 'EPHEMERAL_CONTAINER_FS',
+            verification,
+          });
+          return true;
+        }
         updates.push('path = ?');
-        values.push(nextPath);
+        values.push(verification.resolvedPath || nextPath);
       }
       if (updates.length === 0) throw httpError(400, 'Nothing to update.');
       values.push(rootId);
@@ -4399,16 +5917,28 @@ async function handleAdmin(req, res, pathname, method, url) {
         user: admin,
         eventType: 'admin_update_cloud_root',
         req,
-        metadata: { rootId, rootKey: existing.key, ...body },
+        metadata: {
+          rootId,
+          rootKey: existing.key,
+          ...body,
+          ...(verification
+            ? {
+                fsType: verification.mount.fsType,
+                mountPoint: verification.mount.mountPoint,
+                availableGb: verification.space.availableGb,
+              }
+            : {}),
+        },
       });
       const fresh = db.prepare('SELECT * FROM cloud_roots WHERE id = ?').get(rootId);
-      sendJson(res, 200, { root: mapRoot(fresh) });
+      sendJson(res, 200, { root: mapRoot(fresh), ...(verification ? { verification } : {}) });
       return true;
     }
     if (method === 'DELETE') {
-      const inUse = db.prepare('SELECT COUNT(*) AS n FROM cloud_folders WHERE root_key = ?').get(existing.key);
-      if (inUse && inUse.n > 0) {
-        throw httpError(400, 'This disk still has folders. Disable it instead of deleting.');
+      const folderCount = db.prepare('SELECT COUNT(*) AS n FROM cloud_folders WHERE root_key = ?').get(existing.key);
+      const fileCount = db.prepare('SELECT COUNT(*) AS n FROM cloud_files WHERE root_key = ?').get(existing.key);
+      if ((folderCount && folderCount.n > 0) || (fileCount && fileCount.n > 0)) {
+        throw httpError(400, 'This disk still has folders or files. Disable it instead of deleting.');
       }
       db.prepare('DELETE FROM cloud_roots WHERE id = ?').run(rootId);
       logAccess({
@@ -4656,15 +6186,132 @@ const DEFAULT_STUN_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
+function parseTurnUrls(raw) {
+  return String(raw || '')
+    .split(',')
+    .map((u) => u.trim())
+    .filter(Boolean);
+}
+
+function resolveVoiceTurnDbConfig() {
+  try {
+    const row = db
+      .prepare('SELECT account_id, token_enc FROM ai_provider_config WHERE provider = ?')
+      .get('voice_turn');
+    if (!row?.token_enc) return null;
+    const raw = decryptReportSnapshot(row.token_enc, 'voice:turn:config');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return { ...parsed, summary: row.account_id || null };
+  } catch {
+    return null;
+  }
+}
+
+function getVoiceTurnStatus() {
+  const envUrls = parseTurnUrls(process.env.TURN_URLS);
+  const envSecret = String(process.env.TURN_SECRET || '').trim();
+  const envStaticUser = String(process.env.TURN_USERNAME || '').trim();
+  const envStaticPass = String(process.env.TURN_CREDENTIAL || '').trim();
+  if (envUrls.length > 0 && envSecret) {
+    return { configured: true, source: 'env', mode: 'secret', summary: envUrls[0] };
+  }
+  if (envUrls.length > 0 && envStaticUser && envStaticPass) {
+    return { configured: true, source: 'env', mode: 'static', summary: envUrls[0] };
+  }
+  const envCfKeyId = String(process.env.CLOUDFLARE_TURN_TOKEN_ID || '').trim();
+  const envCfToken = String(process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+  if (envCfKeyId && envCfToken) {
+    return {
+      configured: true,
+      source: 'env',
+      mode: 'cloudflare',
+      summary: `Cloudflare (${envCfKeyId.slice(0, 6)}…${envCfKeyId.slice(-4)})`,
+    };
+  }
+  const dbCfg = resolveVoiceTurnDbConfig();
+  if (dbCfg) {
+    if (dbCfg.mode === 'cloudflare' && dbCfg.cfTokenId && dbCfg.cfApiToken) {
+      return {
+        configured: true,
+        source: 'db',
+        mode: 'cloudflare',
+        summary:
+          dbCfg.summary ||
+          `Cloudflare (${String(dbCfg.cfTokenId).slice(0, 6)}…${String(dbCfg.cfTokenId).slice(-4)})`,
+      };
+    }
+    if (dbCfg.mode === 'static' && Array.isArray(dbCfg.turnUrls) && dbCfg.turnUrls.length > 0 && dbCfg.username && dbCfg.credential) {
+      return {
+        configured: true,
+        source: 'db',
+        mode: 'static',
+        summary: dbCfg.summary || dbCfg.turnUrls[0],
+      };
+    }
+    if (dbCfg.mode === 'secret' && Array.isArray(dbCfg.turnUrls) && dbCfg.turnUrls.length > 0 && dbCfg.secret) {
+      return {
+        configured: true,
+        source: 'db',
+        mode: 'secret',
+        summary: dbCfg.summary || dbCfg.turnUrls[0],
+      };
+    }
+  }
+  return { configured: false, source: null, mode: null, summary: null };
+}
+
+async function fetchCloudflareTurnIceServers(keyId, apiToken, ttlSeconds, throwOnError = false) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4000);
+  try {
+    const cfRes = await fetch(
+      `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ttl: ttlSeconds }),
+        signal: controller.signal,
+      },
+    );
+    if (!cfRes.ok) {
+      if (throwOnError) {
+        const text = await cfRes.text().catch(() => '');
+        throw httpError(
+          400,
+          `Cloudflare TURN API từ chối (${cfRes.status})${text ? `: ${text.slice(0, 120)}` : ''}`,
+        );
+      }
+      return [];
+    }
+    const data = await cfRes.json();
+    const generated = Array.isArray(data?.iceServers)
+      ? data.iceServers
+      : data?.iceServers
+        ? [data.iceServers]
+        : [];
+    return generated;
+  } catch (err) {
+    if (throwOnError) {
+      if (err?.status) throw err;
+      throw httpError(400, 'Không thể kết nối tới Cloudflare TURN API.');
+    }
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function buildVoiceIceServers(user) {
   const iceServers = [...DEFAULT_STUN_SERVERS];
   let hasTurn = false;
   const ttlSeconds = Math.max(300, Math.min(86400, Number(process.env.TURN_TTL_SECONDS || 43200)));
 
-  const turnUrls = String(process.env.TURN_URLS || '')
-    .split(',')
-    .map((u) => u.trim())
-    .filter(Boolean);
+  const turnUrls = parseTurnUrls(process.env.TURN_URLS);
 
   if (turnUrls.length > 0) {
     const turnSecret = String(process.env.TURN_SECRET || '').trim();
@@ -4683,40 +6330,49 @@ async function buildVoiceIceServers(user) {
     }
   }
 
-  // Optional Cloudflare Calls TURN dynamic credential generation.
+  // Optional Cloudflare Calls TURN dynamic credential generation (env).
   const cfKeyId = String(process.env.CLOUDFLARE_TURN_TOKEN_ID || '').trim();
   const cfApiToken = String(process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
   if (!hasTurn && cfKeyId && cfApiToken) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3000);
-      const cfRes = await fetch(
-        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cfKeyId)}/credentials/generate-ice-servers`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cfApiToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ ttl: ttlSeconds }),
-          signal: controller.signal,
-        },
+    const generated = await fetchCloudflareTurnIceServers(cfKeyId, cfApiToken, ttlSeconds);
+    if (generated.length > 0) {
+      iceServers.push(...generated);
+      hasTurn = true;
+    }
+  }
+
+  // Optional DB-persisted TURN configuration set from Admin Panel.
+  if (!hasTurn) {
+    const dbCfg = resolveVoiceTurnDbConfig();
+    if (dbCfg?.mode === 'secret' && Array.isArray(dbCfg.turnUrls) && dbCfg.turnUrls.length > 0 && dbCfg.secret) {
+      const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
+      const username = `${expiry}:${user?.username || 'orz'}`;
+      const credential = createHmac('sha1', String(dbCfg.secret)).update(username).digest('base64');
+      iceServers.push({ urls: dbCfg.turnUrls, username, credential });
+      hasTurn = true;
+    } else if (
+      dbCfg?.mode === 'static' &&
+      Array.isArray(dbCfg.turnUrls) &&
+      dbCfg.turnUrls.length > 0 &&
+      dbCfg.username &&
+      dbCfg.credential
+    ) {
+      iceServers.push({
+        urls: dbCfg.turnUrls,
+        username: String(dbCfg.username),
+        credential: String(dbCfg.credential),
+      });
+      hasTurn = true;
+    } else if (dbCfg?.mode === 'cloudflare' && dbCfg.cfTokenId && dbCfg.cfApiToken) {
+      const generated = await fetchCloudflareTurnIceServers(
+        String(dbCfg.cfTokenId),
+        String(dbCfg.cfApiToken),
+        ttlSeconds,
       );
-      clearTimeout(timeout);
-      if (cfRes.ok) {
-        const data = await cfRes.json();
-        const generated = Array.isArray(data?.iceServers)
-          ? data.iceServers
-          : data?.iceServers
-            ? [data.iceServers]
-            : [];
-        if (generated.length > 0) {
-          iceServers.push(...generated);
-          hasTurn = true;
-        }
+      if (generated.length > 0) {
+        iceServers.push(...generated);
+        hasTurn = true;
       }
-    } catch {
-      // Fall back gracefully to STUN if Cloudflare TURN API is unreachable.
     }
   }
 
@@ -4739,18 +6395,47 @@ async function handleRealtimePublish(req, res, pathname, method) {
   if (method !== 'POST') throw httpError(405, 'Method not allowed.');
   const user = optionalUser(req);
   const ip = getClientIp(req) || 'unknown';
-  enforceRateLimit(
-    `rt-pub:${user?.id ?? ip}`,
-    user ? 1200 : 600,
-    60 * 1000,
-    'Realtime relay rate limit exceeded.',
-  );
   const body = await readJson(req);
   const topic = String(body.topic || '');
   const eventName = String(body.eventName || 'message').slice(0, 60);
+  const isVoiceAudio =
+    (topic.startsWith('voice-dm:') || topic.startsWith('voice-group:')) &&
+    eventName === 'signal' &&
+    Boolean(body.payload) &&
+    typeof body.payload === 'object' &&
+    body.payload.type === 'voice-audio';
+
+  if (isVoiceAudio) {
+    enforceRateLimit(
+      `rt-voice-audio:${user?.id ?? ip}`,
+      user ? 1500 : 600,
+      60 * 1000,
+      'Voice relay rate limit exceeded.',
+    );
+    if (
+      typeof body.payload.data !== 'string' ||
+      body.payload.data.length === 0 ||
+      body.payload.data.length > 4096
+    ) {
+      throw httpError(400, 'Invalid voice audio relay frame.');
+    }
+  } else {
+    enforceRateLimit(
+      `rt-pub:${user?.id ?? ip}`,
+      user ? 1200 : 600,
+      60 * 1000,
+      'Realtime relay rate limit exceeded.',
+    );
+  }
+
   const check = canPublishTopic(topic, user);
   if (!check.allowed) {
     throw httpError(check.status || 403, check.message || 'Forbidden realtime topic.');
+  }
+
+  if (isVoiceAudio && hub.subscriberCount(topic) <= 1) {
+    sendJson(res, 202, { ok: true, skipped: true });
+    return true;
   }
 
   // Fishing: when several anglers hook the same fish, the server decides who
@@ -4806,6 +6491,7 @@ const maintenanceTimer = setInterval(() => {
     pruneExpiredSessions(db);
     cleanupPendingUploads();
     cleanupRateLimits();
+    void pruneExpiredCloudTrash().catch(() => undefined);
     // Host-run fishing islands collapse when the host's tab stops heartbeating.
     for (const islandId of [...islands.keys()]) {
       if (islandId === COMMON_ISLAND_ID) continue;

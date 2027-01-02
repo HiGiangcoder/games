@@ -351,3 +351,230 @@
 .admin-game-row-hidden {
   opacity: 0.72;
 }
+
+.admin-storage-verify {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(10, 19, 44, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.admin-storage-verify.is-ok {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(6, 78, 59, 0.18);
+}
+
+.admin-storage-verify.is-fail {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(127, 29, 29, 0.22);
+}
+
+.admin-storage-verify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.admin-storage-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-storage-check-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+}
+
+.admin-storage-check-pill.is-ok {
+  color: #a7f3d0;
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.admin-storage-check-pill.is-fail {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.admin-storage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.admin-storage-meta code {
+  color: #bae6fd;
+  font-family: var(--font-mono, monospace);
+}
+
+.admin-storage-err {
+  margin: 0;
+  color: #fecaca;
+  font-size: 0.82rem;
+}
+
+.admin-storage-warnings {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #fde68a;
+  font-size: 0.8rem;
+}
+
+.admin-storage-row-check {
+  margin-top: 2px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.admin-storage-row-check .is-ok {
+  color: #6ee7b7;
+}
+
+.admin-storage-row-check .is-fail {
+  color: #fca5a5;
+}
+
+.admin-storage-row-check .is-warn {
+  color: #fcd34d;
+}
+
+.admin-mounts-box {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(10, 19, 44, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-mounts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.admin-mounts-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.admin-mount-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.7);
+  font-size: 0.78rem;
+}
+
+.admin-mount-chip.is-added {
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.admin-mount-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-mount-info code {
+  color: #bae6fd;
+  font-family: var(--font-mono, monospace);
+}
+
+.admin-mount-info span {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.admin-mounts-guide summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  color: #7dd3fc;
+}
+
+.admin-mounts-guide pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(2, 6, 23, 0.8);
+  color: #cbd5e1;
+  font-size: 0.76rem;
+  overflow-x: auto;
+}
+
+.admin-sync-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-sync-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 12px;
+}
+
+.admin-sync-grid select,
+.admin-sync-grid input[type='text'] {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+}
+
+.admin-sync-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.admin-sync-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.admin-sync-picks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 0.78rem;
+}

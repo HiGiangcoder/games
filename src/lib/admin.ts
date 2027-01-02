@@ -220,36 +220,166 @@ export interface AdminCloudRoot {
   createdAt: string | null;
 }
 
+export interface AdminCloudRootVerification {
+  ok: boolean;
+  requestedPath: string;
+  resolvedPath: string | null;
+  existedBefore: boolean;
+  checks: {
+    validPath: boolean;
+    directoryReady: boolean;
+    writeOk: boolean;
+    readBackOk: boolean;
+    deleteOk: boolean;
+  };
+  latencyMs: number;
+  mount: {
+    mountPoint: string | null;
+    fsType: string | null;
+    device: string | null;
+    isContainerEphemeral: boolean;
+    sameMountAsDefault: boolean;
+  };
+  space: {
+    totalGb: number | null;
+    freeGb: number | null;
+    availableGb: number | null;
+  };
+  warnings: string[];
+  error: string | null;
+}
+
 export async function fetchAdminCloudRoots(): Promise<AdminCloudRoot[]> {
   const data = await backendFetch<{ roots: AdminCloudRoot[] }>('/api/admin/cloud-roots');
   return data.roots ?? [];
+}
+
+export async function verifyAdminCloudRoot(input: {
+  path?: string;
+  rootId?: string;
+}): Promise<AdminCloudRootVerification> {
+  const data = await backendFetch<{ verification: AdminCloudRootVerification }>(
+    '/api/admin/cloud-roots/verify',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+  return data.verification;
 }
 
 export async function createAdminCloudRoot(body: {
   key: string;
   label: string;
   path: string;
-}): Promise<AdminCloudRoot> {
-  const data = await backendFetch<{ root: AdminCloudRoot }>('/api/admin/cloud-roots', {
+  allowEphemeral?: boolean;
+}): Promise<{ root: AdminCloudRoot; verification?: AdminCloudRootVerification }> {
+  const data = await backendFetch<{
+    root: AdminCloudRoot;
+    verification?: AdminCloudRootVerification;
+  }>('/api/admin/cloud-roots', {
     method: 'POST',
     body: JSON.stringify(body),
   });
-  return data.root;
+  return data;
 }
 
 export async function updateAdminCloudRoot(
   id: string,
-  patch: { label?: string; enabled?: boolean; path?: string },
-): Promise<AdminCloudRoot> {
-  const data = await backendFetch<{ root: AdminCloudRoot }>(
-    `/api/admin/cloud-roots/${encodeURIComponent(id)}`,
-    { method: 'PATCH', body: JSON.stringify(patch) },
-  );
-  return data.root;
+  patch: { label?: string; enabled?: boolean; path?: string; allowEphemeral?: boolean },
+): Promise<{ root: AdminCloudRoot; verification?: AdminCloudRootVerification }> {
+  const data = await backendFetch<{
+    root: AdminCloudRoot;
+    verification?: AdminCloudRootVerification;
+  }>(`/api/admin/cloud-roots/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return data;
 }
 
 export async function deleteAdminCloudRoot(id: string): Promise<void> {
   await backendFetch(`/api/admin/cloud-roots/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export interface AdminDiscoveredMount {
+  path: string;
+  suggestedKey: string;
+  suggestedLabel: string;
+  fsType: string;
+  device: string;
+  readOnly: boolean;
+  totalGb: number | null;
+  availableGb: number | null;
+  alreadyAdded: boolean;
+  existingKey: string | null;
+  containsDefaultRoot: boolean;
+}
+
+export interface AdminDiscoveredMountsResponse {
+  inDocker: boolean;
+  mounts: AdminDiscoveredMount[];
+}
+
+export interface AdminCloudImportResult {
+  ok: boolean;
+  mode: 'copy' | 'move';
+  sourcePath: string;
+  targetUser: string;
+  targetRootKey: string;
+  foldersCreated: number;
+  filesImported: number;
+  filesUpdated: number;
+  filesSkipped: number;
+  bytesTransferred: number;
+  errors: string[];
+}
+
+export interface AdminCloudExportResult {
+  ok: boolean;
+  mode: 'copy' | 'move';
+  destPath: string;
+  sourceUser: string;
+  sourceRootKey: string;
+  foldersCreated: number;
+  filesExported: number;
+  filesSkipped: number;
+  bytesTransferred: number;
+  errors: string[];
+}
+
+export async function fetchAdminDiscoveredMounts(): Promise<AdminDiscoveredMountsResponse> {
+  return backendFetch<AdminDiscoveredMountsResponse>('/api/admin/cloud-roots/discovered');
+}
+
+export async function importAdminCloudFromDisk(body: {
+  sourcePath: string;
+  targetUserId: string;
+  targetRootKey: string;
+  targetFolderPath?: string;
+  mode: 'copy' | 'move';
+  conflict: 'skip' | 'overwrite';
+  ignoreQuota?: boolean;
+}): Promise<AdminCloudImportResult> {
+  return backendFetch<AdminCloudImportResult>('/api/admin/cloud-sync/import', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function exportAdminCloudToDisk(body: {
+  sourceUserId: string;
+  sourceRootKey: string;
+  sourceFolderPath?: string;
+  destPath: string;
+  mode: 'copy' | 'move';
+  conflict: 'skip' | 'overwrite';
+  allowEphemeral?: boolean;
+}): Promise<AdminCloudExportResult> {
+  return backendFetch<AdminCloudExportResult>('/api/admin/cloud-sync/export', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 export async function deleteAdminProfile(target: AdminUserRow): Promise<void> {
@@ -288,5 +418,31 @@ export async function handleAdminDataRequest(
   await backendFetch(`/api/admin/data-requests/${encodeURIComponent(requestId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ status, adminNote }),
+  });
+}
+
+export interface AdminVoiceTurnStatus {
+  configured: boolean;
+  source: 'env' | 'db' | null;
+  mode: 'cloudflare' | 'static' | 'secret' | null;
+  summary: string | null;
+}
+
+export type AdminVoiceTurnConfigPayload =
+  | { clear: true }
+  | { mode: 'cloudflare'; cfTokenId: string; cfApiToken: string }
+  | { mode: 'static'; turnUrls: string; username: string; credential: string }
+  | { mode: 'secret'; turnUrls: string; secret: string };
+
+export async function fetchAdminVoiceTurnStatus(): Promise<AdminVoiceTurnStatus> {
+  return backendFetch<AdminVoiceTurnStatus>('/api/admin/voice/turn-config');
+}
+
+export async function saveAdminVoiceTurnConfig(
+  payload: AdminVoiceTurnConfigPayload,
+): Promise<AdminVoiceTurnStatus> {
+  return backendFetch<AdminVoiceTurnStatus>('/api/admin/voice/turn-config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
   });
 }

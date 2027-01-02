@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  buildCloudFolderPath,
   cloudRawUrl,
+  cloudRootMountPath,
   createCloudFolder,
   deleteCloudFile,
   deleteCloudFolder,
+  emptyCloudTrash,
   getCloudRoots,
+  getCloudTrash,
   getCloudTree,
+  isDefaultCloudRoot,
+  restoreCloudTrashItem,
   revokeCloudShare,
   shareCloudFile,
   shareCloudFolder,
@@ -14,6 +20,7 @@ import {
   type CloudFileMeta,
   type CloudFolderMeta,
   type CloudRoot,
+  type CloudTrashPayload,
 } from '@/lib/cloudFiles';
 import { createGameStorage } from '@/lib/storage';
 import './CloudPage.css';
@@ -21,19 +28,7 @@ import './CloudPage.css';
 const cloudUi = createGameStorage('cloud');
 
 const ROOT_ID = 'root';
-
-function pathOf(folderById: Map<string, CloudFolderMeta>, id: string): string {
-  if (id === ROOT_ID) return '/';
-  const parts: string[] = [];
-  const seen = new Set<string>();
-  let cursor = folderById.get(id);
-  while (cursor && cursor.id !== ROOT_ID && !seen.has(cursor.id)) {
-    seen.add(cursor.id);
-    parts.unshift(cursor.name);
-    cursor = cursor.parentId ? folderById.get(cursor.parentId) : undefined;
-  }
-  return `/${parts.join('/')}`;
-}
+const TRASH_ID = '__trash__';
 
 function descendantIds(nodes: CloudFolderMeta[], id: string): Set<string> {
   const out = new Set<string>([id]);
@@ -275,9 +270,19 @@ export default function CloudPage() {
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   const [viewFile, setViewFile] = useState<CloudFileMeta | null>(null);
+  const [trashCount, setTrashCount] = useState(0);
+  const [trashData, setTrashData] = useState<CloudTrashPayload | null>(null);
+  const [trashBusy, setTrashBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = 'Cloud Storage — ORZ Games';
+  }, []);
+
+  const loadTrash = useCallback(async () => {
+    const data = await getCloudTrash();
+    setTrashData(data);
+    setTrashCount(data.folders.length + data.files.length);
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -290,6 +295,7 @@ export default function CloudPage() {
         setFiles(tree.files);
         setQuotaGb(tree.quotaGb);
         setUsedGb(tree.usedGb);
+        if (typeof tree.trashCount === 'number') setTrashCount(tree.trashCount);
         setActiveRootKey((prev) => {
           const stored = cloudUi.get<string | null>('rootKey', null);
           const pick =
@@ -305,6 +311,13 @@ export default function CloudPage() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (currentId !== TRASH_ID) return;
+    void loadTrash().catch((err) =>
+      setError(err instanceof Error ? err.message : 'Không tải được thùng rác.'),
+    );
+  }, [currentId, loadTrash]);
 
   useEffect(() => {
     void loadAll().catch((err) => setError(err instanceof Error ? err.message : 'Failed to load cloud.'));
@@ -325,7 +338,16 @@ export default function CloudPage() {
   }, [nodes, rootKey]);
   const currentFolder = currentId !== ROOT_ID ? folderById.get(currentId) ?? null : null;
   const usedPct = quotaGb > 0 ? Math.min(100, (usedGb / quotaGb) * 100) : 0;
-  const currentPath = useMemo(() => pathOf(folderById, currentId), [folderById, currentId]);
+  const currentPath = useMemo(
+    () =>
+      buildCloudFolderPath(
+        folderById,
+        currentId === ROOT_ID ? null : currentId,
+        rootKey ?? 'home',
+        roots,
+      ),
+    [folderById, currentId, rootKey, roots],
+  );
   const currentChildren = childrenByParent.get(currentId === ROOT_ID ? null : currentId) ?? [];
   const currentFiles = useMemo(
     () =>
@@ -380,18 +402,29 @@ export default function CloudPage() {
     }
   };
 
-  const deleteFolder = async (id: string) => {
+  const deleteFolder = async (id: string, permanent = false) => {
     const target = nodes.find((n) => n.id === id);
     if (!target) return;
-    if (!window.confirm(`Xóa thư mục "${target.name}" và toàn bộ nội dung bên trong?`)) return;
+    if (
+      permanent &&
+      !window.confirm(`Xóa VĨNH VIỄN thư mục "${target.name}" và toàn bộ bên trong? Không thể khôi phục.`)
+    ) {
+      return;
+    }
     setError(null);
+    setNotice(null);
     try {
-      await deleteCloudFolder(id);
+      await deleteCloudFolder(id, { permanent });
       const doomed = descendantIds(nodes, id);
       setNodes((prev) => prev.filter((n) => !doomed.has(n.id)));
       setFiles((prev) => prev.filter((f) => !(f.folderId && doomed.has(f.folderId))));
       if (doomed.has(currentId)) setCurrentId(ROOT_ID);
       await loadAll();
+      setNotice(
+        permanent
+          ? `Đã xóa vĩnh viễn "${target.name}".`
+          : `Đã chuyển "${target.name}" vào thùng rác.`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Xóa thư mục thất bại.');
     }
@@ -423,14 +456,77 @@ export default function CloudPage() {
     [currentFolder, loadAll, rootKey],
   );
 
-  const deleteFile = async (file: CloudFileMeta) => {
-    if (!window.confirm(`Xóa file "${file.name}"?`)) return;
+  const deleteFile = async (file: CloudFileMeta, permanent = false) => {
+    if (
+      permanent &&
+      !window.confirm(`Xóa VĨNH VIỄN file "${file.name}"? Không thể khôi phục.`)
+    ) {
+      return;
+    }
     setError(null);
+    setNotice(null);
     try {
-      await deleteCloudFile(file.id);
+      await deleteCloudFile(file.id, { permanent });
       await loadAll();
+      setNotice(
+        permanent
+          ? `Đã xóa vĩnh viễn "${file.name}".`
+          : `Đã chuyển "${file.name}" vào thùng rác.`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Xóa file thất bại.');
+    }
+  };
+
+  const restoreTrashItem = async (type: 'file' | 'folder', id: string, name: string) => {
+    setTrashBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await restoreCloudTrashItem(type, id);
+      await Promise.all([loadAll(), loadTrash()]);
+      setNotice(
+        res.restoredToRoot
+          ? `Đã khôi phục "${name}" về thư mục gốc.`
+          : `Đã khôi phục "${name}".`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Khôi phục thất bại.');
+    } finally {
+      setTrashBusy(false);
+    }
+  };
+
+  const purgeTrashItem = async (type: 'file' | 'folder', id: string, name: string) => {
+    if (!window.confirm(`Xóa VĨNH VIỄN "${name}"? Không thể khôi phục.`)) return;
+    setTrashBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (type === 'folder') await deleteCloudFolder(id, { permanent: true });
+      else await deleteCloudFile(id, { permanent: true });
+      await Promise.all([loadAll(), loadTrash()]);
+      setNotice(`Đã xóa vĩnh viễn "${name}".`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Xóa vĩnh viễn thất bại.');
+    } finally {
+      setTrashBusy(false);
+    }
+  };
+
+  const handleEmptyTrash = async () => {
+    if (!window.confirm('Dọn sạch toàn bộ thùng rác? Tất cả sẽ bị xóa vĩnh viễn.')) return;
+    setTrashBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await emptyCloudTrash();
+      await Promise.all([loadAll(), loadTrash()]);
+      setNotice(`Đã dọn sạch thùng rác (${res.deletedFolders} thư mục, ${res.deletedFiles} file).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể dọn sạch thùng rác.');
+    } finally {
+      setTrashBusy(false);
     }
   };
 
@@ -530,7 +626,10 @@ export default function CloudPage() {
                 setCurrentId(ROOT_ID);
               }}
             >
-              {r.label}
+              {cloudRootMountPath(r.key, roots)}
+              {r.label && r.label.toLowerCase() !== r.key.toLowerCase() && !isDefaultCloudRoot(r.key, roots)
+                ? ` · ${r.label}`
+                : ''}
             </button>
           ))}
         </div>
@@ -559,6 +658,14 @@ export default function CloudPage() {
         <div className="cloud-error" role="alert">
           <span>{error}</span>
           <button type="button" className="cloud-error-x" aria-label="Đóng thông báo lỗi" onClick={() => setError(null)}>
+            ✕
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="cloud-notice" role="status">
+          <span>{notice}</span>
+          <button type="button" className="cloud-error-x" aria-label="Đóng thông báo" onClick={() => setNotice(null)}>
             ✕
           </button>
         </div>
@@ -630,7 +737,8 @@ export default function CloudPage() {
                 ▾
               </span>
               <button type="button" className="cloud-tree-name" onClick={() => enterFolder(ROOT_ID)}>
-                🗄 <strong>/</strong>
+                {isDefaultCloudRoot(rootKey ?? 'home', roots) ? '🗄' : '💾'}{' '}
+                <strong>{cloudRootMountPath(rootKey ?? 'home', roots)}</strong>
               </button>
             </div>
             <TreeBranch
@@ -644,9 +752,108 @@ export default function CloudPage() {
               onDelete={(id) => void deleteFolder(id)}
             />
           </div>
+          <button
+            type="button"
+            className={`cloud-trash-nav ${currentId === TRASH_ID ? 'is-current' : ''}`}
+            onClick={() => setCurrentId(TRASH_ID)}
+          >
+            <span>🗑️ Thùng rác</span>
+            {trashCount > 0 && <span className="cloud-trash-pill">{trashCount}</span>}
+          </button>
         </aside>
 
         <section className="cloud-files-panel" aria-label="Files">
+          {currentId === TRASH_ID ? (
+            <>
+              <div className="cloud-files-toolbar">
+                <span className="cloud-path">🗑️ Thùng rác</span>
+                <span className="cloud-count">
+                  Tự động xóa vĩnh viễn sau {trashData?.retentionDays ?? 30} ngày
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={trashBusy}
+                  onClick={() => void loadTrash()}
+                >
+                  Làm mới
+                </button>
+                <button
+                  type="button"
+                  className="btn cloud-file-del"
+                  disabled={trashBusy || ((trashData?.folders.length ?? 0) === 0 && (trashData?.files.length ?? 0) === 0)}
+                  onClick={() => void handleEmptyTrash()}
+                >
+                  Dọn sạch thùng rác
+                </button>
+              </div>
+              <div className="cloud-files-list">
+                {!trashData || (trashData.folders.length === 0 && trashData.files.length === 0) ? (
+                  <div className="cloud-empty">
+                    <span aria-hidden="true">🗑️</span>
+                    <strong>Thùng rác trống</strong>
+                    <p>Các file và thư mục bị xóa sẽ nằm ở đây trước khi bị xóa vĩnh viễn.</p>
+                  </div>
+                ) : (
+                  <>
+                    {trashData.folders.map((folder) => (
+                      <div key={folder.id} className="cloud-file-row">
+                        <span className="cloud-file-open">
+                          {folder.template === 'md-project' ? '🧩' : '📁'} {folder.name}
+                        </span>
+                        <span className="cloud-file-meta">
+                          {folder.originalPath} · {folder.itemCount} file
+                        </span>
+                        <button
+                          type="button"
+                          className="btn cloud-row-share"
+                          disabled={trashBusy}
+                          onClick={() => void restoreTrashItem('folder', folder.id, folder.name)}
+                        >
+                          ↩ Khôi phục
+                        </button>
+                        <button
+                          type="button"
+                          className="btn cloud-file-del"
+                          disabled={trashBusy}
+                          onClick={() => void purgeTrashItem('folder', folder.id, folder.name)}
+                        >
+                          Xóa vĩnh viễn
+                        </button>
+                      </div>
+                    ))}
+                    {trashData.files.map((file) => (
+                      <div key={file.id} className="cloud-file-row">
+                        <span className="cloud-file-open">
+                          {file.kind === 'tex' ? '📄' : file.kind === 'md' ? '📝' : file.kind === 'image' ? '🖼️' : '📦'} {file.name}
+                        </span>
+                        <span className="cloud-file-meta">
+                          {file.originalPath} · {formatBytes(file.sizeBytes)}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn cloud-row-share"
+                          disabled={trashBusy}
+                          onClick={() => void restoreTrashItem('file', file.id, file.name)}
+                        >
+                          ↩ Khôi phục
+                        </button>
+                        <button
+                          type="button"
+                          className="btn cloud-file-del"
+                          disabled={trashBusy}
+                          onClick={() => void purgeTrashItem('file', file.id, file.name)}
+                        >
+                          Xóa vĩnh viễn
+                        </button>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            </>
+          ) : (
+          <>
           <div className="cloud-files-toolbar">
             <span className="cloud-path" title={currentPath}>{currentPath}</span>
             <span className="cloud-count">{currentChildren.length} thư mục · {currentFiles.length} file</span>
@@ -735,6 +942,8 @@ export default function CloudPage() {
               </>
             )}
           </div>
+          </>
+          )}
         </section>
       </div>
 

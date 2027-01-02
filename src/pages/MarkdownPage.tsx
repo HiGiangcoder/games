@@ -309,13 +309,21 @@ export default function MarkdownPage() {
   const { fileId, folderId } = useParams<{ fileId?: string; folderId?: string }>();
   const [searchParams] = useSearchParams();
   const queryFileId = searchParams.get('file');
+  const shareToken = searchParams.get('share');
+  const rootKey = searchParams.get('root');
 
   useEffect(() => {
     document.title = 'Markdown Workspace — ORZ Games';
   }, []);
 
   return (
-    <WorkspaceShell kind="markdown" routeFolderId={folderId ?? null} routeFileId={fileId ?? queryFileId ?? null}>
+    <WorkspaceShell
+      kind="markdown"
+      routeFolderId={folderId ?? null}
+      routeFileId={fileId ?? queryFileId ?? null}
+      routeShareToken={shareToken}
+      routeRootKey={rootKey}
+    >
       <MarkdownPanes />
     </WorkspaceShell>
   );

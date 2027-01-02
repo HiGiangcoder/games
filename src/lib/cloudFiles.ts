@@ -8,6 +8,79 @@ export interface CloudRoot {
   label: string;
 }
 
+/** Return the key of the default root disk (`home`, or the first available root). */
+export function defaultCloudRootKey(roots: readonly CloudRoot[]): string {
+  return roots.find((r) => r.key === 'home')?.key ?? roots[0]?.key ?? 'home';
+}
+
+/** True when `rootKey` refers to the default root mount (`/root`). */
+export function isDefaultCloudRoot(rootKey: string, roots: readonly CloudRoot[] = []): boolean {
+  if (rootKey === 'home' || rootKey === 'root') return true;
+  return roots.length > 0 && defaultCloudRootKey(roots) === rootKey;
+}
+
+/** Canonical mount path for a storage root: `/root` for default, `/<key>` for additional disks. */
+export function cloudRootMountPath(rootKey: string, roots: readonly CloudRoot[] = []): string {
+  return isDefaultCloudRoot(rootKey, roots) ? '/root' : `/${rootKey}`;
+}
+
+/** Build the full canonical path (`/root`, `/root/project`, `/<disk>/folder`). */
+export function buildCloudFolderPath(
+  folderById: Map<string, CloudFolderMeta>,
+  folderId: string | null,
+  rootKey: string,
+  roots: readonly CloudRoot[] = [],
+): string {
+  const resolvedRootKey = (folderId ? folderById.get(folderId)?.rootKey : null) ?? rootKey;
+  const mount = cloudRootMountPath(resolvedRootKey, roots);
+  if (!folderId) return mount;
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  let cursor = folderById.get(folderId);
+  while (cursor && !seen.has(cursor.id)) {
+    seen.add(cursor.id);
+    parts.unshift(cursor.name);
+    cursor = cursor.parentId ? folderById.get(cursor.parentId) : undefined;
+  }
+  return parts.length > 0 ? `${mount}/${parts.join('/')}` : mount;
+}
+
+/**
+ * Parse a user-entered cloud/workspace path:
+ * - `""` or `"/"` -> `/root` (default root)
+ * - `"/root/a/b"` -> default root, `["a", "b"]`
+ * - `"/<diskKey>/a/b"` (or matching disk label) -> that disk, `["a", "b"]`
+ * - `"/a/b"` (unknown first segment with leading slash) -> `/root`, `["a", "b"]`
+ * - `"a/b"` (relative) -> `fallbackRootKey`, `["a", "b"]`
+ */
+export function parseCloudPathInput(
+  raw: string,
+  roots: readonly CloudRoot[],
+  fallbackRootKey: string,
+): { rootKey: string; pathParts: string[] } {
+  const trimmed = raw.trim();
+  const defaultKey = defaultCloudRootKey(roots);
+  const leadingSlash = trimmed.startsWith('/');
+  const parts = trimmed.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  if (parts.length === 0) {
+    return { rootKey: defaultKey, pathParts: [] };
+  }
+  const firstLower = parts[0].toLowerCase();
+  if (firstLower === 'root') {
+    return { rootKey: defaultKey, pathParts: parts.slice(1) };
+  }
+  const matched = roots.find(
+    (r) => r.key.toLowerCase() === firstLower || r.label.toLowerCase() === firstLower,
+  );
+  if (matched) {
+    return { rootKey: matched.key, pathParts: parts.slice(1) };
+  }
+  return {
+    rootKey: leadingSlash ? defaultKey : fallbackRootKey,
+    pathParts: parts,
+  };
+}
+
 export interface CloudShareMeta {
   token: string;
   permission: 'view' | 'edit';
@@ -45,6 +118,36 @@ export interface CloudTree {
   files: CloudFileMeta[];
   quotaGb: number;
   usedGb: number;
+  trashCount?: number;
+}
+
+export interface CloudTrashFolder {
+  id: string;
+  rootKey: string;
+  parentId: string | null;
+  name: string;
+  template: string | null;
+  deletedAt: string;
+  originalPath: string;
+  itemCount: number;
+}
+
+export interface CloudTrashFile {
+  id: string;
+  folderId: string | null;
+  rootKey: string;
+  name: string;
+  kind: CloudFileKind;
+  source: CloudFileSource;
+  sizeBytes: number;
+  deletedAt: string;
+  originalPath: string;
+}
+
+export interface CloudTrashPayload {
+  retentionDays: number;
+  folders: CloudTrashFolder[];
+  files: CloudTrashFile[];
 }
 
 export interface CloudShareResult {
@@ -107,8 +210,12 @@ export async function createCloudFolder(body: {
   return data.folder;
 }
 
-export async function deleteCloudFolder(id: string): Promise<void> {
-  await backendFetch(`/api/cloud/folders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export async function deleteCloudFolder(
+  id: string,
+  options?: { permanent?: boolean },
+): Promise<void> {
+  const qs = options?.permanent ? '?permanent=1' : '';
+  await backendFetch(`/api/cloud/folders/${encodeURIComponent(id)}${qs}`, { method: 'DELETE' });
 }
 
 export async function getCloudFile(id: string): Promise<CloudFileDoc> {
@@ -141,8 +248,37 @@ export async function saveCloudFile(
   return data.file;
 }
 
-export async function deleteCloudFile(id: string): Promise<void> {
-  await backendFetch(`/api/cloud/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export async function deleteCloudFile(
+  id: string,
+  options?: { permanent?: boolean },
+): Promise<void> {
+  const qs = options?.permanent ? '?permanent=1' : '';
+  await backendFetch(`/api/cloud/files/${encodeURIComponent(id)}${qs}`, { method: 'DELETE' });
+}
+
+export async function getCloudTrash(): Promise<CloudTrashPayload> {
+  return backendFetch<CloudTrashPayload>('/api/cloud/trash');
+}
+
+export async function restoreCloudTrashItem(
+  type: 'file' | 'folder',
+  id: string,
+): Promise<{ ok: boolean; restoredToRoot?: boolean }> {
+  return backendFetch<{ ok: boolean; restoredToRoot?: boolean }>('/api/cloud/trash/restore', {
+    method: 'POST',
+    body: JSON.stringify({ type, id }),
+  });
+}
+
+export async function emptyCloudTrash(): Promise<{
+  ok: boolean;
+  deletedFiles: number;
+  deletedFolders: number;
+}> {
+  return backendFetch<{ ok: boolean; deletedFiles: number; deletedFolders: number }>(
+    '/api/cloud/trash/empty',
+    { method: 'POST', body: JSON.stringify({}) },
+  );
 }
 
 /** Upload a binary file (image etc.) as a raw request body. */
@@ -260,6 +396,64 @@ export async function fetchSharePdfObjectUrl(
 /** Fetch any shared file's raw bytes as a blob URL (PDF preview in a share). */
 export async function fetchSharedRawObjectUrl(token: string, fileId: string): Promise<string> {
   return fetchBlobObjectUrl(cloudRawUrl(fileId, token), 'Chưa tải được file đã chia sẻ.');
+}
+
+/** Fetch a shared text file's source content (for editing in workspace). */
+export async function fetchSharedTextContent(token: string, fileId: string): Promise<string> {
+  const response = await fetch(backendUrl(cloudRawUrl(fileId, token)), {
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    throw new Error(`Không tải được nội dung file (${response.status}).`);
+  }
+  return response.text();
+}
+
+/** Compile a .tex file inside an edit-shared folder/file. */
+export async function compileSharedFile(
+  token: string,
+  fileId: string,
+  engine: LatexEngine,
+): Promise<LatexCompileResult> {
+  return backendFetch<LatexCompileResult>(`/api/cloud/shares/${encodeURIComponent(token)}/compile`, {
+    method: 'POST',
+    body: JSON.stringify({ fileId, engine }),
+  });
+}
+
+/** Fetch the latest cached PDF for a shared .tex file without re-compiling. Returns null if none exists. */
+export async function fetchCachedSharePdfObjectUrl(
+  token: string,
+  fileId: string,
+  engine: LatexEngine,
+  version: string | number,
+): Promise<string | null> {
+  const params = new URLSearchParams({ id: fileId, engine, cached: '1', v: String(version) });
+  const response = await fetch(
+    backendUrl(`/api/cloud/shares/${encodeURIComponent(token)}/pdf?${params.toString()}`),
+    { credentials: 'same-origin' },
+  );
+  if (response.status === 204 || !response.ok) return null;
+  const blob = await response.blob();
+  if (blob.size === 0) return null;
+  return URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+}
+
+/** Fetch the latest cached PDF for a .tex file without re-compiling. Returns null if none exists. */
+export async function fetchCachedCloudPdfObjectUrl(
+  id: string,
+  engine: LatexEngine,
+  version: string | number,
+): Promise<string | null> {
+  const params = new URLSearchParams({ engine, cached: '1', v: String(version) });
+  const response = await fetch(
+    backendUrl(`/api/cloud/files/${encodeURIComponent(id)}/pdf?${params.toString()}`),
+    { credentials: 'same-origin' },
+  );
+  if (response.status === 204 || !response.ok) return null;
+  const blob = await response.blob();
+  if (blob.size === 0) return null;
+  return URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
 }
 
 /** Compile a .tex file (and its project neighbours) with pdflatex/xelatex. */

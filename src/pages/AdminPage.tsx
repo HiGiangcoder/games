@@ -8,17 +8,22 @@ import {
   deleteAdminCloudRoot,
   deleteAdminMessage,
   deleteAdminProfile,
+  exportAdminCloudToDisk,
   fetchAdminCloudRoots,
   fetchAdminDataRequests,
+  fetchAdminDiscoveredMounts,
   fetchAdminHiddenGames,
   fetchAdminLogs,
   fetchAdminMessages,
   fetchAdminReports,
   fetchAdminSearchAiStatus,
   fetchAdminUsers,
+  fetchAdminVoiceTurnStatus,
   handleAdminDataRequest,
+  importAdminCloudFromDisk,
   resolveAdminReport,
   saveAdminSearchAiConfig,
+  saveAdminVoiceTurnConfig,
   setAdminGameHidden,
   setAdminUserCfAiEnabled,
   setAdminUserDisabled,
@@ -26,14 +31,20 @@ import {
   setAdminUserSearchAiEnabled,
   setAdminUserStorageQuota,
   updateAdminCloudRoot,
+  verifyAdminCloudRoot,
+  type AdminCloudExportResult,
+  type AdminCloudImportResult,
   type AdminCloudRoot,
+  type AdminCloudRootVerification,
   type AdminDataRequestRow,
+  type AdminDiscoveredMount,
   type AdminHiddenGameRow,
   type AdminLogRow,
   type AdminMessageRow,
   type AdminReportRow,
   type AdminSearchAiStatus,
   type AdminUserRow,
+  type AdminVoiceTurnStatus,
 } from '@/lib/admin';
 import './AdminPage.css';
 
@@ -77,9 +88,37 @@ export function AdminPage() {
   const [gameQuery, setGameQuery] = useState('');
   const [gameFilter, setGameFilter] = useState<'all' | 'visible' | 'hidden'>('all');
   const [rootDraft, setRootDraft] = useState({ key: '', label: '', path: '' });
+  const [rootVerify, setRootVerify] = useState<{
+    label: string;
+    result: AdminCloudRootVerification;
+  } | null>(null);
+  const [rootChecksById, setRootChecksById] = useState<Record<string, AdminCloudRootVerification>>({});
+  const [discoveredMounts, setDiscoveredMounts] = useState<AdminDiscoveredMount[]>([]);
+  const [inDockerEnv, setInDockerEnv] = useState(false);
+  const [syncDirection, setSyncDirection] = useState<'import' | 'export'>('import');
+  const [syncUserId, setSyncUserId] = useState('');
+  const [syncRootKey, setSyncRootKey] = useState('home');
+  const [syncFolderPath, setSyncFolderPath] = useState('');
+  const [syncHostPath, setSyncHostPath] = useState('');
+  const [syncMode, setSyncMode] = useState<'copy' | 'move'>('copy');
+  const [syncConflict, setSyncConflict] = useState<'skip' | 'overwrite'>('skip');
+  const [syncIgnoreQuota, setSyncIgnoreQuota] = useState(false);
+  const [syncResult, setSyncResult] = useState<
+    | { kind: 'import'; data: AdminCloudImportResult }
+    | { kind: 'export'; data: AdminCloudExportResult }
+    | null
+  >(null);
   const [searchStatus, setSearchStatus] = useState<AdminSearchAiStatus | null>(null);
   const [searchApiKeyDraft, setSearchApiKeyDraft] = useState('');
   const [showSearchKey, setShowSearchKey] = useState(false);
+  const [turnStatus, setTurnStatus] = useState<AdminVoiceTurnStatus | null>(null);
+  const [turnMode, setTurnMode] = useState<'cloudflare' | 'static' | 'secret'>('cloudflare');
+  const [turnCfTokenId, setTurnCfTokenId] = useState('');
+  const [turnCfApiToken, setTurnCfApiToken] = useState('');
+  const [turnUrls, setTurnUrls] = useState('');
+  const [turnUser, setTurnUser] = useState('');
+  const [turnCredential, setTurnCredential] = useState('');
+  const [turnSecret, setTurnSecret] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -105,10 +144,27 @@ export function AdminPage() {
       setDataRequests(nextDataRequests);
       setLogs(nextLogs);
       fetchAdminCloudRoots()
-        .then(setCloudRoots)
+        .then((list) => {
+          setCloudRoots(list);
+          setSyncRootKey((prev) =>
+            prev && list.some((r) => r.key === prev) ? prev : list[0]?.key ?? 'home',
+          );
+        })
+        .catch(() => undefined);
+      fetchAdminDiscoveredMounts()
+        .then((res) => {
+          setInDockerEnv(res.inDocker);
+          setDiscoveredMounts(res.mounts ?? []);
+        })
         .catch(() => undefined);
       fetchAdminSearchAiStatus()
         .then(setSearchStatus)
+        .catch(() => undefined);
+      fetchAdminVoiceTurnStatus()
+        .then((res) => {
+          setTurnStatus(res);
+          if (res.mode) setTurnMode(res.mode);
+        })
         .catch(() => undefined);
       fetchAdminHiddenGames()
         .then((res) => setHiddenGameRows(res.rows))
@@ -454,6 +510,7 @@ export function AdminPage() {
       )}
 
       {activeTab === 'ai' && (
+        <>
         <section className="admin-card">
           <div className="admin-card-head">
             <h2>
@@ -570,6 +627,195 @@ export function AdminPage() {
             </form>
           )}
         </section>
+
+        <section className="admin-card" style={{ marginTop: 16 }}>
+          <div className="admin-card-head">
+            <h2>🎙️ Voice &amp; Screen Share TURN Server (Tùy chọn)</h2>
+            <span className={`admin-pill ${turnStatus?.configured ? 'is-ok' : ''}`}>
+              {turnStatus?.configured
+                ? `Đã cấu hình (${turnStatus.mode ?? 'custom'})`
+                : 'Đang dùng Relay tự động'}
+            </span>
+          </div>
+          <p className="admin-muted admin-ai-desc">
+            Voice chat tự động chuyển sang <strong>Server Relay</strong> tích hợp sẵn khi P2P bị chặn
+            bởi NAT/firewall (4G/Wi-Fi/VPN) — không cần cấu hình thêm vẫn nói chuyện được. Cấu hình
+            TURN server bên dưới chỉ cần khi bạn muốn ưu tiên độ trễ thấp hơn hoặc chia sẻ màn hình
+            (video) xuyên mạng 4G/VPN. Thông tin được mã hóa AES-256-GCM trong SQLite.
+          </p>
+
+          {turnStatus?.configured && turnStatus.summary && (
+            <p className="admin-muted" style={{ marginTop: 8 }}>
+              Hiện tại: <code>{turnStatus.summary}</code>{' '}
+              {turnStatus.source === 'env' ? '(từ biến môi trường server)' : '(lưu trong database)'}
+            </p>
+          )}
+
+          {turnStatus?.source === 'env' ? (
+            <p className="admin-muted" style={{ marginTop: 12 }}>
+              TURN đang được nạp từ biến môi trường (<code>TURN_URLS</code> hoặc{' '}
+              <code>CLOUDFLARE_TURN_TOKEN_ID</code>).
+            </p>
+          ) : (
+            <form
+              className="admin-ai-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAction(
+                  'voice-turn-config',
+                  async () => {
+                    const next =
+                      turnMode === 'cloudflare'
+                        ? await saveAdminVoiceTurnConfig({
+                            mode: 'cloudflare',
+                            cfTokenId: turnCfTokenId.trim(),
+                            cfApiToken: turnCfApiToken.trim(),
+                          })
+                        : turnMode === 'static'
+                          ? await saveAdminVoiceTurnConfig({
+                              mode: 'static',
+                              turnUrls: turnUrls.trim(),
+                              username: turnUser.trim(),
+                              credential: turnCredential.trim(),
+                            })
+                          : await saveAdminVoiceTurnConfig({
+                              mode: 'secret',
+                              turnUrls: turnUrls.trim(),
+                              secret: turnSecret.trim(),
+                            });
+                    setTurnStatus(next);
+                    setTurnCfTokenId('');
+                    setTurnCfApiToken('');
+                    setTurnCredential('');
+                    setTurnSecret('');
+                  },
+                  'Đã lưu cấu hình TURN server (mã hóa AES-256-GCM).',
+                );
+              }}
+            >
+              <label className="admin-ai-field">
+                <span>Loại TURN Server</span>
+                <select
+                  value={turnMode}
+                  onChange={(e) => setTurnMode(e.target.value as 'cloudflare' | 'static' | 'secret')}
+                >
+                  <option value="cloudflare">Cloudflare Calls TURN (Token ID + API Token)</option>
+                  <option value="static">Custom TURN (Username + Credential)</option>
+                  <option value="secret">Custom TURN (coturn Shared Secret)</option>
+                </select>
+              </label>
+
+              {turnMode === 'cloudflare' && (
+                <>
+                  <label className="admin-ai-field">
+                    <span>Cloudflare TURN Token ID</span>
+                    <input
+                      type="text"
+                      value={turnCfTokenId}
+                      onChange={(e) => setTurnCfTokenId(e.target.value)}
+                      placeholder="Nhập TURN Token ID từ Cloudflare Calls…"
+                    />
+                  </label>
+                  <label className="admin-ai-field">
+                    <span>Cloudflare TURN API Token</span>
+                    <input
+                      type="password"
+                      value={turnCfApiToken}
+                      onChange={(e) => setTurnCfApiToken(e.target.value)}
+                      placeholder="Nhập TURN API Token…"
+                    />
+                  </label>
+                </>
+              )}
+
+              {turnMode === 'static' && (
+                <>
+                  <label className="admin-ai-field">
+                    <span>TURN URLs (phân cách bằng dấu phẩy)</span>
+                    <input
+                      type="text"
+                      value={turnUrls}
+                      onChange={(e) => setTurnUrls(e.target.value)}
+                      placeholder="turn:example.com:3478?transport=udp, turns:example.com:5349"
+                    />
+                  </label>
+                  <label className="admin-ai-field">
+                    <span>Username</span>
+                    <input
+                      type="text"
+                      value={turnUser}
+                      onChange={(e) => setTurnUser(e.target.value)}
+                      placeholder="TURN username…"
+                    />
+                  </label>
+                  <label className="admin-ai-field">
+                    <span>Credential</span>
+                    <input
+                      type="password"
+                      value={turnCredential}
+                      onChange={(e) => setTurnCredential(e.target.value)}
+                      placeholder="TURN password / credential…"
+                    />
+                  </label>
+                </>
+              )}
+
+              {turnMode === 'secret' && (
+                <>
+                  <label className="admin-ai-field">
+                    <span>TURN URLs (phân cách bằng dấu phẩy)</span>
+                    <input
+                      type="text"
+                      value={turnUrls}
+                      onChange={(e) => setTurnUrls(e.target.value)}
+                      placeholder="turn:example.com:3478?transport=udp, turns:example.com:5349"
+                    />
+                  </label>
+                  <label className="admin-ai-field">
+                    <span>Shared Secret (coturn static-auth-secret)</span>
+                    <input
+                      type="password"
+                      value={turnSecret}
+                      onChange={(e) => setTurnSecret(e.target.value)}
+                      placeholder="Shared secret…"
+                    />
+                  </label>
+                </>
+              )}
+
+              <div className="admin-actions">
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busyId === 'voice-turn-config'}
+                >
+                  {busyId === 'voice-turn-config' ? 'Đang lưu…' : 'Lưu cấu hình TURN'}
+                </button>
+                {turnStatus?.configured && turnStatus.source === 'db' && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busyId === 'voice-turn-config'}
+                    onClick={() => {
+                      if (!window.confirm('Xóa cấu hình TURN server khỏi database?')) return;
+                      void runAction(
+                        'voice-turn-config',
+                        async () => {
+                          const next = await saveAdminVoiceTurnConfig({ clear: true });
+                          setTurnStatus(next);
+                        },
+                        'Đã xóa cấu hình TURN server.',
+                      );
+                    }}
+                  >
+                    Xóa TURN
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+        </section>
+        </>
       )}
 
       {activeTab === 'moderation' && (
@@ -1044,6 +1290,7 @@ export function AdminPage() {
       )}
 
       {activeTab === 'ai' && (
+        <>
         <section className="admin-card">
           <div className="admin-card-head">
             <h2>
@@ -1160,6 +1407,7 @@ export function AdminPage() {
             </form>
           )}
         </section>
+        </>
       )}
 
       {activeTab === 'moderation' && (
@@ -1234,127 +1482,649 @@ export function AdminPage() {
       )}
 
       {activeTab === 'storage' && (
+        <>
         <section className="admin-card">
           <div className="admin-card-head">
             <h2>Ổ cứng Cloud ({cloudRoots.length})</h2>
-          <form
-            className="admin-search"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!rootDraft.key.trim() || !rootDraft.label.trim() || !rootDraft.path.trim()) return;
-              void runAction(
-                'cloud-root-new',
-                async () => {
-                  await createAdminCloudRoot({
-                    key: rootDraft.key.trim(),
-                    label: rootDraft.label.trim(),
-                    path: rootDraft.path.trim(),
-                  });
-                  setRootDraft({ key: '', label: '', path: '' });
-                },
-                'Đã thêm ổ cứng mới.',
-              );
-            }}
-          >
-            <input
-              value={rootDraft.key}
-              onChange={(e) => setRootDraft((d) => ({ ...d, key: e.target.value }))}
-              placeholder="key (vd ssd2)"
-              aria-label="Disk key"
-            />
-            <input
-              value={rootDraft.label}
-              onChange={(e) => setRootDraft((d) => ({ ...d, label: e.target.value }))}
-              placeholder="Nhãn hiển thị"
-              aria-label="Disk label"
-            />
-            <input
-              value={rootDraft.path}
-              onChange={(e) => setRootDraft((d) => ({ ...d, path: e.target.value }))}
-              placeholder="Đường dẫn tuyệt đối (vd /mnt/SSD2/cloud)"
-              aria-label="Disk path"
-              style={{ minWidth: 220 }}
-            />
-            <button type="submit" className="btn" disabled={busyId === 'cloud-root-new'}>
-              Thêm ổ
-            </button>
-          </form>
-        </div>
-        <div className="admin-table-wrap">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Key</th>
-                <th>Nhãn</th>
-                <th>Đường dẫn</th>
-                <th>Trạng thái</th>
-                <th>Thao tác</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cloudRoots.map((root) => (
-                <tr key={root.id}>
-                  <td>
-                    <strong>{root.key}</strong>
-                  </td>
-                  <td>{root.label}</td>
-                  <td>
-                    <span className="admin-muted">{root.path}</span>
-                  </td>
-                  <td>
-                    {root.enabled ? (
-                      <span className="admin-badge">Đang dùng</span>
+            <form
+              className="admin-search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!rootDraft.key.trim() || !rootDraft.label.trim() || !rootDraft.path.trim()) return;
+                void (async () => {
+                  setBusyId('cloud-root-new');
+                  setError(null);
+                  setNotice(null);
+                  try {
+                    const res = await createAdminCloudRoot({
+                      key: rootDraft.key.trim(),
+                      label: rootDraft.label.trim(),
+                      path: rootDraft.path.trim(),
+                    });
+                    if (res.verification) {
+                      setRootVerify({
+                        label: `/${res.root.key === 'home' ? 'root' : res.root.key}`,
+                        result: res.verification,
+                      });
+                      setRootChecksById((prev) => ({ ...prev, [res.root.id]: res.verification! }));
+                    }
+                    setRootDraft({ key: '', label: '', path: '' });
+                    const parts = [
+                      `Đã thêm ổ /${res.root.key === 'home' ? 'root' : res.root.key} và xác minh ghi/đọc thành công`,
+                      res.verification?.mount.fsType ? res.verification.mount.fsType : null,
+                      res.verification?.space.availableGb != null
+                        ? `trống ${res.verification.space.availableGb.toFixed(2)} GB`
+                        : null,
+                      res.verification ? `${res.verification.latencyMs}ms` : null,
+                    ].filter(Boolean);
+                    setNotice(`${parts.join(' · ')}.`);
+                    await loadAll();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Không thể thêm ổ cứng.');
+                  } finally {
+                    setBusyId(null);
+                  }
+                })();
+              }}
+            >
+              <input
+                value={rootDraft.key}
+                onChange={(e) => setRootDraft((d) => ({ ...d, key: e.target.value }))}
+                placeholder="key (vd ssd2)"
+                aria-label="Disk key"
+              />
+              <input
+                value={rootDraft.label}
+                onChange={(e) => setRootDraft((d) => ({ ...d, label: e.target.value }))}
+                placeholder="Nhãn hiển thị"
+                aria-label="Disk label"
+              />
+              <input
+                value={rootDraft.path}
+                onChange={(e) => setRootDraft((d) => ({ ...d, path: e.target.value }))}
+                placeholder="Đường dẫn tuyệt đối (vd /mnt/SSD2/cloud)"
+                aria-label="Disk path"
+                style={{ minWidth: 220 }}
+              />
+              <button
+                type="button"
+                className="btn"
+                disabled={busyId === 'cloud-root-verify' || !rootDraft.path.trim()}
+                onClick={() =>
+                  void (async () => {
+                    setBusyId('cloud-root-verify');
+                    setError(null);
+                    setNotice(null);
+                    try {
+                      const result = await verifyAdminCloudRoot({ path: rootDraft.path.trim() });
+                      const mountName = rootDraft.key.trim().toLowerCase() || 'preview';
+                      setRootVerify({ label: `/${mountName}`, result });
+                      if (result.ok) {
+                        setNotice(
+                          `Kiểm tra ${rootDraft.path.trim()} thành công (${result.latencyMs}ms${result.space.availableGb != null ? ` · trống ${result.space.availableGb.toFixed(2)} GB` : ''}).`,
+                        );
+                      } else {
+                        setError(result.error || 'Kiểm tra đường dẫn thất bại.');
+                      }
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Không thể kiểm tra đường dẫn.');
+                    } finally {
+                      setBusyId(null);
+                    }
+                  })()
+                }
+              >
+                {busyId === 'cloud-root-verify' ? 'Đang kiểm tra…' : '🔍 Kiểm tra'}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busyId === 'cloud-root-new'}>
+                {busyId === 'cloud-root-new' ? 'Đang xác minh…' : 'Thêm ổ'}
+              </button>
+            </form>
+          </div>
+          <p className="admin-muted" style={{ margin: '0 0 10px', fontSize: '0.82rem' }}>
+            Đường dẫn mount dự kiến:{' '}
+            <code>/{rootDraft.key.trim().toLowerCase() || 'name'}</code> · Khi bấm{' '}
+            <strong>Thêm ổ</strong> hoặc <strong>Kiểm tra</strong>, server sẽ tạo tệp thử, đọc lại
+            khớp 100%, xóa tệp tạm, kiểm tra mount point / Docker overlay và dung lượng trống.
+          </p>
+
+          <div className="admin-mounts-box">
+            <div className="admin-mounts-head">
+              <strong>💡 Ổ cứng / phân vùng đã mount (tự phát hiện)</strong>
+              <button
+                type="button"
+                className="btn"
+                disabled={busyId === 'cloud-mounts-scan'}
+                onClick={() =>
+                  void (async () => {
+                    setBusyId('cloud-mounts-scan');
+                    try {
+                      const res = await fetchAdminDiscoveredMounts();
+                      setInDockerEnv(res.inDocker);
+                      setDiscoveredMounts(res.mounts ?? []);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Không quét được ổ mount.');
+                    } finally {
+                      setBusyId(null);
+                    }
+                  })()
+                }
+              >
+                {busyId === 'cloud-mounts-scan' ? 'Đang quét…' : '↻ Quét ổ mount'}
+              </button>
+            </div>
+            {discoveredMounts.length > 0 ? (
+              <div className="admin-mounts-list">
+                {discoveredMounts.map((m) => (
+                  <div
+                    key={m.path}
+                    className={`admin-mount-chip ${m.alreadyAdded ? 'is-added' : ''}`}
+                  >
+                    <div className="admin-mount-info">
+                      <strong>
+                        💾 <code>{m.path}</code>
+                      </strong>
+                      <span>
+                        {m.fsType}
+                        {m.availableGb != null && m.totalGb != null
+                          ? ` · trống ${m.availableGb.toFixed(1)} / ${m.totalGb.toFixed(1)} GB`
+                          : ''}
+                        {m.readOnly ? ' · ⚠ Chỉ đọc (ro)' : ''}
+                        {m.containsDefaultRoot ? ' · chứa /root' : ''}
+                      </span>
+                    </div>
+                    {m.alreadyAdded ? (
+                      <span className="admin-badge">
+                        ✓ /{m.existingKey === 'home' ? 'root' : m.existingKey}
+                      </span>
                     ) : (
-                      <span className="admin-badge admin-badge-disabled">Đã tắt</span>
-                    )}
-                  </td>
-                  <td>
-                    <div className="admin-actions">
                       <button
                         type="button"
                         className="btn"
-                        disabled={busyId === root.id}
-                          onClick={() =>
-                          void runAction(
-                            root.id,
-                            async () => {
-                              await updateAdminCloudRoot(root.id, { enabled: !root.enabled });
-                            },
-                            root.enabled ? `Đã tắt ổ ${root.key}.` : `Đã bật ổ ${root.key}.`,
-                          )
+                        onClick={() =>
+                          setRootDraft({
+                            key: m.suggestedKey,
+                            label: m.suggestedLabel,
+                            path: m.path,
+                          })
                         }
                       >
-                        {root.enabled ? 'Tắt' : 'Bật'}
+                        Điền vào form
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger"
-                        disabled={busyId === root.id}
-                        onClick={() => {
-                          if (window.confirm(`Xóa ổ "${root.key}"? (chỉ khi ổ trống)`)) {
-                            void runAction(
-                              root.id,
-                              () => deleteAdminCloudRoot(root.id),
-                              `Đã xóa ổ ${root.key}.`,
-                            );
-                          }
-                        }}
-                      >
-                        Xóa
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {cloudRoots.length === 0 && (
-                <tr>
-                  <td colSpan={5}>Chưa có ổ cứng nào.</td>
-                </tr>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="admin-muted" style={{ margin: 0, fontSize: '0.8rem' }}>
+                Chưa phát hiện ổ cứng ngoài nào được mount vào container.
+              </p>
+            )}
+            {inDockerEnv &&
+              !discoveredMounts.some((m) => !m.containsDefaultRoot && !m.alreadyAdded) && (
+                <details className="admin-mounts-guide">
+                  <summary>Cách mount ổ cứng ngoài qua docker-compose.override.yml</summary>
+                  <pre>{`services:
+  orz-api:
+    volumes:
+      - /mnt/HDD1/orz-cloud:/disks/hdd1:rw`}</pre>
+                </details>
               )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+          </div>
+
+          {rootVerify && (
+            <div
+              className={`admin-storage-verify ${rootVerify.result.ok ? 'is-ok' : 'is-fail'}`}
+              role="status"
+            >
+              <div className="admin-storage-verify-head">
+                <strong>
+                  {rootVerify.result.ok ? '✓ Hoạt động tốt' : '✕ Kiểm tra thất bại'} —{' '}
+                  {rootVerify.label} ({rootVerify.result.latencyMs} ms)
+                </strong>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setRootVerify(null)}
+                  aria-label="Đóng kết quả kiểm tra"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="admin-storage-checks">
+                {[
+                  { label: 'Đường dẫn hợp lệ', ok: rootVerify.result.checks.validPath },
+                  { label: 'Thư mục sẵn sàng', ok: rootVerify.result.checks.directoryReady },
+                  { label: 'Ghi tệp thử', ok: rootVerify.result.checks.writeOk },
+                  { label: 'Đọc lại khớp 100%', ok: rootVerify.result.checks.readBackOk },
+                  { label: 'Xóa tệp tạm', ok: rootVerify.result.checks.deleteOk },
+                ].map((item) => (
+                  <span
+                    key={item.label}
+                    className={`admin-storage-check-pill ${item.ok ? 'is-ok' : 'is-fail'}`}
+                  >
+                    {item.ok ? '✓' : '✕'} {item.label}
+                  </span>
+                ))}
+              </div>
+              <div className="admin-storage-meta">
+                <span>
+                  Thực tế: <code>{rootVerify.result.resolvedPath ?? rootVerify.result.requestedPath}</code>
+                </span>
+                {rootVerify.result.mount.mountPoint && (
+                  <span>
+                    Mount: <code>{rootVerify.result.mount.mountPoint}</code> (
+                    {rootVerify.result.mount.fsType ?? 'unknown'}
+                    {rootVerify.result.mount.device ? ` · ${rootVerify.result.mount.device}` : ''})
+                  </span>
+                )}
+                {rootVerify.result.space.availableGb != null && (
+                  <span>
+                    Còn trống: <strong>{rootVerify.result.space.availableGb.toFixed(2)} GB</strong>
+                    {rootVerify.result.space.totalGb != null
+                      ? ` / ${rootVerify.result.space.totalGb.toFixed(2)} GB`
+                      : ''}
+                  </span>
+                )}
+              </div>
+              {rootVerify.result.error && (
+                <p className="admin-storage-err">{rootVerify.result.error}</p>
+              )}
+              {rootVerify.result.warnings.length > 0 && (
+                <ul className="admin-storage-warnings">
+                  {rootVerify.result.warnings.map((w, idx) => (
+                    <li key={idx}>⚠ {w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Mount / Key</th>
+                  <th>Nhãn</th>
+                  <th>Đường dẫn</th>
+                  <th>Trạng thái</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cloudRoots.map((root) => {
+                  const mountPath = root.key === 'home' ? '/root' : `/${root.key}`;
+                  const check = rootChecksById[root.id];
+                  return (
+                    <tr key={root.id}>
+                      <td>
+                        <strong>{mountPath}</strong>
+                        <div className="admin-muted" style={{ fontSize: '0.75rem' }}>
+                          {root.key}
+                        </div>
+                      </td>
+                      <td>{root.label}</td>
+                      <td>
+                        <span className="admin-muted">{root.path}</span>
+                        {check && (
+                          <div className="admin-storage-row-check">
+                            <span className={check.ok ? 'is-ok' : 'is-fail'}>
+                              {check.ok ? `✓ I/O OK (${check.latencyMs}ms)` : '✕ Lỗi I/O'}
+                            </span>
+                            {check.space.availableGb != null && (
+                              <span> · trống {check.space.availableGb.toFixed(2)} GB</span>
+                            )}
+                            {check.mount.isContainerEphemeral && (
+                              <span className="is-warn"> · ⚠ Chưa mount host</span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        {root.enabled ? (
+                          <span className="admin-badge">Đang dùng</span>
+                        ) : (
+                          <span className="admin-badge admin-badge-disabled">Đã tắt</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="admin-actions">
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busyId === root.id}
+                            onClick={() =>
+                              void (async () => {
+                                setBusyId(root.id);
+                                setError(null);
+                                setNotice(null);
+                                try {
+                                  const result = await verifyAdminCloudRoot({ rootId: root.id });
+                                  setRootChecksById((prev) => ({ ...prev, [root.id]: result }));
+                                  setRootVerify({ label: mountPath, result });
+                                  if (result.ok) {
+                                    setNotice(
+                                      `Ổ ${mountPath} hoạt động tốt (${result.latencyMs}ms${result.space.availableGb != null ? ` · trống ${result.space.availableGb.toFixed(2)} GB` : ''}).`,
+                                    );
+                                  } else {
+                                    setError(result.error || `Ổ ${mountPath} kiểm tra thất bại.`);
+                                  }
+                                } catch (err) {
+                                  setError(err instanceof Error ? err.message : `Không thể kiểm tra ổ ${mountPath}.`);
+                                } finally {
+                                  setBusyId(null);
+                                }
+                              })()
+                            }
+                          >
+                            🔍 Kiểm tra
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busyId === root.id}
+                            onClick={() =>
+                              void runAction(
+                                root.id,
+                                async () => {
+                                  await updateAdminCloudRoot(root.id, { enabled: !root.enabled });
+                                },
+                                root.enabled ? `Đã tắt ổ ${root.key}.` : `Đã bật ổ ${root.key}.`,
+                              )
+                            }
+                          >
+                            {root.enabled ? 'Tắt' : 'Bật'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            disabled={busyId === root.id}
+                            onClick={() => {
+                              if (window.confirm(`Xóa ổ "${root.key}"? (chỉ khi ổ trống)`)) {
+                                void runAction(
+                                  root.id,
+                                  () => deleteAdminCloudRoot(root.id),
+                                  `Đã xóa ổ ${root.key}.`,
+                                );
+                              }
+                            }}
+                          >
+                            Xóa
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {cloudRoots.length === 0 && (
+                  <tr>
+                    <td colSpan={5}>Chưa có ổ cứng nào.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="admin-card" style={{ marginTop: 16 }}>
+          <div className="admin-card-head">
+            <h2>⇄ Đồng bộ / Di chuyển dữ liệu (Ổ cứng ↔ Cloud User)</h2>
+            <div className="admin-sync-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={syncDirection === 'import'}
+                className={`btn ${syncDirection === 'import' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setSyncDirection('import');
+                  setSyncResult(null);
+                }}
+              >
+                📥 Ổ cứng → Cloud User
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={syncDirection === 'export'}
+                className={`btn ${syncDirection === 'export' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setSyncDirection('export');
+                  setSyncResult(null);
+                }}
+              >
+                📤 Cloud User → Ổ cứng
+              </button>
+            </div>
+          </div>
+          <p className="admin-muted admin-ai-desc">
+            {syncDirection === 'import'
+              ? 'Quét tệp hoặc cả cây thư mục từ ổ cứng ngoài (đã mount vào container) rồi nạp thẳng vào Cloud của user (tự tạo bản ghi SQLite cho cả .tex/.md và file nhị phân).'
+              : 'Xuất hoặc di chuyển toàn bộ/một thư mục trong Cloud của user ra ổ cứng theo đúng tên file và cấu trúc thư mục thật.'}
+          </p>
+
+          <form
+            className="admin-sync-grid"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const userId = syncUserId || users[0]?.id || '';
+              if (!userId) {
+                setError('Hãy chọn tài khoản user.');
+                return;
+              }
+              if (!syncHostPath.trim()) {
+                setError('Hãy nhập đường dẫn trên ổ cứng (trong container).');
+                return;
+              }
+              const targetUser = users.find((u) => u.id === userId);
+              if (syncMode === 'move') {
+                const msg =
+                  syncDirection === 'import'
+                    ? `DI CHUYỂN (xóa file gốc sau khi nạp xong) từ "${syncHostPath.trim()}" vào Cloud của @${targetUser?.username ?? userId}?`
+                    : `DI CHUYỂN (xóa khỏi Cloud sau khi xuất xong) từ Cloud của @${targetUser?.username ?? userId} ra "${syncHostPath.trim()}"?`;
+                if (!window.confirm(msg)) return;
+              }
+              void (async () => {
+                setBusyId('cloud-sync-run');
+                setError(null);
+                setNotice(null);
+                setSyncResult(null);
+                try {
+                  if (syncDirection === 'import') {
+                    const data = await importAdminCloudFromDisk({
+                      sourcePath: syncHostPath.trim(),
+                      targetUserId: userId,
+                      targetRootKey: syncRootKey,
+                      targetFolderPath: syncFolderPath.trim() || undefined,
+                      mode: syncMode,
+                      conflict: syncConflict,
+                      ignoreQuota: syncIgnoreQuota,
+                    });
+                    setSyncResult({ kind: 'import', data });
+                    setNotice(
+                      `Đã import vào @${data.targetUser}: ${data.filesImported} mới, ${data.filesUpdated} cập nhật, ${data.filesSkipped} bỏ qua.`,
+                    );
+                  } else {
+                    const data = await exportAdminCloudToDisk({
+                      sourceUserId: userId,
+                      sourceRootKey: syncRootKey,
+                      sourceFolderPath: syncFolderPath.trim() || undefined,
+                      destPath: syncHostPath.trim(),
+                      mode: syncMode,
+                      conflict: syncConflict,
+                    });
+                    setSyncResult({ kind: 'export', data });
+                    setNotice(
+                      `Đã xuất từ @${data.sourceUser} ra ${data.destPath}: ${data.filesExported} file, ${data.filesSkipped} bỏ qua.`,
+                    );
+                  }
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Đồng bộ dữ liệu thất bại.');
+                } finally {
+                  setBusyId(null);
+                }
+              })();
+            }}
+          >
+            <label className="admin-ai-field">
+              <span>{syncDirection === 'import' ? 'User nhận' : 'User nguồn'}</span>
+              <select
+                value={syncUserId || users[0]?.id || ''}
+                onChange={(e) => setSyncUserId(e.target.value)}
+              >
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    @{u.username}
+                    {u.displayName ? ` (${u.displayName})` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="admin-ai-field">
+              <span>Ổ Cloud ({syncDirection === 'import' ? 'đích' : 'nguồn'})</span>
+              <select value={syncRootKey} onChange={(e) => setSyncRootKey(e.target.value)}>
+                {cloudRoots.map((r) => (
+                  <option key={r.id} value={r.key}>
+                    /{r.key === 'home' ? 'root' : r.key} — {r.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="admin-ai-field">
+              <span>
+                Thư mục trong Cloud {syncDirection === 'import' ? '(tự tạo nếu chưa có)' : '(để trống = toàn bộ ổ)'}
+              </span>
+              <input
+                type="text"
+                value={syncFolderPath}
+                onChange={(e) => setSyncFolderPath(e.target.value)}
+                placeholder="/DoAn (tùy chọn)"
+              />
+            </label>
+
+            <label className="admin-ai-field">
+              <span>
+                {syncDirection === 'import'
+                  ? 'Đường dẫn nguồn trên ổ cứng'
+                  : 'Đường dẫn đích trên ổ cứng'}
+              </span>
+              <input
+                type="text"
+                value={syncHostPath}
+                onChange={(e) => setSyncHostPath(e.target.value)}
+                placeholder="/disks/hdd1/incoming"
+              />
+            </label>
+
+            <label className="admin-ai-field">
+              <span>Thao tác</span>
+              <select
+                value={syncMode}
+                onChange={(e) => setSyncMode(e.target.value === 'move' ? 'move' : 'copy')}
+              >
+                <option value="copy">Copy (giữ bản gốc)</option>
+                <option value="move">Move (xóa gốc sau khi xác minh xong)</option>
+              </select>
+            </label>
+
+            <label className="admin-ai-field">
+              <span>Nếu trùng tên</span>
+              <select
+                value={syncConflict}
+                onChange={(e) => setSyncConflict(e.target.value === 'overwrite' ? 'overwrite' : 'skip')}
+              >
+                <option value="skip">Bỏ qua file trùng</option>
+                <option value="overwrite">Ghi đè file trùng</option>
+              </select>
+            </label>
+
+            <div className="admin-sync-actions">
+              {syncDirection === 'import' && (
+                <label className="admin-sync-check">
+                  <input
+                    type="checkbox"
+                    checked={syncIgnoreQuota}
+                    onChange={(e) => setSyncIgnoreQuota(e.target.checked)}
+                  />
+                  Bỏ qua giới hạn quota của user
+                </label>
+              )}
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busyId === 'cloud-sync-run' || !syncHostPath.trim()}
+              >
+                {busyId === 'cloud-sync-run'
+                  ? 'Đang xử lý…'
+                  : syncDirection === 'import'
+                    ? syncMode === 'move'
+                      ? '📥 Move vào Cloud'
+                      : '📥 Copy vào Cloud'
+                    : syncMode === 'move'
+                      ? '📤 Move ra ổ cứng'
+                      : '📤 Copy ra ổ cứng'}
+              </button>
+            </div>
+          </form>
+
+          {discoveredMounts.length > 0 && (
+            <div className="admin-sync-picks">
+              <span className="admin-muted">Chọn nhanh mount:</span>
+              {discoveredMounts.map((m) => (
+                <button
+                  key={m.path}
+                  type="button"
+                  className="btn"
+                  onClick={() => setSyncHostPath(m.path)}
+                >
+                  {m.path}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {syncResult && (
+            <div
+              className={`admin-storage-verify ${syncResult.data.ok ? 'is-ok' : 'is-fail'}`}
+              style={{ marginTop: 12 }}
+              role="status"
+            >
+              <strong>
+                {syncResult.data.ok ? '✓ Hoàn tất đồng bộ' : '⚠ Hoàn tất với lỗi'} (
+                {syncResult.data.mode.toUpperCase()})
+              </strong>
+              <div className="admin-storage-meta">
+                <span>Thư mục tạo mới: <strong>{syncResult.data.foldersCreated}</strong></span>
+                {syncResult.kind === 'import' ? (
+                  <>
+                    <span>Đã thêm: <strong>{syncResult.data.filesImported}</strong></span>
+                    <span>Cập nhật: <strong>{syncResult.data.filesUpdated}</strong></span>
+                  </>
+                ) : (
+                  <span>Đã xuất: <strong>{syncResult.data.filesExported}</strong></span>
+                )}
+                <span>Bỏ qua: <strong>{syncResult.data.filesSkipped}</strong></span>
+                <span>
+                  Dung lượng:{' '}
+                  <strong>
+                    {syncResult.data.bytesTransferred >= 1024 * 1024
+                      ? `${(syncResult.data.bytesTransferred / (1024 * 1024)).toFixed(2)} MB`
+                      : `${(syncResult.data.bytesTransferred / 1024).toFixed(1)} KB`}
+                  </strong>
+                </span>
+              </div>
+              {syncResult.data.errors.length > 0 && (
+                <ul className="admin-storage-warnings">
+                  {syncResult.data.errors.map((errMsg, idx) => (
+                    <li key={idx}>✕ {errMsg}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
+        </>
       )}
 
       {activeTab === 'logs' && (

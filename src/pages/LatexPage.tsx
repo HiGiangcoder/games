@@ -210,13 +210,21 @@ export default function LatexPage() {
   const { folderId } = useParams<{ folderId?: string }>();
   const [searchParams] = useSearchParams();
   const fileId = searchParams.get('file');
+  const shareToken = searchParams.get('share');
+  const rootKey = searchParams.get('root');
 
   useEffect(() => {
     document.title = 'LaTeX Workspace — ORZ Games';
   }, []);
 
   return (
-    <WorkspaceShell kind="latex" routeFolderId={folderId ?? null} routeFileId={fileId}>
+    <WorkspaceShell
+      kind="latex"
+      routeFolderId={folderId ?? null}
+      routeFileId={fileId}
+      routeShareToken={shareToken}
+      routeRootKey={rootKey}
+    >
       <LatexPanes />
     </WorkspaceShell>
   );

@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import { AuthModal } from '@/components/AuthModal';
 import { renderMarkdownWithMath } from '@/lib/markdownMath';
@@ -202,10 +202,12 @@ type SharePayload = SharedFolderPayload | SharedFilePayload;
 
 export default function SharePage() {
   const { token = '' } = useParams<{ token: string }>();
+  const navigate = useNavigate();
   const [payload, setPayload] = useState<SharePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [openWorkspaceAfterLogin, setOpenWorkspaceAfterLogin] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -232,7 +234,9 @@ export default function SharePage() {
         }
         if ('folder' in data && data.folder) {
           const first =
-            data.folder.files.find((f) => f.name === 'main.md') ??
+            data.folder.files.find((f) => f.name.toLowerCase() === 'main.tex') ??
+            data.folder.files.find((f) => f.kind === 'tex') ??
+            data.folder.files.find((f) => f.name.toLowerCase() === 'main.md') ??
             data.folder.files.find((f) => f.kind === 'md') ??
             data.folder.files[0];
           setSelectedId(first?.id ?? null);
@@ -340,6 +344,25 @@ export default function SharePage() {
       ? drafts[selectedSharedFile.id] ?? null
       : null;
 
+  const hasTex =
+    ('folder' in payload && payload.folder?.files.some((f) => f.kind === 'tex')) ||
+    ('file' in payload && payload.file?.kind === 'tex');
+  const hasMd =
+    ('folder' in payload && payload.folder?.files.some((f) => f.kind === 'md')) ||
+    ('file' in payload && payload.file?.kind === 'md');
+  const workspaceRoute = hasTex ? '/latex' : hasMd ? '/markdown' : null;
+  const workspaceLabel = hasTex ? '✨ Mở trong LaTeX Workspace' : '✨ Mở trong Markdown Workspace';
+
+  const handleOpenWorkspace = () => {
+    if (!workspaceRoute) return;
+    if (!username) {
+      setOpenWorkspaceAfterLogin(true);
+      setLoginOpen(true);
+      return;
+    }
+    navigate(`${workspaceRoute}?share=${encodeURIComponent(token)}`);
+  };
+
   return (
     <main className="share-page share-page-minimal">
       <header className="share-head">
@@ -349,6 +372,11 @@ export default function SharePage() {
             {canEdit ? 'Link cho phép sửa (cần đăng nhập khi lưu)' : 'Chỉ xem'}
           </p>
         </div>
+        {canEdit && workspaceRoute && (
+          <button type="button" className="btn btn-primary" onClick={handleOpenWorkspace}>
+            {workspaceLabel}
+          </button>
+        )}
       </header>
 
       {isFolder && 'folder' in payload && payload.folder && (
@@ -427,9 +455,17 @@ export default function SharePage() {
 
       <AuthModal
         open={loginOpen}
-        onClose={() => setLoginOpen(false)}
+        onClose={() => {
+          setLoginOpen(false);
+          setOpenWorkspaceAfterLogin(false);
+        }}
         onSuccess={() => {
           setLoginOpen(false);
+          if (openWorkspaceAfterLogin && workspaceRoute) {
+            setOpenWorkspaceAfterLogin(false);
+            navigate(`${workspaceRoute}?share=${encodeURIComponent(token)}`);
+            return;
+          }
           setSavedNote('Đã đăng nhập — giờ có thể lưu thay đổi.');
         }}
       />

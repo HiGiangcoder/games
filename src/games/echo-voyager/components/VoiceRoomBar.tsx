@@ -65,7 +65,7 @@ export function VoiceRoomBar({ roomKey, topic, username, label }: VoiceRoomBarPr
           {snapshot.status === 'connecting'
             ? 'Connecting…'
             : connected
-              ? `${peers + 1} connected`
+              ? `${peers + 1} connected${snapshot.transportMode === 'relay' ? ' (Relay)' : ''}`
               : 'Waiting for partner'}
         </span>
       </div>
