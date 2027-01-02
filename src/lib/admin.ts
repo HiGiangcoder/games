@@ -211,6 +211,14 @@ export async function saveAdminSearchAiConfig(apiKey: string): Promise<AdminSear
   return fetchAdminSearchAiStatus();
 }
 
+export interface AdminCloudRootStats {
+  activeFolders: number;
+  trashedFolders: number;
+  activeFiles: number;
+  trashedFiles: number;
+  totalBytes: number;
+}
+
 export interface AdminCloudRoot {
   id: string;
   key: string;
@@ -218,6 +226,53 @@ export interface AdminCloudRoot {
   path: string;
   enabled: boolean;
   createdAt: string | null;
+  stats?: AdminCloudRootStats;
+}
+
+export interface AdminCloudRootUserSummary {
+  userId: string;
+  username: string;
+  displayName: string;
+  activeFolders: number;
+  trashedFolders: number;
+  activeFiles: number;
+  trashedFiles: number;
+  totalBytes: number;
+}
+
+export interface AdminCloudRootFolderItem {
+  id: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  name: string;
+  path: string;
+  trashed: boolean;
+  deletedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface AdminCloudRootFileItem {
+  id: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  name: string;
+  kind: string;
+  path: string;
+  sizeBytes: number;
+  trashed: boolean;
+  deletedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface AdminCloudRootItemsResponse {
+  root: AdminCloudRoot;
+  summary: AdminCloudRootStats & { userCount: number };
+  byUser: AdminCloudRootUserSummary[];
+  folders: AdminCloudRootFolderItem[];
+  files: AdminCloudRootFileItem[];
+  truncated: boolean;
 }
 
 export interface AdminCloudRootVerification {
@@ -298,8 +353,34 @@ export async function updateAdminCloudRoot(
   return data;
 }
 
-export async function deleteAdminCloudRoot(id: string): Promise<void> {
-  await backendFetch(`/api/admin/cloud-roots/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export async function fetchAdminCloudRootItems(
+  id: string,
+): Promise<AdminCloudRootItemsResponse> {
+  return backendFetch<AdminCloudRootItemsResponse>(
+    `/api/admin/cloud-roots/${encodeURIComponent(id)}/items`,
+  );
+}
+
+export async function purgeAdminCloudRootTrash(
+  id: string,
+): Promise<{ ok: boolean; purgedFolders: number; purgedFiles: number }> {
+  return backendFetch<{ ok: boolean; purgedFolders: number; purgedFiles: number }>(
+    `/api/admin/cloud-roots/${encodeURIComponent(id)}/purge-trash`,
+    { method: 'POST' },
+  );
+}
+
+export async function deleteAdminCloudRoot(
+  id: string,
+  options?: { force?: boolean; confirmKey?: string },
+): Promise<{ ok: boolean; purgedFolders?: number; purgedFiles?: number }> {
+  const qs = options?.force
+    ? `?force=1&confirmKey=${encodeURIComponent(options.confirmKey ?? '')}`
+    : '';
+  return backendFetch<{ ok: boolean; purgedFolders?: number; purgedFiles?: number }>(
+    `/api/admin/cloud-roots/${encodeURIComponent(id)}${qs}`,
+    { method: 'DELETE' },
+  );
 }
 
 export interface AdminDiscoveredMount {
@@ -331,6 +412,8 @@ export interface AdminCloudImportResult {
   filesImported: number;
   filesUpdated: number;
   filesSkipped: number;
+  filesRenamed?: number;
+  filesCopied?: number;
   bytesTransferred: number;
   errors: string[];
 }
@@ -344,6 +427,8 @@ export interface AdminCloudExportResult {
   foldersCreated: number;
   filesExported: number;
   filesSkipped: number;
+  filesRenamed?: number;
+  filesCopied?: number;
   bytesTransferred: number;
   errors: string[];
 }
@@ -445,4 +530,73 @@ export async function saveAdminVoiceTurnConfig(
     method: 'PUT',
     body: JSON.stringify(payload),
   });
+}
+
+export interface AdminServerTempSensor {
+  id: string;
+  source: string;
+  label: string;
+  kind: 'cpu' | 'disk' | 'system';
+  tempC: number;
+  highC: number | null;
+  critC: number | null;
+}
+
+export interface AdminServerDiskStatus {
+  id: string;
+  name: string;
+  path: string;
+  device: string | null;
+  fsType: string | null;
+  isCloudRoot: boolean;
+  cloudKey: string | null;
+  enabled: boolean;
+  readOnly: boolean;
+  isContainerEphemeral: boolean;
+  online: boolean;
+  totalBytes: number;
+  availableBytes: number;
+  usedBytes: number;
+  usedPercent: number;
+  status: 'ok' | 'warn' | 'critical' | 'offline';
+}
+
+export interface AdminServerHealth {
+  overall: 'ok' | 'warn' | 'critical';
+  collectedAt: string;
+  system: {
+    hostname: string;
+    platform: string;
+    nodeVersion: string;
+    inDocker: boolean;
+    hostUptimeSec: number;
+    apiUptimeSec: number;
+  };
+  cpu: {
+    usagePercent: number | null;
+    cores: number;
+    model: string;
+    speedMhz: number | null;
+    loadAvg: number[];
+  };
+  temperatures: {
+    cpuTempC: number | null;
+    maxTempC: number | null;
+    sensors: AdminServerTempSensor[];
+  };
+  memory: {
+    totalBytes: number;
+    availableBytes: number;
+    usedBytes: number;
+    usedPercent: number;
+    swapTotalBytes: number;
+    swapUsedBytes: number;
+    swapUsedPercent: number;
+    processRssBytes: number;
+  };
+  disks: AdminServerDiskStatus[];
+}
+
+export async function fetchAdminServerHealth(): Promise<AdminServerHealth> {
+  return backendFetch<AdminServerHealth>('/api/admin/server-health');
 }

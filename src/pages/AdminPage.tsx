@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { getProfile, subscribeProfile, type AuthProfile } from '@/lib/auth';
 import { formatChatPreview } from '@/lib/chat';
 import { CATEGORY_LABELS, getAllGames } from '@/games/registry';
@@ -9,6 +9,7 @@ import {
   deleteAdminMessage,
   deleteAdminProfile,
   exportAdminCloudToDisk,
+  fetchAdminCloudRootItems,
   fetchAdminCloudRoots,
   fetchAdminDataRequests,
   fetchAdminDiscoveredMounts,
@@ -21,6 +22,7 @@ import {
   fetchAdminVoiceTurnStatus,
   handleAdminDataRequest,
   importAdminCloudFromDisk,
+  purgeAdminCloudRootTrash,
   resolveAdminReport,
   saveAdminSearchAiConfig,
   saveAdminVoiceTurnConfig,
@@ -35,6 +37,7 @@ import {
   type AdminCloudExportResult,
   type AdminCloudImportResult,
   type AdminCloudRoot,
+  type AdminCloudRootItemsResponse,
   type AdminCloudRootVerification,
   type AdminDataRequestRow,
   type AdminDiscoveredMount,
@@ -52,6 +55,17 @@ function formatDate(value: string | null): string {
   if (!value) return '—';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : mb.toFixed(0)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
 }
 
 type AdminTab = 'users' | 'games' | 'ai' | 'moderation' | 'storage' | 'logs';
@@ -72,6 +86,7 @@ function readInitialAdminTab(): AdminTab {
 }
 
 export function AdminPage() {
+  const location = useLocation();
   const [activeTab, setActiveTab] = useState<AdminTab>(readInitialAdminTab);
   const [profile, setProfile] = useState<AuthProfile>(() => getProfile());
   const [users, setUsers] = useState<AdminUserRow[]>([]);
@@ -88,6 +103,14 @@ export function AdminPage() {
   const [gameQuery, setGameQuery] = useState('');
   const [gameFilter, setGameFilter] = useState<'all' | 'visible' | 'hidden'>('all');
   const [rootDraft, setRootDraft] = useState({ key: '', label: '', path: '' });
+  const [editingRoot, setEditingRoot] = useState<{
+    id: string;
+    key: string;
+    label: string;
+    path: string;
+  } | null>(null);
+  const [inspectedRoot, setInspectedRoot] = useState<AdminCloudRootItemsResponse | null>(null);
+  const [forceDeleteConfirm, setForceDeleteConfirm] = useState('');
   const [rootVerify, setRootVerify] = useState<{
     label: string;
     result: AdminCloudRootVerification;
@@ -123,6 +146,16 @@ export function AdminPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => subscribeProfile(setProfile), []);
+
+  useEffect(() => {
+    setActiveTab(readInitialAdminTab());
+  }, [location.hash]);
+
+  useEffect(() => {
+    const onHashChange = () => setActiveTab(readInitialAdminTab());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const isAdmin = profile.role === 'admin' && profile.username;
   const myUsername = profile.username?.trim().toLowerCase() ?? '';
@@ -177,6 +210,21 @@ export function AdminPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const openInspectRoot = async (rootId: string, opts?: { preserveNotice?: boolean }) => {
+    setBusyId(`inspect-${rootId}`);
+    setError(null);
+    if (!opts?.preserveNotice) setNotice(null);
+    try {
+      const data = await fetchAdminCloudRootItems(rootId);
+      setInspectedRoot(data);
+      setForceDeleteConfirm('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể tải danh sách dữ liệu trên ổ.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const runAction = async (id: string, action: () => Promise<void>, success: string) => {
     setBusyId(id);
@@ -1755,6 +1803,13 @@ export function AdminPage() {
                 {cloudRoots.map((root) => {
                   const mountPath = root.key === 'home' ? '/root' : `/${root.key}`;
                   const check = rootChecksById[root.id];
+                  const stats = root.stats;
+                  const totalFolders = stats ? stats.activeFolders + stats.trashedFolders : 0;
+                  const totalFiles = stats ? stats.activeFiles + stats.trashedFiles : 0;
+                  const totalTrashed = stats ? stats.trashedFolders + stats.trashedFiles : 0;
+                  const hasItems = totalFolders + totalFiles > 0;
+                  const isInspecting = inspectedRoot?.root.id === root.id;
+                  const isEditing = editingRoot?.id === root.id;
                   return (
                     <tr key={root.id}>
                       <td>
@@ -1766,6 +1821,31 @@ export function AdminPage() {
                       <td>{root.label}</td>
                       <td>
                         <span className="admin-muted">{root.path}</span>
+                        {stats && (
+                          <div className="admin-storage-stats-line">
+                            {!hasItems ? (
+                              <span className="admin-storage-stat-empty">
+                                Trống (0 thư mục · 0 tệp)
+                              </span>
+                            ) : (
+                              <>
+                                <span>
+                                  {stats.activeFolders} thư mục · {stats.activeFiles} tệp
+                                </span>
+                                {totalTrashed > 0 && (
+                                  <span className="is-trash">
+                                    {' '}
+                                    · 🗑 {stats.trashedFolders} thư mục, {stats.trashedFiles} tệp
+                                    trong Thùng rác
+                                  </span>
+                                )}
+                                {stats.totalBytes > 0 && (
+                                  <span> · {formatBytes(stats.totalBytes)}</span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
                         {check && (
                           <div className="admin-storage-row-check">
                             <span className={check.ok ? 'is-ok' : 'is-fail'}>
@@ -1821,6 +1901,40 @@ export function AdminPage() {
                           </button>
                           <button
                             type="button"
+                            className={`btn${isInspecting ? ' btn-primary' : ''}`}
+                            disabled={busyId === `inspect-${root.id}`}
+                            onClick={() => {
+                              if (isInspecting) {
+                                setInspectedRoot(null);
+                                setForceDeleteConfirm('');
+                              } else {
+                                void openInspectRoot(root.id);
+                              }
+                            }}
+                          >
+                            {busyId === `inspect-${root.id}` ? 'Đang tải…' : '📂 Xem dữ liệu'}
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn${isEditing ? ' btn-primary' : ''}`}
+                            disabled={busyId === root.id || busyId === `edit-${root.id}`}
+                            onClick={() => {
+                              if (isEditing) {
+                                setEditingRoot(null);
+                              } else {
+                                setEditingRoot({
+                                  id: root.id,
+                                  key: root.key,
+                                  label: root.label,
+                                  path: root.path,
+                                });
+                              }
+                            }}
+                          >
+                            ✏️ Sửa
+                          </button>
+                          <button
+                            type="button"
                             className="btn"
                             disabled={busyId === root.id}
                             onClick={() =>
@@ -1838,13 +1952,36 @@ export function AdminPage() {
                           <button
                             type="button"
                             className="btn btn-danger"
-                            disabled={busyId === root.id}
+                            disabled={busyId === root.id || root.key === 'home'}
+                            title={
+                              root.key === 'home'
+                                ? 'Không thể xóa ổ gốc mặc định (/root)'
+                                : hasItems
+                                  ? 'Xem dữ liệu đang vướng hoặc Dọn sạch & Xóa ổ'
+                                  : `Xóa ổ ${mountPath}`
+                            }
                             onClick={() => {
-                              if (window.confirm(`Xóa ổ "${root.key}"? (chỉ khi ổ trống)`)) {
+                              if (hasItems) {
+                                setNotice(
+                                  `Ổ ${mountPath} vẫn còn dữ liệu — xem chi tiết bên dưới để dọn thùng rác hoặc xác nhận "Dọn sạch & Xóa ổ".`,
+                                );
+                                void openInspectRoot(root.id, { preserveNotice: true });
+                                return;
+                              }
+                              if (window.confirm(`Xóa ổ "${mountPath}"?`)) {
                                 void runAction(
                                   root.id,
-                                  () => deleteAdminCloudRoot(root.id),
-                                  `Đã xóa ổ ${root.key}.`,
+                                  async () => {
+                                    await deleteAdminCloudRoot(root.id);
+                                    if (inspectedRoot?.root.id === root.id) {
+                                      setInspectedRoot(null);
+                                      setForceDeleteConfirm('');
+                                    }
+                                    if (editingRoot?.id === root.id) {
+                                      setEditingRoot(null);
+                                    }
+                                  },
+                                  `Đã xóa ổ ${mountPath}.`,
                                 );
                               }
                             }}
@@ -1864,6 +2001,443 @@ export function AdminPage() {
               </tbody>
             </table>
           </div>
+
+          {editingRoot && (
+            <div className="admin-storage-edit-box">
+              <div className="admin-mounts-head">
+                <strong>
+                  ✏️ Sửa ổ{' '}
+                  <code>{editingRoot.key === 'home' ? '/root' : `/${editingRoot.key}`}</code> (
+                  {editingRoot.key})
+                </strong>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setEditingRoot(null)}
+                  style={{ padding: '3px 8px', fontSize: '0.78rem' }}
+                >
+                  ✕ Đóng
+                </button>
+              </div>
+              <form
+                className="admin-storage-edit-grid"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const nextLabel = editingRoot.label.trim();
+                  const nextPath = editingRoot.path.trim();
+                  if (!nextLabel || !nextPath) return;
+                  const mountLabel =
+                    editingRoot.key === 'home' ? '/root' : `/${editingRoot.key}`;
+                  void (async () => {
+                    setBusyId(`edit-${editingRoot.id}`);
+                    setError(null);
+                    setNotice(null);
+                    try {
+                      const res = await updateAdminCloudRoot(editingRoot.id, {
+                        label: nextLabel,
+                        path: nextPath,
+                      });
+                      if (res.verification) {
+                        setRootVerify({ label: mountLabel, result: res.verification });
+                        setRootChecksById((prev) => ({
+                          ...prev,
+                          [res.root.id]: res.verification!,
+                        }));
+                      }
+                      setEditingRoot(null);
+                      setNotice(
+                        `Đã cập nhật ổ ${mountLabel} → ${res.root.path}${res.verification ? ` (${res.verification.latencyMs}ms)` : ''}.`,
+                      );
+                      await loadAll();
+                    } catch (err) {
+                      setError(
+                        err instanceof Error ? err.message : `Không thể cập nhật ổ ${mountLabel}.`,
+                      );
+                    } finally {
+                      setBusyId(null);
+                    }
+                  })();
+                }}
+              >
+                <label className="admin-storage-edit-field">
+                  <span>Nhãn hiển thị</span>
+                  <input
+                    type="text"
+                    value={editingRoot.label}
+                    onChange={(e) =>
+                      setEditingRoot((prev) => (prev ? { ...prev, label: e.target.value } : null))
+                    }
+                    placeholder="Nhãn hiển thị"
+                    required
+                  />
+                </label>
+                <label className="admin-storage-edit-field">
+                  <span>Đường dẫn tuyệt đối</span>
+                  <input
+                    type="text"
+                    value={editingRoot.path}
+                    onChange={(e) =>
+                      setEditingRoot((prev) => (prev ? { ...prev, path: e.target.value } : null))
+                    }
+                    placeholder="vd /disks/hdd"
+                    required
+                  />
+                </label>
+                <div className="admin-storage-edit-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={
+                      busyId === `edit-verify-${editingRoot.id}` || !editingRoot.path.trim()
+                    }
+                    onClick={() =>
+                      void (async () => {
+                        const mountLabel =
+                          editingRoot.key === 'home' ? '/root' : `/${editingRoot.key}`;
+                        setBusyId(`edit-verify-${editingRoot.id}`);
+                        setError(null);
+                        setNotice(null);
+                        try {
+                          const result = await verifyAdminCloudRoot({
+                            path: editingRoot.path.trim(),
+                          });
+                          setRootVerify({ label: `${mountLabel} (dự kiến)`, result });
+                          if (result.ok) {
+                            setNotice(
+                              `Đường dẫn ${result.resolvedPath || editingRoot.path} hoạt động tốt (${result.latencyMs}ms).`,
+                            );
+                          } else {
+                            setError(result.error || 'Kiểm tra đường dẫn thất bại.');
+                          }
+                        } catch (err) {
+                          setError(
+                            err instanceof Error ? err.message : 'Không thể kiểm tra đường dẫn.',
+                          );
+                        } finally {
+                          setBusyId(null);
+                        }
+                      })()
+                    }
+                  >
+                    {busyId === `edit-verify-${editingRoot.id}`
+                      ? 'Đang kiểm tra…'
+                      : '🔍 Kiểm tra đường dẫn'}
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={busyId === `edit-${editingRoot.id}`}
+                  >
+                    {busyId === `edit-${editingRoot.id}` ? 'Đang lưu…' : '💾 Lưu thay đổi'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setEditingRoot(null)}
+                  >
+                    Hủy
+                  </button>
+                </div>
+              </form>
+              {discoveredMounts.length > 0 && (
+                <div className="admin-sync-picks">
+                  <span className="admin-muted">Chọn nhanh mount:</span>
+                  {discoveredMounts.map((m) => (
+                    <button
+                      key={m.path}
+                      type="button"
+                      className="btn"
+                      style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                      onClick={() =>
+                        setEditingRoot((prev) => (prev ? { ...prev, path: m.path } : null))
+                      }
+                    >
+                      {m.path}
+                      {m.availableGb != null ? ` (${m.availableGb.toFixed(1)} GB)` : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="admin-muted" style={{ margin: 0, fontSize: '0.76rem' }}>
+                Lưu ý: Đổi đường dẫn chỉ cập nhật thư mục lưu trữ mới (không tự di chuyển tệp đã
+                lưu ở đường dẫn cũ).
+              </p>
+            </div>
+          )}
+
+          {inspectedRoot && (() => {
+            const { root: iRoot, summary, byUser, folders, files, truncated } = inspectedRoot;
+            const iMount = iRoot.key === 'home' ? '/root' : `/${iRoot.key}`;
+            const iTotalTrashed = summary.trashedFolders + summary.trashedFiles;
+            const iTotalItems =
+              summary.activeFolders + summary.activeFiles + summary.trashedFolders + summary.trashedFiles;
+            const combinedRows = [
+              ...folders.map((f) => ({
+                rowKey: `fld-${f.id}`,
+                type: 'folder' as const,
+                path: f.path,
+                username: f.username,
+                trashed: f.trashed,
+                sizeBytes: null as number | null,
+              })),
+              ...files.map((f) => ({
+                rowKey: `file-${f.id}`,
+                type: 'file' as const,
+                path: f.path,
+                username: f.username,
+                trashed: f.trashed,
+                sizeBytes: f.sizeBytes,
+              })),
+            ].sort((a, b) => {
+              if (a.trashed !== b.trashed) return a.trashed ? 1 : -1;
+              return a.path.localeCompare(b.path, 'vi', { sensitivity: 'base' });
+            });
+
+            return (
+              <div className="admin-storage-inspect-box">
+                <div className="admin-mounts-head" style={{ flexWrap: 'wrap' }}>
+                  <div>
+                    <strong>
+                      📂 Dữ liệu trên ổ <code>{iMount}</code>
+                    </strong>{' '}
+                    <span className="admin-muted" style={{ fontSize: '0.78rem' }}>
+                      ({iRoot.path})
+                    </span>
+                  </div>
+                  <div className="admin-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busyId === `inspect-${iRoot.id}`}
+                      onClick={() => void openInspectRoot(iRoot.id)}
+                      style={{ padding: '3px 8px', fontSize: '0.78rem' }}
+                    >
+                      ↻ Tải lại
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setInspectedRoot(null);
+                        setForceDeleteConfirm('');
+                      }}
+                      style={{ padding: '3px 8px', fontSize: '0.78rem' }}
+                    >
+                      ✕ Đóng
+                    </button>
+                  </div>
+                </div>
+
+                <div className="admin-storage-meta">
+                  <span>
+                    Đang dùng: <strong>{summary.activeFolders}</strong> thư mục ·{' '}
+                    <strong>{summary.activeFiles}</strong> tệp
+                  </span>
+                  <span>
+                    Thùng rác: <strong>{summary.trashedFolders}</strong> thư mục ·{' '}
+                    <strong>{summary.trashedFiles}</strong> tệp
+                  </span>
+                  <span>
+                    Dung lượng DB/file: <strong>{formatBytes(summary.totalBytes)}</strong>
+                  </span>
+                  <span>
+                    Số user: <strong>{summary.userCount}</strong>
+                  </span>
+                </div>
+
+                {byUser.length > 0 && (
+                  <div className="admin-storage-user-chips">
+                    {byUser.map((u) => (
+                      <span key={u.userId} className="admin-storage-user-chip">
+                        <strong>@{u.username}</strong>: {u.activeFolders + u.trashedFolders} thư
+                        mục · {u.activeFiles + u.trashedFiles} tệp
+                        {u.trashedFolders + u.trashedFiles > 0
+                          ? ` (🗑 ${u.trashedFolders + u.trashedFiles})`
+                          : ''}
+                        {u.totalBytes > 0 ? ` · ${formatBytes(u.totalBytes)}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="admin-storage-inspect-list">
+                  {combinedRows.length === 0 ? (
+                    <p className="admin-muted" style={{ margin: '10px 12px', fontSize: '0.82rem' }}>
+                      Ổ này đang trống trong database (không có thư mục hoặc tệp nào).
+                    </p>
+                  ) : (
+                    <table className="admin-table" style={{ fontSize: '0.8rem' }}>
+                      <thead>
+                        <tr>
+                          <th>Loại</th>
+                          <th>Đường dẫn</th>
+                          <th>Chủ sở hữu</th>
+                          <th>Trạng thái</th>
+                          <th>Dung lượng</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {combinedRows.map((row) => (
+                          <tr key={row.rowKey}>
+                            <td>{row.type === 'folder' ? '📁 Thư mục' : '📄 Tệp'}</td>
+                            <td>
+                              <code style={{ wordBreak: 'break-all' }}>{row.path}</code>
+                            </td>
+                            <td>@{row.username}</td>
+                            <td>
+                              {row.trashed ? (
+                                <span className="admin-badge admin-badge-trash">
+                                  🗑 Thùng rác
+                                </span>
+                              ) : (
+                                <span className="admin-badge">Đang dùng</span>
+                              )}
+                            </td>
+                            <td>{row.sizeBytes != null ? formatBytes(row.sizeBytes) : '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+
+                {truncated && (
+                  <p className="admin-muted" style={{ margin: 0, fontSize: '0.76rem' }}>
+                    Đang hiển thị tối đa 200 thư mục và 200 tệp đầu tiên.
+                  </p>
+                )}
+
+                <div className="admin-storage-inspect-footer">
+                  {iTotalTrashed > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busyId === `purge-${iRoot.id}`}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Xóa vĩnh viễn toàn bộ ${summary.trashedFolders} thư mục và ${summary.trashedFiles} tệp trong Thùng rác của ổ ${iMount}?`,
+                          )
+                        ) {
+                          void (async () => {
+                            setBusyId(`purge-${iRoot.id}`);
+                            setError(null);
+                            setNotice(null);
+                            try {
+                              const res = await purgeAdminCloudRootTrash(iRoot.id);
+                              setNotice(
+                                `Đã dọn sạch Thùng rác trên ổ ${iMount} (${res.purgedFolders} thư mục · ${res.purgedFiles} tệp).`,
+                              );
+                              await Promise.all([
+                                loadAll(),
+                                openInspectRoot(iRoot.id, { preserveNotice: true }),
+                              ]);
+                            } catch (err) {
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Không thể dọn sạch Thùng rác.',
+                              );
+                            } finally {
+                              setBusyId(null);
+                            }
+                          })();
+                        }
+                      }}
+                    >
+                      {busyId === `purge-${iRoot.id}`
+                        ? 'Đang dọn…'
+                        : `🗑 Dọn sạch Thùng rác trên ổ này (${iTotalTrashed})`}
+                    </button>
+                  )}
+
+                  {iRoot.key !== 'home' && iTotalItems === 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      disabled={busyId === iRoot.id}
+                      onClick={() => {
+                        if (window.confirm(`Xóa ổ "${iMount}"?`)) {
+                          void runAction(
+                            iRoot.id,
+                            async () => {
+                              await deleteAdminCloudRoot(iRoot.id);
+                              setInspectedRoot(null);
+                              setForceDeleteConfirm('');
+                              if (editingRoot?.id === iRoot.id) setEditingRoot(null);
+                            },
+                            `Đã xóa ổ ${iMount}.`,
+                          );
+                        }
+                      }}
+                    >
+                      Xóa ổ &quot;{iRoot.key}&quot;
+                    </button>
+                  )}
+                </div>
+
+                {iRoot.key !== 'home' && iTotalItems > 0 && (
+                  <div className="admin-storage-danger-box">
+                    <p style={{ margin: 0, fontSize: '0.82rem' }}>
+                      <strong>⚠️ Dọn sạch &amp; Xóa ổ {iMount}:</strong> Sẽ xóa vĩnh viễn{' '}
+                      <strong>{summary.activeFolders + summary.trashedFolders}</strong> thư mục,{' '}
+                      <strong>{summary.activeFiles + summary.trashedFiles}</strong> tệp, link chia
+                      sẻ và các file nhị phân/cache LaTeX do ORZ Cloud quản lý trên ổ này, rồi gỡ ổ
+                      khỏi danh sách. Các thư mục/tệp bên ngoài ORZ Cloud trên ổ cứng{' '}
+                      <strong>không bị động tới</strong>.
+                    </p>
+                    <div className="admin-storage-danger-row">
+                      <input
+                        type="text"
+                        value={forceDeleteConfirm}
+                        onChange={(e) => setForceDeleteConfirm(e.target.value)}
+                        placeholder={`Nhập "${iRoot.key}" để xác nhận`}
+                        aria-label={`Nhập ${iRoot.key} để xác nhận xóa ổ`}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={
+                          busyId === `force-del-${iRoot.id}` ||
+                          forceDeleteConfirm.trim().toLowerCase() !== iRoot.key.toLowerCase()
+                        }
+                        onClick={() => {
+                          void (async () => {
+                            setBusyId(`force-del-${iRoot.id}`);
+                            setError(null);
+                            setNotice(null);
+                            try {
+                              const res = await deleteAdminCloudRoot(iRoot.id, {
+                                force: true,
+                                confirmKey: forceDeleteConfirm.trim(),
+                              });
+                              setInspectedRoot(null);
+                              setForceDeleteConfirm('');
+                              if (editingRoot?.id === iRoot.id) setEditingRoot(null);
+                              setNotice(
+                                `Đã dọn sạch (${res.purgedFolders ?? 0} thư mục · ${res.purgedFiles ?? 0} tệp) và xóa ổ ${iMount}.`,
+                              );
+                              await loadAll();
+                            } catch (err) {
+                              setError(
+                                err instanceof Error ? err.message : 'Không thể xóa ổ cứng.',
+                              );
+                            } finally {
+                              setBusyId(null);
+                            }
+                          })();
+                        }}
+                      >
+                        {busyId === `force-del-${iRoot.id}`
+                          ? 'Đang xóa…'
+                          : '⚠️ Dọn sạch & Xóa ổ'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </section>
 
         <section className="admin-card" style={{ marginTop: 16 }}>
@@ -1898,8 +2472,8 @@ export function AdminPage() {
           </div>
           <p className="admin-muted admin-ai-desc">
             {syncDirection === 'import'
-              ? 'Quét tệp hoặc cả cây thư mục từ ổ cứng ngoài (đã mount vào container) rồi nạp thẳng vào Cloud của user (tự tạo bản ghi SQLite cho cả .tex/.md và file nhị phân).'
-              : 'Xuất hoặc di chuyển toàn bộ/một thư mục trong Cloud của user ra ổ cứng theo đúng tên file và cấu trúc thư mục thật.'}
+              ? 'Quét tệp hoặc cả cây thư mục từ ổ cứng (có thể cùng ổ mount như /disks/hdd/Images → /hdd, tự bỏ qua thư mục dữ liệu nội bộ của user) rồi nạp vào Cloud của user. Khi chọn Move cùng ổ/mount sẽ dùng rename tức thì (zero-copy).'
+              : 'Xuất hoặc di chuyển toàn bộ/một thư mục trong Cloud của user ra ổ cứng theo đúng tên file và cấu trúc thư mục thật. Khi chọn Move cùng ổ/mount (vd /hdd → /disks/hdd/Export) sẽ dùng rename tức thì (zero-copy).'}
           </p>
 
           <form
@@ -1940,9 +2514,12 @@ export function AdminPage() {
                       ignoreQuota: syncIgnoreQuota,
                     });
                     setSyncResult({ kind: 'import', data });
+                    const renameNote =
+                      (data.filesRenamed ?? 0) > 0 ? ` · ⚡ ${data.filesRenamed} move tức thì` : '';
                     setNotice(
-                      `Đã import vào @${data.targetUser}: ${data.filesImported} mới, ${data.filesUpdated} cập nhật, ${data.filesSkipped} bỏ qua.`,
+                      `Đã import vào @${data.targetUser}: ${data.filesImported} mới, ${data.filesUpdated} cập nhật, ${data.filesSkipped} bỏ qua${renameNote}.`,
                     );
+                    await loadAll();
                   } else {
                     const data = await exportAdminCloudToDisk({
                       sourceUserId: userId,
@@ -1953,9 +2530,12 @@ export function AdminPage() {
                       conflict: syncConflict,
                     });
                     setSyncResult({ kind: 'export', data });
+                    const renameNote =
+                      (data.filesRenamed ?? 0) > 0 ? ` · ⚡ ${data.filesRenamed} move tức thì` : '';
                     setNotice(
-                      `Đã xuất từ @${data.sourceUser} ra ${data.destPath}: ${data.filesExported} file, ${data.filesSkipped} bỏ qua.`,
+                      `Đã xuất từ @${data.sourceUser} ra ${data.destPath}: ${data.filesExported} file, ${data.filesSkipped} bỏ qua${renameNote}.`,
                     );
+                    await loadAll();
                   }
                 } catch (err) {
                   setError(err instanceof Error ? err.message : 'Đồng bộ dữ liệu thất bại.');
@@ -2024,7 +2604,9 @@ export function AdminPage() {
                 onChange={(e) => setSyncMode(e.target.value === 'move' ? 'move' : 'copy')}
               >
                 <option value="copy">Copy (giữ bản gốc)</option>
-                <option value="move">Move (xóa gốc sau khi xác minh xong)</option>
+                <option value="move">
+                  Move (di chuyển tức thì nếu cùng ổ/mount, ngược lại copy rồi xóa gốc)
+                </option>
               </select>
             </label>
 
@@ -2105,6 +2687,16 @@ export function AdminPage() {
                   <span>Đã xuất: <strong>{syncResult.data.filesExported}</strong></span>
                 )}
                 <span>Bỏ qua: <strong>{syncResult.data.filesSkipped}</strong></span>
+                {(syncResult.data.filesRenamed ?? 0) > 0 && (
+                  <span>
+                    ⚡ Move tức thì (rename): <strong>{syncResult.data.filesRenamed}</strong>
+                  </span>
+                )}
+                {syncResult.data.mode === 'move' && (syncResult.data.filesCopied ?? 0) > 0 && (
+                  <span>
+                    Copy + xóa gốc: <strong>{syncResult.data.filesCopied}</strong>
+                  </span>
+                )}
                 <span>
                   Dung lượng:{' '}
                   <strong>
