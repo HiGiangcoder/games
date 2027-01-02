@@ -437,6 +437,77 @@ export async function fetchAdminDiscoveredMounts(): Promise<AdminDiscoveredMount
   return backendFetch<AdminDiscoveredMountsResponse>('/api/admin/cloud-roots/discovered');
 }
 
+export interface AdminCloudSyncJob {
+  id: string;
+  kind: 'import' | 'export';
+  status: 'running' | 'done' | 'error';
+  phase: 'scanning' | 'transferring' | 'pruning' | 'done' | 'error';
+  mode: 'copy' | 'move';
+  sourcePath: string;
+  destPath: string;
+  username: string;
+  rootKey: string;
+  totalFiles: number;
+  processedFiles: number;
+  currentFile: string | null;
+  foldersCreated: number;
+  filesImported: number;
+  filesUpdated: number;
+  filesExported: number;
+  filesSkipped: number;
+  filesRenamed: number;
+  filesCopied: number;
+  bytesTransferred: number;
+  errors: string[];
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export async function startAdminCloudImportJob(body: {
+  sourcePath: string;
+  targetUserId: string;
+  targetRootKey: string;
+  targetFolderPath?: string;
+  mode: 'copy' | 'move';
+  conflict: 'skip' | 'overwrite';
+  ignoreQuota?: boolean;
+}): Promise<AdminCloudSyncJob> {
+  const data = await backendFetch<{ job: AdminCloudSyncJob }>('/api/admin/cloud-sync/import', {
+    method: 'POST',
+    body: JSON.stringify({ ...body, async: true }),
+  });
+  return data.job;
+}
+
+export async function startAdminCloudExportJob(body: {
+  sourceUserId: string;
+  sourceRootKey: string;
+  sourceFolderPath?: string;
+  destPath: string;
+  mode: 'copy' | 'move';
+  conflict: 'skip' | 'overwrite';
+  allowEphemeral?: boolean;
+}): Promise<AdminCloudSyncJob> {
+  const data = await backendFetch<{ job: AdminCloudSyncJob }>('/api/admin/cloud-sync/export', {
+    method: 'POST',
+    body: JSON.stringify({ ...body, async: true }),
+  });
+  return data.job;
+}
+
+export async function fetchAdminCloudSyncJob(jobId: string): Promise<AdminCloudSyncJob> {
+  const data = await backendFetch<{ job: AdminCloudSyncJob }>(
+    `/api/admin/cloud-sync/jobs/${encodeURIComponent(jobId)}`,
+  );
+  return data.job;
+}
+
+export async function fetchAdminCloudSyncJobs(): Promise<AdminCloudSyncJob[]> {
+  const data = await backendFetch<{ jobs: AdminCloudSyncJob[] }>('/api/admin/cloud-sync/jobs');
+  return data.jobs ?? [];
+}
+
 export async function importAdminCloudFromDisk(body: {
   sourcePath: string;
   targetUserId: string;

@@ -8,9 +8,10 @@ import {
   deleteAdminCloudRoot,
   deleteAdminMessage,
   deleteAdminProfile,
-  exportAdminCloudToDisk,
   fetchAdminCloudRootItems,
   fetchAdminCloudRoots,
+  fetchAdminCloudSyncJob,
+  fetchAdminCloudSyncJobs,
   fetchAdminDataRequests,
   fetchAdminDiscoveredMounts,
   fetchAdminHiddenGames,
@@ -21,7 +22,6 @@ import {
   fetchAdminUsers,
   fetchAdminVoiceTurnStatus,
   handleAdminDataRequest,
-  importAdminCloudFromDisk,
   purgeAdminCloudRootTrash,
   resolveAdminReport,
   saveAdminSearchAiConfig,
@@ -32,6 +32,8 @@ import {
   setAdminUserRole,
   setAdminUserSearchAiEnabled,
   setAdminUserStorageQuota,
+  startAdminCloudExportJob,
+  startAdminCloudImportJob,
   updateAdminCloudRoot,
   verifyAdminCloudRoot,
   type AdminCloudExportResult,
@@ -39,6 +41,7 @@ import {
   type AdminCloudRoot,
   type AdminCloudRootItemsResponse,
   type AdminCloudRootVerification,
+  type AdminCloudSyncJob,
   type AdminDataRequestRow,
   type AdminDiscoveredMount,
   type AdminHiddenGameRow,
@@ -66,6 +69,14 @@ function formatBytes(bytes: number): string {
   if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : mb.toFixed(0)} MB`;
   const gb = mb / 1024;
   return `${gb.toFixed(2)} GB`;
+}
+
+function isSameOrSubPath(candidate: string, rootPath: string): boolean {
+  const c = candidate.trim().replace(/\/+$/, '') || '/';
+  const r = rootPath.trim().replace(/\/+$/, '') || '/';
+  if (c === r) return true;
+  if (r === '/') return false;
+  return c.startsWith(`${r}/`);
 }
 
 type AdminTab = 'users' | 'games' | 'ai' | 'moderation' | 'storage' | 'logs';
@@ -131,6 +142,7 @@ export function AdminPage() {
     | { kind: 'export'; data: AdminCloudExportResult }
     | null
   >(null);
+  const [activeSyncJob, setActiveSyncJob] = useState<AdminCloudSyncJob | null>(null);
   const [searchStatus, setSearchStatus] = useState<AdminSearchAiStatus | null>(null);
   const [searchApiKeyDraft, setSearchApiKeyDraft] = useState('');
   const [showSearchKey, setShowSearchKey] = useState(false);
@@ -202,6 +214,14 @@ export function AdminPage() {
       fetchAdminHiddenGames()
         .then((res) => setHiddenGameRows(res.rows))
         .catch(() => undefined);
+      fetchAdminCloudSyncJobs()
+        .then((jobs) => {
+          const running = jobs.find((j) => j.status === 'running') ?? null;
+          if (running) {
+            setActiveSyncJob((prev) => (prev?.status === 'running' ? prev : running));
+          }
+        })
+        .catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load admin data.');
     }
@@ -210,6 +230,81 @@ export function AdminPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!activeSyncJob || activeSyncJob.status !== 'running') return;
+    let cancelled = false;
+    const jobId = activeSyncJob.id;
+    const timer = window.setInterval(() => {
+      void fetchAdminCloudSyncJob(jobId)
+        .then((job) => {
+          if (cancelled) return;
+          setActiveSyncJob(job);
+          if (job.status === 'done') {
+            window.clearInterval(timer);
+            setBusyId((prev) => (prev === 'cloud-sync-run' ? null : prev));
+            const renameNote =
+              job.filesRenamed > 0 ? ` · ⚡ ${job.filesRenamed} move tức thì` : '';
+            if (job.kind === 'import') {
+              setSyncResult({
+                kind: 'import',
+                data: {
+                  ok: job.errors.length === 0,
+                  mode: job.mode,
+                  sourcePath: job.sourcePath,
+                  targetUser: job.username,
+                  targetRootKey: job.rootKey,
+                  foldersCreated: job.foldersCreated,
+                  filesImported: job.filesImported,
+                  filesUpdated: job.filesUpdated,
+                  filesSkipped: job.filesSkipped,
+                  filesRenamed: job.filesRenamed,
+                  filesCopied: job.filesCopied,
+                  bytesTransferred: job.bytesTransferred,
+                  errors: job.errors,
+                },
+              });
+              setNotice(
+                `Đã import vào @${job.username}: ${job.filesImported} mới, ${job.filesUpdated} cập nhật, ${job.filesSkipped} bỏ qua${renameNote}.`,
+              );
+            } else {
+              setSyncResult({
+                kind: 'export',
+                data: {
+                  ok: job.errors.length === 0,
+                  mode: job.mode,
+                  destPath: job.destPath,
+                  sourceUser: job.username,
+                  sourceRootKey: job.rootKey,
+                  foldersCreated: job.foldersCreated,
+                  filesExported: job.filesExported,
+                  filesSkipped: job.filesSkipped,
+                  filesRenamed: job.filesRenamed,
+                  filesCopied: job.filesCopied,
+                  bytesTransferred: job.bytesTransferred,
+                  errors: job.errors,
+                },
+              });
+              setNotice(
+                `Đã xuất từ @${job.username} ra ${job.destPath}: ${job.filesExported} file, ${job.filesSkipped} bỏ qua${renameNote}.`,
+              );
+            }
+            void loadAll();
+          } else if (job.status === 'error') {
+            window.clearInterval(timer);
+            setBusyId((prev) => (prev === 'cloud-sync-run' ? null : prev));
+            setError(job.error || 'Đồng bộ dữ liệu thất bại.');
+          }
+        })
+        .catch(() => {
+          // Transient poll failure; keep trying on next tick
+        });
+    }, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeSyncJob?.id, activeSyncJob?.status, loadAll]);
 
   const openInspectRoot = async (rootId: string, opts?: { preserveNotice?: boolean }) => {
     setBusyId(`inspect-${rootId}`);
@@ -2504,7 +2599,7 @@ export function AdminPage() {
                 setSyncResult(null);
                 try {
                   if (syncDirection === 'import') {
-                    const data = await importAdminCloudFromDisk({
+                    const job = await startAdminCloudImportJob({
                       sourcePath: syncHostPath.trim(),
                       targetUserId: userId,
                       targetRootKey: syncRootKey,
@@ -2513,15 +2608,10 @@ export function AdminPage() {
                       conflict: syncConflict,
                       ignoreQuota: syncIgnoreQuota,
                     });
-                    setSyncResult({ kind: 'import', data });
-                    const renameNote =
-                      (data.filesRenamed ?? 0) > 0 ? ` · ⚡ ${data.filesRenamed} move tức thì` : '';
-                    setNotice(
-                      `Đã import vào @${data.targetUser}: ${data.filesImported} mới, ${data.filesUpdated} cập nhật, ${data.filesSkipped} bỏ qua${renameNote}.`,
-                    );
-                    await loadAll();
+                    setActiveSyncJob(job);
+                    setNotice('Đã bắt đầu tác vụ đồng bộ nền — theo dõi tiến độ ngay bên dưới.');
                   } else {
-                    const data = await exportAdminCloudToDisk({
+                    const job = await startAdminCloudExportJob({
                       sourceUserId: userId,
                       sourceRootKey: syncRootKey,
                       sourceFolderPath: syncFolderPath.trim() || undefined,
@@ -2529,17 +2619,11 @@ export function AdminPage() {
                       mode: syncMode,
                       conflict: syncConflict,
                     });
-                    setSyncResult({ kind: 'export', data });
-                    const renameNote =
-                      (data.filesRenamed ?? 0) > 0 ? ` · ⚡ ${data.filesRenamed} move tức thì` : '';
-                    setNotice(
-                      `Đã xuất từ @${data.sourceUser} ra ${data.destPath}: ${data.filesExported} file, ${data.filesSkipped} bỏ qua${renameNote}.`,
-                    );
-                    await loadAll();
+                    setActiveSyncJob(job);
+                    setNotice('Đã bắt đầu tác vụ xuất dữ liệu nền — theo dõi tiến độ ngay bên dưới.');
                   }
                 } catch (err) {
                   setError(err instanceof Error ? err.message : 'Đồng bộ dữ liệu thất bại.');
-                } finally {
                   setBusyId(null);
                 }
               })();
@@ -2635,9 +2719,13 @@ export function AdminPage() {
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={busyId === 'cloud-sync-run' || !syncHostPath.trim()}
+                disabled={
+                  busyId === 'cloud-sync-run' ||
+                  activeSyncJob?.status === 'running' ||
+                  !syncHostPath.trim()
+                }
               >
-                {busyId === 'cloud-sync-run'
+                {activeSyncJob?.status === 'running' || busyId === 'cloud-sync-run'
                   ? 'Đang xử lý…'
                   : syncDirection === 'import'
                     ? syncMode === 'move'
@@ -2649,6 +2737,90 @@ export function AdminPage() {
               </button>
             </div>
           </form>
+
+          {syncMode === 'move' &&
+            syncHostPath.trim() &&
+            (() => {
+              const hostPath = syncHostPath.trim();
+              const selectedRoot = cloudRoots.find((r) => r.key === syncRootKey);
+              if (!selectedRoot) return null;
+              if (isSameOrSubPath(hostPath, selectedRoot.path)) {
+                return (
+                  <div className="admin-sync-hint is-fast">
+                    ⚡ Cùng mount (<code>{selectedRoot.path}</code>) — Move sẽ dùng{' '}
+                    <strong>rename tức thì</strong> (zero-copy).
+                  </div>
+                );
+              }
+              const matchingRoot = cloudRoots.find((r) => isSameOrSubPath(hostPath, r.path));
+              return (
+                <div className="admin-sync-hint is-slow">
+                  <span>
+                    ⚠ Khác mount (<code>{hostPath}</code> ↔ <code>{selectedRoot.path}</code>) —
+                    Linux phải Copy rồi xóa gốc (chậm hơn).
+                  </span>
+                  {matchingRoot && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setSyncRootKey(matchingRoot.key)}
+                    >
+                      Chuyển sang ổ /{matchingRoot.key === 'home' ? 'root' : matchingRoot.key} để
+                      Move tức thì ⚡
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
+          {activeSyncJob?.status === 'running' && (
+            <div className="admin-sync-progress" role="status" aria-live="polite">
+              <div className="admin-sync-progress-head">
+                <strong>
+                  {activeSyncJob.phase === 'scanning'
+                    ? activeSyncJob.totalFiles > 0
+                      ? `Đang quét thư mục… (${activeSyncJob.totalFiles} tệp)`
+                      : 'Đang quét thư mục…'
+                    : activeSyncJob.phase === 'pruning'
+                      ? 'Đang dọn thư mục rỗng…'
+                      : `Đang xử lý tệp (${activeSyncJob.processedFiles} / ${activeSyncJob.totalFiles})`}
+                </strong>
+                <span className="admin-muted">
+                  {activeSyncJob.mode.toUpperCase()} · @{activeSyncJob.username}
+                </span>
+              </div>
+              <div className="admin-sync-progress-bar">
+                <div
+                  className="admin-sync-progress-fill"
+                  style={{
+                    width:
+                      activeSyncJob.totalFiles > 0
+                        ? `${Math.min(100, Math.round((activeSyncJob.processedFiles / activeSyncJob.totalFiles) * 100))}%`
+                        : '12%',
+                  }}
+                />
+              </div>
+              {activeSyncJob.currentFile && (
+                <div className="admin-sync-progress-file" title={activeSyncJob.currentFile}>
+                  {activeSyncJob.currentFile}
+                </div>
+              )}
+              <div className="admin-storage-meta">
+                <span>
+                  ⚡ Move tức thì: <strong>{activeSyncJob.filesRenamed}</strong>
+                </span>
+                <span>
+                  Copy: <strong>{activeSyncJob.filesCopied}</strong>
+                </span>
+                <span>
+                  Bỏ qua: <strong>{activeSyncJob.filesSkipped}</strong>
+                </span>
+                <span>
+                  Dung lượng: <strong>{formatBytes(activeSyncJob.bytesTransferred)}</strong>
+                </span>
+              </div>
+            </div>
+          )}
 
           {discoveredMounts.length > 0 && (
             <div className="admin-sync-picks">

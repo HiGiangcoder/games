@@ -6,6 +6,29 @@ import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rena
 import { cpus, freemem, hostname, loadavg, tmpdir, totalmem, uptime } from 'node:os';
 
 let lastCpuStatSample = null;
+const cloudSyncJobs = new Map();
+const CLOUD_SYNC_JOB_TTL_MS = 30 * 60 * 1000;
+
+function pruneCloudSyncJobs() {
+  const now = Date.now();
+  for (const [id, job] of cloudSyncJobs.entries()) {
+    if (job.status !== 'running' && job.finishedAt) {
+      const finishedMs = Date.parse(job.finishedAt);
+      if (Number.isFinite(finishedMs) && now - finishedMs > CLOUD_SYNC_JOB_TTL_MS) {
+        cloudSyncJobs.delete(id);
+      }
+    }
+  }
+  if (cloudSyncJobs.size > 30) {
+    const finished = Array.from(cloudSyncJobs.entries())
+      .filter(([, j]) => j.status !== 'running')
+      .sort((a, b) => a[1].startedAt.localeCompare(b[1].startedAt));
+    while (cloudSyncJobs.size > 30 && finished.length > 0) {
+      const [oldId] = finished.shift();
+      cloudSyncJobs.delete(oldId);
+    }
+  }
+}
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import {
   openDatabase,
@@ -5123,7 +5146,6 @@ async function handleAdmin(req, res, pathname, method, url) {
     '/', '/boot', '/boot/efi', '/proc', '/sys', '/dev', '/run',
     '/etc', '/usr', '/var', '/lib', '/lib64', '/snap',
   ]);
-  const SYNC_MAX_FILES = 1000;
   const SYNC_MAX_BINARY_BYTES = 500 * 1024 * 1024;
 
   function sanitizeSuggestedKey(rawName, usedKeys) {
@@ -5399,6 +5421,7 @@ async function handleAdmin(req, res, pathname, method, url) {
     mode = 'copy',
     conflict = 'skip',
     ignoreQuota = false,
+    onProgress = null,
   }) {
     const targetUser = findUserById(db, targetUserId);
     if (!targetUser) throw httpError(404, 'Không tìm thấy user đích.');
@@ -5432,8 +5455,11 @@ async function handleAdmin(req, res, pathname, method, url) {
     let filesRenamed = 0;
     let filesCopied = 0;
     let bytesTransferred = 0;
+    let processedFiles = 0;
     const errors = [];
     const createdSubDirsToPrune = [];
+
+    onProgress?.({ phase: 'scanning', totalFiles: 0, processedFiles: 0, currentFile: null });
 
     const queue = [];
     if (srcStat.isFile()) {
@@ -5443,10 +5469,6 @@ async function handleAdmin(req, res, pathname, method, url) {
         const isAtRegisteredRoot = registeredRootReals.has(dirPath);
         const entries = await readdir(dirPath, { withFileTypes: true });
         for (const ent of entries) {
-          if (queue.length >= SYNC_MAX_FILES) {
-            errors.push(`Đã chạm giới hạn tối đa ${SYNC_MAX_FILES} tệp mỗi lượt đồng bộ.`);
-            return;
-          }
           if (ent.name.startsWith('.orz-verify-')) continue;
           if (ent.isSymbolicLink()) continue;
           const childFull = join(dirPath, ent.name);
@@ -5460,6 +5482,9 @@ async function handleAdmin(req, res, pathname, method, url) {
             await walk(childFull, sub.folderId);
           } else if (ent.isFile()) {
             queue.push({ fullPath: childFull, folderId, fileName: ent.name });
+            if (queue.length % 200 === 0) {
+              onProgress?.({ phase: 'scanning', totalFiles: queue.length, foldersCreated });
+            }
           }
         }
       };
@@ -5468,7 +5493,16 @@ async function handleAdmin(req, res, pathname, method, url) {
       throw httpError(400, 'Đường dẫn nguồn phải là tệp hoặc thư mục.');
     }
 
+    onProgress?.({
+      phase: 'transferring',
+      totalFiles: queue.length,
+      processedFiles: 0,
+      foldersCreated,
+      currentFile: null,
+    });
+
     for (const item of queue) {
+      processedFiles += 1;
       try {
         const fStat = await stat(item.fullPath);
         const name = sanitizeCloudName(item.fileName, 'file');
@@ -5487,6 +5521,20 @@ async function handleAdmin(req, res, pathname, method, url) {
           );
         if (existing && conflict === 'skip') {
           filesSkipped += 1;
+          onProgress?.({
+            phase: 'transferring',
+            totalFiles: queue.length,
+            processedFiles,
+            currentFile: item.fileName,
+            foldersCreated,
+            filesImported,
+            filesUpdated,
+            filesSkipped,
+            filesRenamed,
+            filesCopied,
+            bytesTransferred,
+            errors: errors.slice(0, 50),
+          });
           continue;
         }
 
@@ -5571,9 +5619,24 @@ async function handleAdmin(req, res, pathname, method, url) {
       } catch (err) {
         errors.push(`${item.fileName}: ${err instanceof Error ? err.message : String(err)}`);
       }
+      onProgress?.({
+        phase: 'transferring',
+        totalFiles: queue.length,
+        processedFiles,
+        currentFile: item.fileName,
+        foldersCreated,
+        filesImported,
+        filesUpdated,
+        filesSkipped,
+        filesRenamed,
+        filesCopied,
+        bytesTransferred,
+        errors: errors.slice(0, 50),
+      });
     }
 
     if (mode === 'move' && srcStat.isDirectory() && errors.length === 0 && filesSkipped === 0) {
+      onProgress?.({ phase: 'pruning', currentFile: null });
       for (const dirPath of createdSubDirsToPrune.reverse()) {
         await rmdir(dirPath).catch(() => undefined);
       }
@@ -5604,7 +5667,9 @@ async function handleAdmin(req, res, pathname, method, url) {
     mode = 'copy',
     conflict = 'skip',
     allowEphemeral = false,
+    onProgress = null,
   }) {
+    onProgress?.({ phase: 'scanning', totalFiles: 0, processedFiles: 0, currentFile: null });
     const sourceUser = findUserById(db, sourceUserId);
     if (!sourceUser) throw httpError(404, 'Không tìm thấy user nguồn.');
     const rootRow = cloudRootByKey(sourceRootKey);
@@ -5687,9 +5752,18 @@ async function handleAdmin(req, res, pathname, method, url) {
     let filesRenamed = 0;
     let filesCopied = 0;
     let bytesTransferred = 0;
+    let processedFiles = 0;
     const errors = [];
 
+    onProgress?.({
+      phase: 'transferring',
+      totalFiles: allFiles.length,
+      processedFiles: 0,
+      currentFile: null,
+    });
+
     for (const file of allFiles) {
+      processedFiles += 1;
       try {
         const subParts = relFolderParts(file.folder_id);
         const outDir = subParts.length > 0 ? join(resolvedDest, ...subParts) : resolvedDest;
@@ -5701,6 +5775,19 @@ async function handleAdmin(req, res, pathname, method, url) {
         const outPath = join(outDir, safeName);
         if (existsSync(outPath) && conflict === 'skip') {
           filesSkipped += 1;
+          onProgress?.({
+            phase: 'transferring',
+            totalFiles: allFiles.length,
+            processedFiles,
+            currentFile: file.name,
+            foldersCreated,
+            filesExported,
+            filesSkipped,
+            filesRenamed,
+            filesCopied,
+            bytesTransferred,
+            errors: errors.slice(0, 50),
+          });
           continue;
         }
 
@@ -5759,9 +5846,23 @@ async function handleAdmin(req, res, pathname, method, url) {
       } catch (err) {
         errors.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
       }
+      onProgress?.({
+        phase: 'transferring',
+        totalFiles: allFiles.length,
+        processedFiles,
+        currentFile: file.name,
+        foldersCreated,
+        filesExported,
+        filesSkipped,
+        filesRenamed,
+        filesCopied,
+        bytesTransferred,
+        errors: errors.slice(0, 50),
+      });
     }
 
     if (mode === 'move') {
+      onProgress?.({ phase: 'pruning', currentFile: null });
       const candidates = allFolders.filter((f) => (startFolderId ? allowedFolderIds.has(f.id) : true));
       // Sort deepest first by parent chain length
       const depthOf = (id) => relFolderParts(id).length;
@@ -6218,25 +6319,147 @@ async function handleAdmin(req, res, pathname, method, url) {
     return true;
   }
 
+  if (pathname === '/api/admin/cloud-sync/jobs') {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    requireAdmin(req);
+    pruneCloudSyncJobs();
+    const jobs = Array.from(cloudSyncJobs.values())
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .slice(0, 10);
+    sendJson(res, 200, { jobs });
+    return true;
+  }
+
+  const syncJobMatch = pathname.match(/^\/api\/admin\/cloud-sync\/jobs\/([^/]+)$/);
+  if (syncJobMatch) {
+    if (method !== 'GET') throw httpError(405, 'Method not allowed.');
+    requireAdmin(req);
+    const jobId = decodeURIComponent(syncJobMatch[1]);
+    const job = cloudSyncJobs.get(jobId);
+    if (!job) throw httpError(404, 'Không tìm thấy tác vụ đồng bộ.');
+    sendJson(res, 200, { job });
+    return true;
+  }
+
   if (pathname === '/api/admin/cloud-sync/import') {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
     const admin = requireAdmin(req);
     const body = await readJson(req);
+    const mode = body.mode === 'move' ? 'move' : 'copy';
+    const conflict = body.conflict === 'overwrite' ? 'overwrite' : 'skip';
+    const ignoreQuota = body.ignoreQuota === true;
+    const sourcePath = String(body.sourcePath || '');
+    const targetUserId = String(body.targetUserId || '');
+    const targetRootKey = String(body.targetRootKey || '');
+    const targetFolderPath = String(body.targetFolderPath || '');
+
+    if (body.async === true) {
+      const targetUser = findUserById(db, targetUserId);
+      if (!targetUser) throw httpError(404, 'Không tìm thấy user đích.');
+      const rootRow = requireCloudRoot(targetRootKey);
+      const resolvedSource = await validateSyncDiskPath(sourcePath, {
+        mustExist: true,
+        allowInsideRegisteredRoot: true,
+        allowRootExact: true,
+      });
+      pruneCloudSyncJobs();
+      const job = {
+        id: uid('syncjob'),
+        kind: 'import',
+        status: 'running',
+        phase: 'scanning',
+        mode,
+        sourcePath: resolvedSource,
+        destPath: rootRow.key === 'home' ? '/root' : `/${rootRow.key}`,
+        username: targetUser.username,
+        rootKey: rootRow.key,
+        totalFiles: 0,
+        processedFiles: 0,
+        currentFile: null,
+        foldersCreated: 0,
+        filesImported: 0,
+        filesUpdated: 0,
+        filesExported: 0,
+        filesSkipped: 0,
+        filesRenamed: 0,
+        filesCopied: 0,
+        bytesTransferred: 0,
+        errors: [],
+        error: null,
+        startedAt: nowIso(),
+        finishedAt: null,
+      };
+      cloudSyncJobs.set(job.id, job);
+      void (async () => {
+        try {
+          const result = await importDiskToUserCloud({
+            sourcePath: resolvedSource,
+            targetUserId,
+            targetRootKey,
+            targetFolderPath,
+            mode,
+            conflict,
+            ignoreQuota,
+            onProgress: (patch) => Object.assign(job, patch),
+          });
+          Object.assign(job, {
+            status: 'done',
+            phase: 'done',
+            currentFile: null,
+            foldersCreated: result.foldersCreated,
+            filesImported: result.filesImported,
+            filesUpdated: result.filesUpdated,
+            filesSkipped: result.filesSkipped,
+            filesRenamed: result.filesRenamed,
+            filesCopied: result.filesCopied,
+            bytesTransferred: result.bytesTransferred,
+            errors: result.errors,
+            finishedAt: nowIso(),
+          });
+          logAccess({
+            user: admin,
+            eventType: 'admin_cloud_import',
+            req,
+            metadata: {
+              targetUserId,
+              targetRootKey: result.targetRootKey,
+              sourcePath: result.sourcePath,
+              mode: result.mode,
+              filesImported: result.filesImported,
+              filesUpdated: result.filesUpdated,
+              filesSkipped: result.filesSkipped,
+              filesRenamed: result.filesRenamed,
+              filesCopied: result.filesCopied,
+              bytesTransferred: result.bytesTransferred,
+            },
+          });
+        } catch (err) {
+          job.status = 'error';
+          job.phase = 'error';
+          job.currentFile = null;
+          job.error = err instanceof Error ? err.message : String(err);
+          job.finishedAt = nowIso();
+        }
+      })();
+      sendJson(res, 202, { job });
+      return true;
+    }
+
     const result = await importDiskToUserCloud({
-      sourcePath: String(body.sourcePath || ''),
-      targetUserId: String(body.targetUserId || ''),
-      targetRootKey: String(body.targetRootKey || ''),
-      targetFolderPath: String(body.targetFolderPath || ''),
-      mode: body.mode === 'move' ? 'move' : 'copy',
-      conflict: body.conflict === 'overwrite' ? 'overwrite' : 'skip',
-      ignoreQuota: body.ignoreQuota === true,
+      sourcePath,
+      targetUserId,
+      targetRootKey,
+      targetFolderPath,
+      mode,
+      conflict,
+      ignoreQuota,
     });
     logAccess({
       user: admin,
       eventType: 'admin_cloud_import',
       req,
       metadata: {
-        targetUserId: body.targetUserId,
+        targetUserId,
         targetRootKey: result.targetRootKey,
         sourcePath: result.sourcePath,
         mode: result.mode,
@@ -6254,21 +6477,132 @@ async function handleAdmin(req, res, pathname, method, url) {
     if (method !== 'POST') throw httpError(405, 'Method not allowed.');
     const admin = requireAdmin(req);
     const body = await readJson(req);
+    const mode = body.mode === 'move' ? 'move' : 'copy';
+    const conflict = body.conflict === 'overwrite' ? 'overwrite' : 'skip';
+    const allowEphemeral = body.allowEphemeral === true;
+    const sourceUserId = String(body.sourceUserId || '');
+    const sourceRootKey = String(body.sourceRootKey || '');
+    const sourceFolderPath = String(body.sourceFolderPath || '');
+    const destPath = String(body.destPath || '');
+
+    if (body.async === true) {
+      const sourceUser = findUserById(db, sourceUserId);
+      if (!sourceUser) throw httpError(404, 'Không tìm thấy user nguồn.');
+      const rootRow = cloudRootByKey(sourceRootKey);
+      if (!rootRow) throw httpError(404, 'Không tìm thấy ổ cứng Cloud nguồn.');
+      await validateSyncDiskPath(destPath, {
+        mustExist: false,
+        allowInsideRegisteredRoot: true,
+        allowRootExact: false,
+      });
+      const verification = await verifyCloudRootPath(destPath, { cleanupCreatedDir: false });
+      if (!verification.ok) {
+        throw httpError(400, verification.error || 'Đích xuất dữ liệu không hợp lệ hoặc không ghi được.');
+      }
+      if (verification.mount.isContainerEphemeral && !allowEphemeral) {
+        throw httpError(
+          400,
+          verification.warnings[0] ||
+            'Đường dẫn đích đang nằm trên filesystem tạm của Docker container. Hãy mount volume host trước.',
+        );
+      }
+      const resolvedDest = verification.resolvedPath || resolve(destPath);
+      pruneCloudSyncJobs();
+      const job = {
+        id: uid('syncjob'),
+        kind: 'export',
+        status: 'running',
+        phase: 'scanning',
+        mode,
+        sourcePath: rootRow.key === 'home' ? '/root' : `/${rootRow.key}`,
+        destPath: resolvedDest,
+        username: sourceUser.username,
+        rootKey: rootRow.key,
+        totalFiles: 0,
+        processedFiles: 0,
+        currentFile: null,
+        foldersCreated: 0,
+        filesImported: 0,
+        filesUpdated: 0,
+        filesExported: 0,
+        filesSkipped: 0,
+        filesRenamed: 0,
+        filesCopied: 0,
+        bytesTransferred: 0,
+        errors: [],
+        error: null,
+        startedAt: nowIso(),
+        finishedAt: null,
+      };
+      cloudSyncJobs.set(job.id, job);
+      void (async () => {
+        try {
+          const result = await exportUserCloudToDisk({
+            sourceUserId,
+            sourceRootKey,
+            sourceFolderPath,
+            destPath: resolvedDest,
+            mode,
+            conflict,
+            allowEphemeral,
+            onProgress: (patch) => Object.assign(job, patch),
+          });
+          Object.assign(job, {
+            status: 'done',
+            phase: 'done',
+            currentFile: null,
+            foldersCreated: result.foldersCreated,
+            filesExported: result.filesExported,
+            filesSkipped: result.filesSkipped,
+            filesRenamed: result.filesRenamed,
+            filesCopied: result.filesCopied,
+            bytesTransferred: result.bytesTransferred,
+            errors: result.errors,
+            finishedAt: nowIso(),
+          });
+          logAccess({
+            user: admin,
+            eventType: 'admin_cloud_export',
+            req,
+            metadata: {
+              sourceUserId,
+              sourceRootKey: result.sourceRootKey,
+              destPath: result.destPath,
+              mode: result.mode,
+              filesExported: result.filesExported,
+              filesSkipped: result.filesSkipped,
+              filesRenamed: result.filesRenamed,
+              filesCopied: result.filesCopied,
+              bytesTransferred: result.bytesTransferred,
+            },
+          });
+        } catch (err) {
+          job.status = 'error';
+          job.phase = 'error';
+          job.currentFile = null;
+          job.error = err instanceof Error ? err.message : String(err);
+          job.finishedAt = nowIso();
+        }
+      })();
+      sendJson(res, 202, { job });
+      return true;
+    }
+
     const result = await exportUserCloudToDisk({
-      sourceUserId: String(body.sourceUserId || ''),
-      sourceRootKey: String(body.sourceRootKey || ''),
-      sourceFolderPath: String(body.sourceFolderPath || ''),
-      destPath: String(body.destPath || ''),
-      mode: body.mode === 'move' ? 'move' : 'copy',
-      conflict: body.conflict === 'overwrite' ? 'overwrite' : 'skip',
-      allowEphemeral: body.allowEphemeral === true,
+      sourceUserId,
+      sourceRootKey,
+      sourceFolderPath,
+      destPath,
+      mode,
+      conflict,
+      allowEphemeral,
     });
     logAccess({
       user: admin,
       eventType: 'admin_cloud_export',
       req,
       metadata: {
-        sourceUserId: body.sourceUserId,
+        sourceUserId,
         sourceRootKey: result.sourceRootKey,
         destPath: result.destPath,
         mode: result.mode,
