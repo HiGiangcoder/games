@@ -4,6 +4,7 @@ import { getGameById } from '@/games/registry';
 import { getAuthUsername, getProfile, signOutUser, subscribeAuth, subscribeProfile } from '@/lib/auth';
 import { isFreezeMode, setFreezeMode, subscribeFreezeMode } from '@/lib/ambientMotion';
 import { createGameStorage } from '@/lib/storage';
+import { AdminServerStatus } from '@/components/AdminServerStatus';
 import { AuthModal } from '@/components/AuthModal';
 import { GameSettingsMenu } from '@/components/GameSettingsMenu';
 import { UserAvatar } from '@/components/UserAvatar';
@@ -266,6 +267,7 @@ export function Header() {
           </div>
 
           <div className="header-meta">
+            {isAdmin && <AdminServerStatus />}
             {isAdmin && (
               <NavLink
                 to="/admin"
